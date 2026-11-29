@@ -307,7 +307,13 @@ Not everything can be automated. IME behaviour (§6) and accessibility (§7) are
 
 Never introduce anything that violates these. If a task seems to require it, stop and ask.
 
-- **No webview**: no WKWebView, WebView2, or WebKitGTK; no Tauri or wry.
+- **No UI drawn by a webview**: the toolkit's own UI and an application's UI are never drawn
+  by WKWebView, WebView2 or WebKitGTK, and there is no Tauri, wry or JCEF. A window may
+  *contain* web content as one widget: the `webview` element over the OS webview host in
+  compose-multiplatform-core-extended, behind the cargo feature `webview`, off by default, so
+  an application that does not turn it on links no webview. The owner's words, 2026-11-27:
+  "개들 UI 구현을 웹뷰로 하면 안된다는거지 웹뷰가 없어도 된다는 말이 아니잖아", and on JCEF,
+  "그런 JCEF는 너무 무거워서 싫어".
 - **No bundled JVM**: desktop ships as a GraalVM native-image shared library, iOS as Kotlin/Native. The JVM is allowed only for the development shell.
 - **No hand-written JNI or cinterop glue**: all boundary shims are generated from the Rust schema (FR-7).
 - **Type safety on the Rust side**: schema types are defined in Rust as the single source; Kotlin types are generated.
