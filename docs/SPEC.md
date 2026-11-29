@@ -2315,6 +2315,28 @@ FR-9이 텍스트 하나에 대해 정한 것을 문서 하나로 넓힙니다. 
 6. **시간.** 소유자의 Mac에서 rsx 리터럴 하나를 바꿔 저장한 때부터 새 그림의 첫 프레임까지 1초 이하이다. 다섯 번 잰 중앙값과 기계, 날짜를 이 항목 옆에 적는다. 작업 공간의 다른 크레이트에 있는 rsx에서도 같다.
 7. 배포 빌드의 실행 파일에 템플릿을 받는 코드와 개발 서버 연결 코드가 없다(fr54_release_build_has_no_hot_reload_client).
 
+### FR-55 compose-rust 컴포지션 안의 Dioxus 트리 (`Draft`)
+
+추적: 이슈 #320. 한 프로세스, 한 Host에서 compose-rust 컴포저블로 쓴 화면(`compose_rust::LaunchBuilder::launch(content)`, 슬롯 테이블 `Recomposer`)이 자기 노드 하나, 또는 자기가 여는 `Window` 하나에 Dioxus 컴포넌트 트리를 담는다. FR-34.3의 `HtmlView`가 Dioxus 위젯 트리 안에 HTML 페이지를 담는 것과 같은 모양이다. 쓰는 곳: Ember 셸(compose-rust 컴포지션)이 에디터 창(`HtmlView`를 담은 Dioxus 트리)을 둘째 프로세스로 띄우지 않고 자기 `Window`로 연다. Host가 여러 런타임을 한 배치에 쓰게 하는 이음매(손님 런타임의 노드와 핸들러 범위, 이벤트와 크기 보고의 전달)는 compose-rust의 것이고 그쪽 이슈로 간다. 이 항목은 그 위에 얹는 dioxus-compose 쪽을 다룬다.
+
+#### 55.1 `DioxusView` 컴포저블
+
+- dioxus-compose는 compose-rust 컴포저블 `DioxusView`를 낸다. `app: fn() -> Element`와 크기 수식어(`weight`, `width`, `height`, `fill_max_width`, `fill_max_height`)를 받는다. 렌더러에서는 `AbsoluteBox` 하나이고 크기는 부모 Compose 배치가 정한다. compose-rust `Window`의 내용으로 둘 수 있다.
+- 안쪽 트리는 자기 `VirtualDom`이다. 노드 id와 핸들러 id는 자기 범위에서 받으므로 둘러싼 컴포지션이 쓰는 id와 겹치지 않는다. 그 범위의 이벤트, 노드 크기 보고, 포커스, 프레임 작업은 안쪽 트리로 가고, 안쪽 트리가 바뀌어도 둘러싼 컴포지션은 다시 구성되지 않는다.
+- 안쪽 트리의 훅(`use_window_size`, `use_zoom`, `current_window`, 테마)은 그 트리가 들어 있는 창을 읽는다.
+- 안쪽 트리에는 `HtmlView`와 `WidgetView`가 지금과 같이 들어간다(FR-34.3).
+- `DioxusView`가 컴포지션에서 빠지면(그것을 담은 `Window`가 닫히면) 안쪽 트리와 그 작업, 섬이 같은 배치에서 모두 내려가고 id 범위를 돌려준다.
+- `DioxusView`를 쓰지 않는 컴포저블 앱이 내보내는 배치는 이 변경 전과 바이트 단위로 같다.
+
+#### 55.2 수용 기준
+
+1. 컴포저블 루트 아래 `DioxusView`의 컴포넌트가 그려지고, 그 안의 핸들러가 불리며, 그 핸들러가 바꾼 상태가 둘러싼 컴포지션을 다시 구성하지 않고 안쪽 트리만 다시 그린다(fr55_dioxus_tree_renders_and_handles_events_under_a_composable).
+2. 안쪽 트리는 `DioxusView` 상자의 크기 보고와 그것이 든 창의 크기, 배율을 읽는다. 둘째 `Window` 안의 트리는 둘째 창의 값만 받는다(fr55_dioxus_tree_reads_the_window_it_is_in).
+3. `DioxusView`를 담은 `Window`가 닫히면 안쪽 트리의 노드가 같은 배치에서 지워지고 그 트리의 작업이 멈추며, 다시 열면 새 범위로 다시 만들어진다(fr55_closing_the_window_frees_the_dioxus_tree).
+4. 안쪽 트리 속 `HtmlView`의 페이지와 그 페이지 속 `WidgetView`가 이벤트를 받는다(fr55_html_view_works_inside_a_dioxus_tree).
+5. `DioxusView`가 없는 컴포저블 앱의 배치는 이전과 바이트 단위로 같다(fr55_composable_app_without_dioxus_view_unchanged).
+6. 컴포저블 루트가 둘째 `Window`를 열고 그 안에 `HtmlView`를 담은 Dioxus 트리를 두는 샘플이 데스크톱 렌더러에서 돈다. 소유자의 Mac에서 손으로 확인한다.
+
 ## 4. 경계 프로토콜
 
 ### PR-1 호출 모델: 동기·동일 스레드 직접 호출 (`Done`)
