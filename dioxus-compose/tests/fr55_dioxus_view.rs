@@ -479,3 +479,106 @@ fn fr55_composable_app_without_dioxus_view_unchanged() {
         "a composition with no DioxusView wrote different bytes under the composition runtime",
     );
 }
+
+mod two_pages {
+    use super::*;
+
+    thread_local! {
+        /// The window each page named, as it drew and as its click handler ran.
+        pub static DREW: RefCell<Vec<u32>> = const { RefCell::new(Vec::new()) };
+        pub static CLICKED: RefCell<Vec<u32>> = const { RefCell::new(Vec::new()) };
+    }
+
+    pub mod page {
+        use super::{CLICKED, DREW};
+        use dioxus_compose::html::prelude::*;
+
+        pub fn app() -> Element {
+            let window = dioxus_compose::current_window().id();
+            DREW.with(|drew| drew.borrow_mut().push(window));
+            rsx! {
+                div {
+                    style: "width: 200px; height: 40px",
+                    onclick: move |_| {
+                        let window = dioxus_compose::current_window().id();
+                        CLICKED.with(|clicked| clicked.borrow_mut().push(window));
+                    },
+                    "go"
+                }
+            }
+        }
+    }
+
+    pub fn tree() -> Element {
+        rsx! {
+            Column {
+                HtmlView { app: page::app, height: 200.0 }
+            }
+        }
+    }
+
+    #[Composable]
+    pub fn two_pages_shell() {
+        // The `ui` macros call by bare name, and the prelude has widgets of the same names.
+        use compose_rust::ui::Window;
+        compose_rust::ui::Window!(|| {}, title = "First", {
+            DioxusView(tree, compose_rust::ui::Modifier.fill_max_width());
+        });
+        compose_rust::ui::Window!(|| {}, title = "Second", {
+            DioxusView(tree, compose_rust::ui::Modifier.fill_max_width());
+        });
+    }
+}
+
+/// Two windows each hold a Dioxus tree with an HTML page in it, as two editor windows of one
+/// application do. Each page, as it draws and in its handlers, is in its own window.
+#[test]
+fn fr55_html_view_inside_a_dioxus_tree_reads_the_window_it_is_in() {
+    install();
+    two_pages::DREW.with(|drew| drew.borrow_mut().clear());
+    two_pages::CLICKED.with(|clicked| clicked.borrow_mut().clear());
+    let mut host = compose_rust::Host::new(composition_runtime(two_pages::two_pages_shell));
+    host.set_window(dioxus_compose::schema::Window::new().with_windows());
+    let mut mutations = decode_batch(host.rebuild().unwrap()).unwrap();
+    let windows = window_nodes(&mutations);
+    assert_eq!(windows.len(), 2, "the composition opens two windows");
+    let mut both: Vec<u32> = windows.clone();
+    both.sort_unstable();
+
+    let mut seen_clicks: Vec<(u32, u64)> = Vec::new();
+    for _ in 0..6 {
+        for mutation in &mutations {
+            if let Mutation::SetModifier {
+                node_id,
+                modifier: Mod::Clickable { handler_id },
+                ..
+            } = mutation
+                && (1 << 40..1 << 48).contains(handler_id)
+                && !seen_clicks.iter().any(|(_, h)| h == handler_id)
+            {
+                seen_clicks.push((*node_id, *handler_id));
+            }
+        }
+        if seen_clicks.len() == 2 {
+            break;
+        }
+        mutations = decode_batch(host.render_frame(0).unwrap()).unwrap();
+    }
+
+    let mut drew = two_pages::DREW.with(|drew| drew.borrow().clone());
+    drew.sort_unstable();
+    drew.dedup();
+    assert_eq!(drew, both, "each page must draw in its own window");
+
+    assert_eq!(seen_clicks.len(), 2, "both pages draw a clickable box");
+    for (node, handler) in seen_clicks {
+        host.dispatch(HostEvent::new(node, handler, EventPayload::Clicked))
+            .unwrap();
+    }
+    let mut clicked = two_pages::CLICKED.with(|clicked| clicked.borrow().clone());
+    clicked.sort_unstable();
+    assert_eq!(
+        clicked, both,
+        "each page's handler must run in its own window"
+    );
+}

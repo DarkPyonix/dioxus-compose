@@ -347,6 +347,17 @@ impl HtmlDom {
     }
 
     pub fn with_config(app: fn() -> Element, config: HtmlConfig) -> Self {
+        Self::with_config_in(app, config, None)
+    }
+
+    /// [`HtmlDom::with_config`] for a page made inside a Dioxus tree that sits in a
+    /// compose-rust composition: the page's root knows the tree's window from its first
+    /// render on, since the first render runs here.
+    pub(crate) fn with_config_in(
+        app: fn() -> Element,
+        config: HtmlConfig,
+        window: Option<crate::dioxus_view::TreeWindow>,
+    ) -> Self {
         register_event_converter();
         // A base that relative URLs cannot be resolved against (`data:`, `about:blank`)
         // would make blitz-dom panic on the first relative `<img src>`.
@@ -429,6 +440,9 @@ impl HtmlDom {
             titlebar_area: config.titlebar_area,
             last_removed: Vec::new(),
         };
+        if let Some(window) = window {
+            dom.vdom.provide_root_context(window);
+        }
         let mut writer = DomWriter::new(&mut dom.doc, &mut dom.state, &mut dom.layout_state);
         dom.vdom.rebuild(&mut writer);
         drop(writer);

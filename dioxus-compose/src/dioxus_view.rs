@@ -50,6 +50,17 @@ const TREE_SLOTS: u32 = 256;
 #[derive(Clone, Copy)]
 pub(crate) struct TreeWindow(pub(crate) u32);
 
+/// The window of the tree the calling component is in, when it is in one: for an HTML page
+/// or a widget tree made inside it, which is a `VirtualDom` of its own and would otherwise
+/// not know which window it draws in. Its scope ids are its own too, so the window cannot be
+/// looked up by scope the way the main tree's is.
+pub(crate) fn enclosing_tree_window() -> Option<TreeWindow> {
+    dioxus_core::Runtime::try_current()
+        .as_ref()
+        .and_then(|runtime| runtime.try_current_scope_id())?;
+    dioxus_core::try_consume_context::<TreeWindow>()
+}
+
 /// One Dioxus tree and where it hangs in the composition.
 struct Tree {
     dom: VirtualDom,
