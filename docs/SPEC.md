@@ -2359,7 +2359,7 @@ FR-9이 텍스트 하나에 대해 정한 것을 문서 하나로 넓힙니다. 
 - `schemes`: 애플리케이션이 답하는 사용자 정의 스킴 목록(`app`, `ember` 등). 각 스킴의 요청은 `onschemerequest` 핸들러(92.3)가 답한다. 스킴 목록은 웹뷰를 만들 때 한 번 정해진다(WKWebView와 WebView2가 생성 전에만 받는다). 만든 뒤에 목록을 바꾸면 웹뷰를 새로 만든다.
 - `document_start_scripts`: 페이지 스크립트보다 먼저 주입하는 스크립트 목록. 만든 뒤에 바꾸면 다음 탐색부터 적용된다.
 - `profile_dir`: 쿠키와 저장소를 둘 디렉터리. 없으면 사라지는 프로필이다. 여러 `webview`가 같은 디렉터리를 나눠 쓸 수 있다.
-- `devtools`(`bool`, 기본 `false`): 검사기를 켠다. 배포 빌드(`debug_assertions` 없음)에서는 이 속성을 보내지 않으므로 검사기가 켜지지 않는다(92.8의 결정 2).
+- `devtools`(`bool`, 기본 `false`): 검사기를 켠다. 배포 빌드(`debug_assertions` 없음)에서는 이 속성을 보내지 않고, 렌더러도 배포 빌드에서는 이 속성을 무시하므로 검사기가 켜지지 않는다(92.8의 결정 2).
 - `user_agent_suffix`: 사용자 에이전트 문자열 뒤에 붙일 글.
 - `allowed_origins`: 탐색 기본 정책(92.7)이 허용할 추가 출처.
 - `hidden`(`bool`): 숨긴다(compose-rust FR-81의 `NativeVisible`). 숨긴 웹뷰는 페이지와 상태를 그대로 가진다(선택되지 않은 탭). 요소를 트리에서 빼면 웹뷰는 떼어지고 없어진다.
@@ -2375,7 +2375,7 @@ FR-9이 텍스트 하나에 대해 정한 것을 문서 하나로 넓힙니다. 
 - `onfocusleave`(`Event<FocusDirection>`): 페이지의 마지막(Shift면 첫) 요소에서 Tab을 눌렀을 때. 앱의 출처가 아닌 페이지에서도 오므로 포커스가 어느 페이지에서든 빠져나올 수 있다. 이벤트가 끝나면 Compose 포커스가 그 방향의 다음 대상으로 간다. 핸들러가 없어도 포커스는 옮겨진다.
 - `onprocessgone`(`Event<String>`, 이유): 웹 콘텐츠 프로세스가 죽었을 때. 대체 콘텐츠가 그려지고, 핸들의 `reload()`가 웹뷰를 새로 만든다.
 - `onwebviewfailed`(`Event<String>`, 이유): 웹뷰를 만들지 못했을 때(쓸 수 없는 OS 포함). 대체 콘텐츠가 그려진다.
-- `onschemerequest`(`Event<SchemeRequest>`: `id`, `url`, `method`, `headers`, `body`): `schemes`의 요청(compose-rust `WebResourceRequested`). 핸들러는 요청에 달린 응답자로 상태, MIME 형식, 본문을 돌려준다(compose-rust `answer_resource(id, status, mime, bytes)`). 그 자리에서 답해도 되고 작업 스레드에서 나중에 답해도 된다(WKURLSchemeHandler와 WebView2가 모두 미뤄 답하기를 받는다). 응답 본문은 배치 버퍼의 바이트로 가며, 경계에 새 진입점을 만들지 않는다(PR-2). 응답자는 한 번만 답한다. 답하지 않고 응답자가 버려지면 네트워크 오류로 답한다(포크 `WebResourceReply.fail()`). 페이지가 기다리기를 그만두면(다른 곳으로 탐색, 웹뷰가 없어짐) `onschemecancel`이 불리고 그 뒤의 답은 버려진다.
+- `onschemerequest`(`Event<SchemeRequest>`: `id`, `url`, `method`, `headers`, `body`): `schemes`의 요청(compose-rust `WebResourceRequested`). 핸들러는 요청에 달린 응답자로 상태, MIME 형식, 본문을 돌려준다(compose-rust `answer_resource(id, status, mime, bytes)`). 그 자리에서 답해도 되고 작업 스레드에서 나중에 답해도 된다(WKURLSchemeHandler와 WebView2가 모두 미뤄 답하기를 받는다). 응답 본문은 배치 버퍼의 바이트로 가며, 경계에 새 진입점을 만들지 않는다(PR-2). 응답자는 한 번만 답한다. 답하지 않고 응답자가 버려지면 네트워크 오류로 답한다(compose-rust `fail_resource(id)`, 포크 `WebResourceReply.fail()`). 핸들러도 응답자로 직접 실패를 돌려줄 수 있다. 페이지가 기다리기를 그만두면(다른 곳으로 탐색, 웹뷰가 없어짐) `onschemecancel`이 불리고 그 뒤의 답은 버려진다.
 - `onschemecancel`(`Event<u64>`, 요청의 `id`): 페이지가 그 스킴 요청을 기다리지 않게 되었을 때(compose-rust `WebResourceCancelled`). 응답자의 `is_cancelled()`도 그때부터 참이다.
 
 #### 92.4 핸들과 명령
