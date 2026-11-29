@@ -83,6 +83,10 @@ taffy = { version = "0.9", default-features = false, features = [
 # machine that records their numbers.
 [target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
 criterion = "0.7"
+# The tests of a Dioxus tree inside a compose-rust composition write the composition with
+# `#[Composable]`, which expands into paths that start at `::compose_rust`. The same rev as
+# the dependency above, so it is the same package, not a second copy.
+compose-rust = { git = "https://github.com/DarkPyonix/compose-rust", rev = "9171cd5c2abc04e448a135acc1183236d0860097", default-features = false }
 
 [[bench]]
 name = "host"
