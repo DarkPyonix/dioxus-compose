@@ -346,7 +346,7 @@ dependencies = [
 [[package]]
 name = "compose-rust"
 version = "0.0.12"
-source = "git+https://github.com/DarkPyonix/compose-rust?rev=9171cd5c2abc04e448a135acc1183236d0860097#9171cd5c2abc04e448a135acc1183236d0860097"
+source = "git+https://github.com/DarkPyonix/compose-rust?rev=fae4f3814b5183c25a16b17386ce9dabe2d3022f#fae4f3814b5183c25a16b17386ce9dabe2d3022f"
 dependencies = [
  "compose-rust-macros",
  "jni",
@@ -355,7 +355,7 @@ dependencies = [
 [[package]]
 name = "compose-rust-macros"
 version = "0.0.12"
-source = "git+https://github.com/DarkPyonix/compose-rust?rev=9171cd5c2abc04e448a135acc1183236d0860097#9171cd5c2abc04e448a135acc1183236d0860097"
+source = "git+https://github.com/DarkPyonix/compose-rust?rev=fae4f3814b5183c25a16b17386ce9dabe2d3022f#fae4f3814b5183c25a16b17386ce9dabe2d3022f"
 dependencies = [
  "proc-macro2",
  "quote",
