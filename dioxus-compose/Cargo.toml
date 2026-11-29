@@ -43,7 +43,7 @@ patched-blitz = []
 # The boundary, the protocol, the schema and the renderer it links. Pinned to one tag,
 # because the records the Host writes and the renderer reads are versioned together: a
 # different compose-rust is a different wire format.
-compose-rust = { git = "https://github.com/DarkPyonix/compose-rust", rev = "fae4f3814b5183c25a16b17386ce9dabe2d3022f", default-features = false }
+compose-rust = { git = "https://github.com/DarkPyonix/compose-rust", rev = "d240af623d382f45b4475a39cedf354d662cb519", default-features = false }
 dioxus-core.workspace = true
 dioxus-core-macro.workspace = true
 dioxus-hooks.workspace = true
@@ -86,7 +86,7 @@ criterion = "0.7"
 # The tests of a Dioxus tree inside a compose-rust composition write the composition with
 # `#[Composable]`, which expands into paths that start at `::compose_rust`. The same rev as
 # the dependency above, so it is the same package, not a second copy.
-compose-rust = { git = "https://github.com/DarkPyonix/compose-rust", rev = "fae4f3814b5183c25a16b17386ce9dabe2d3022f", default-features = false }
+compose-rust = { git = "https://github.com/DarkPyonix/compose-rust", rev = "d240af623d382f45b4475a39cedf354d662cb519", default-features = false }
 
 [[bench]]
 name = "host"

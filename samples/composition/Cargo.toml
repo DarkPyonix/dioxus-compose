@@ -18,7 +18,7 @@ dioxus-compose = { path = "../../dioxus-compose" }
 dioxus-hooks.workspace = true
 # The shell is written with `#[Composable]`, which expands into paths that start at
 # `::compose_rust`. The rev dioxus-compose pins, so it is the same package.
-compose-rust = { git = "https://github.com/DarkPyonix/compose-rust", rev = "fae4f3814b5183c25a16b17386ce9dabe2d3022f", default-features = false }
+compose-rust = { git = "https://github.com/DarkPyonix/compose-rust", rev = "d240af623d382f45b4475a39cedf354d662cb519", default-features = false }
 
 # The window. Not a benchmark.
 [[bin]]
