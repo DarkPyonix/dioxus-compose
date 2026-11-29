@@ -2315,9 +2315,9 @@ FR-9이 텍스트 하나에 대해 정한 것을 문서 하나로 넓힙니다. 
 6. **시간.** 소유자의 Mac에서 rsx 리터럴 하나를 바꿔 저장한 때부터 새 그림의 첫 프레임까지 1초 이하이다. 다섯 번 잰 중앙값과 기계, 날짜를 이 항목 옆에 적는다. 작업 공간의 다른 크레이트에 있는 rsx에서도 같다.
 7. 배포 빌드의 실행 파일에 템플릿을 받는 코드와 개발 서버 연결 코드가 없다(fr54_release_build_has_no_hot_reload_client).
 
-### FR-55 compose-rust 컴포지션 안의 Dioxus 트리 (`Draft`)
+### FR-55 compose-rust 컴포지션 안의 Dioxus 트리 (`Agreed`)
 
-추적: 이슈 #320. 한 프로세스, 한 Host에서 compose-rust 컴포저블로 쓴 화면(`compose_rust::LaunchBuilder::launch(content)`, 슬롯 테이블 `Recomposer`)이 자기 노드 하나, 또는 자기가 여는 `Window` 하나에 Dioxus 컴포넌트 트리를 담는다. FR-34.3의 `HtmlView`가 Dioxus 위젯 트리 안에 HTML 페이지를 담는 것과 같은 모양이다. 쓰는 곳: Ember 셸(compose-rust 컴포지션)이 에디터 창(`HtmlView`를 담은 Dioxus 트리)을 둘째 프로세스로 띄우지 않고 자기 `Window`로 연다. Host가 여러 런타임을 한 배치에 쓰게 하는 이음매(손님 런타임의 노드와 핸들러 범위, 이벤트와 크기 보고의 전달)는 compose-rust의 것이고 그쪽 이슈로 간다. 이 항목은 그 위에 얹는 dioxus-compose 쪽을 다룬다.
+추적: 이슈 #320. 리더 합의 2026-11-29(소유자: "내가 같은 프로세스에서 쓰지 마라고 한 적이 있나?"). 한 프로세스, 한 Host에서 compose-rust 컴포저블로 쓴 화면(`compose_rust::LaunchBuilder::launch(content)`, 슬롯 테이블 `Recomposer`)이 자기 노드 하나, 또는 자기가 여는 `Window` 하나에 Dioxus 컴포넌트 트리를 담는다. FR-34.3의 `HtmlView`가 Dioxus 위젯 트리 안에 HTML 페이지를 담는 것과 같은 모양이다. 쓰는 곳: Ember 셸(compose-rust 컴포지션)이 에디터 창(`HtmlView`를 담은 Dioxus 트리)을 둘째 프로세스로 띄우지 않고 자기 `Window`로 연다. Host가 여러 런타임을 한 배치에 쓰게 하는 이음매(손님 런타임의 노드와 핸들러 범위, 이벤트와 크기 보고의 전달)는 compose-rust의 것이고 그쪽 이슈로 간다. 이 항목은 그 위에 얹는 dioxus-compose 쪽을 다룬다.
 
 #### 55.1 `DioxusView` 컴포저블
 
