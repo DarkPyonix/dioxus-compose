@@ -191,7 +191,7 @@ impl HtmlRuntime {
         let token = compose_rust::window::next_node_token();
         bridge.observe_island(token);
         let follows = config.titlebar_area.is_none();
-        let mut runtime = Self::with_bridge(app, config, bridge);
+        let mut runtime = Self::with_bridge(app, config, bridge, None);
         runtime.titlebar_follows_window = follows;
         runtime.island_size = Some(compose_rust::window::subscribe_node(
             token,
@@ -209,13 +209,19 @@ impl HtmlRuntime {
         config: HtmlConfig,
         first_node: u32,
         first_handler: u64,
+        window: Option<crate::dioxus_view::TreeWindow>,
     ) -> Self {
         let mut bridge = PlanBridge::with_id_bases(first_node, first_handler);
         bridge.size_scroll_to_viewport();
-        Self::with_bridge(app, config, bridge)
+        Self::with_bridge(app, config, bridge, window)
     }
 
-    fn with_bridge(app: fn() -> Element, config: HtmlConfig, bridge: PlanBridge) -> Self {
+    fn with_bridge(
+        app: fn() -> Element,
+        config: HtmlConfig,
+        bridge: PlanBridge,
+        window: Option<crate::dioxus_view::TreeWindow>,
+    ) -> Self {
         let configured_scheme = config.color_scheme;
         let configured_reduced_motion = config.reduced_motion;
         let moments: Rc<RefCell<Vec<AnimationMoment>>> = Rc::default();
@@ -243,7 +249,7 @@ impl HtmlRuntime {
             renderer_focused: None,
             configured_scheme,
             configured_reduced_motion,
-            dom: HtmlDom::with_config(app, config),
+            dom: HtmlDom::with_config_in(app, config, window),
             bridge,
             batch: Batch::new(),
             typed: HashMap::new(),
