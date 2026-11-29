@@ -1066,6 +1066,12 @@ impl HtmlDom {
         }
     }
 
+    /// The text the field `node` holds for the page: what the user last committed in it,
+    /// or its `value` before that.
+    pub(crate) fn field_text(&self, node: NodeId) -> String {
+        form::field_value(&self.doc, self.state.committed_values(), node)
+    }
+
     /// What a renderer calls when the user commits text to the field `node` (an
     /// `<input>` or `<textarea>`): delivers an `input` event carrying `value` to the
     /// nearest handler at or around the field. Returns the node whose handler received it.
@@ -1257,17 +1263,29 @@ impl HtmlDom {
     /// to the control, matching browser default paste behavior.
     /// Returns the target node whose handler received the event, or `Some(node)`.
     pub fn paste(&mut self, node: NodeId, text: &str) -> Option<NodeId> {
-        let mut prevented = false;
-        let mut target_node = None;
-        if let Some((target, element)) = self.listener_target(node, "paste") {
-            let data = ClipboardEventData::new(text);
-            prevented = self.send(element, "paste", Box::new(data), true);
-            target_node = Some(target);
-        }
+        let (target, prevented) = self.send_paste(node, text);
         if !prevented {
             self.apply_default_paste(node, text);
         }
-        target_node.or(Some(node))
+        target.or(Some(node))
+    }
+
+    /// Delivers `paste` carrying `text` the way [`HtmlDom::paste`] does, without inserting
+    /// the text anywhere: for a native field that has already pasted it at its own caret.
+    /// Returns the node whose handler received the event.
+    pub(crate) fn paste_event(&mut self, node: NodeId, text: &str) -> Option<NodeId> {
+        self.send_paste(node, text).0
+    }
+
+    /// Sends `paste` to the nearest handler at or around `node`: the node that received
+    /// it, and whether a handler prevented the default.
+    fn send_paste(&mut self, node: NodeId, text: &str) -> (Option<NodeId>, bool) {
+        let Some((target, element)) = self.listener_target(node, "paste") else {
+            return (None, false);
+        };
+        let data = ClipboardEventData::new(text);
+        let prevented = self.send(element, "paste", Box::new(data), true);
+        (Some(target), prevented)
     }
 
     /// Delivers `copy` to the nearest handler at or around `node`, bubbling the way Dioxus

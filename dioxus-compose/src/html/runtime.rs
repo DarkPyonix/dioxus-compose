@@ -169,10 +169,22 @@ pub struct HtmlRuntime {
     /// Whether `env(titlebar-area-*)` follows the window's reports. It does for a
     /// whole-screen page whose configuration names no title bar area of its own.
     titlebar_follows_window: bool,
-    /// Nodes currently composing with an IME.
-    composing: HashSet<NodeId>,
-    /// Text waiting to be delivered as a `paste` event to the focused element.
-    pending_pastes: Rc<RefCell<Vec<(NodeId, String)>>>,
+    /// Fields composing with an IME, each with the text it held when the composition
+    /// started, so the composed part can be told apart from the text around it.
+    composing: HashMap<NodeId, String>,
+    /// Clipboard text waiting to be delivered as a `paste` event.
+    pending_pastes: Rc<RefCell<Vec<PendingPaste>>>,
+}
+
+/// A clipboard read a paste shortcut asked for, answered and waiting for the page.
+struct PendingPaste {
+    /// The element the shortcut was pressed in.
+    node: NodeId,
+    text: String,
+    /// Whether the shortcut was pressed in a native field. The field pastes the text
+    /// itself, at its caret, and reports the result as its new text, so the page only
+    /// hears the `paste` event and inserts nothing.
+    into_field: bool,
 }
 
 impl HtmlRuntime {
@@ -255,7 +267,7 @@ impl HtmlRuntime {
             content_size: None,
             scroll,
             titlebar_follows_window: false,
-            composing: HashSet::new(),
+            composing: HashMap::new(),
             pending_pastes: Rc::default(),
         }
     }
@@ -568,8 +580,8 @@ impl HtmlRuntime {
     /// The field `node` lost the focus: `change` if its text changed, then `blur`, in the
     /// order a browser sends them.
     fn deliver_blur(&mut self, node: NodeId) {
-        if self.composing.remove(&node) {
-            let data = self.typed.get(&node).cloned().unwrap_or_default();
+        if let Some(base) = self.composing.remove(&node) {
+            let data = self.composed_text(node, &base);
             self.dom.composition_end(node, &data);
         }
         self.deliver_change(node);
@@ -588,10 +600,16 @@ impl HtmlRuntime {
         }
         self.typed.insert(node, text.to_owned());
         self.edited.insert(node);
-        if self.composing.contains(&node) {
-            self.dom.composition_update(node, text);
+        if let Some(base) = self.composing.get(&node) {
+            let data = composed_part(base, text).to_owned();
+            self.dom.composition_update(node, &data);
         }
         self.dom.input(node, text);
+    }
+
+    /// What the IME has composed in `node` since its composition started from `base`.
+    fn composed_text(&self, node: NodeId, base: &str) -> String {
+        composed_part(base, &self.dom.field_text(node)).to_owned()
     }
 
     /// The user is done with a field: `change`, if its text changed since the last one.
@@ -606,8 +624,12 @@ impl HtmlRuntime {
     /// Delivers pending clipboard paste events to their target DOM elements.
     fn deliver_pastes(&mut self) {
         let pastes = self.pending_pastes.borrow_mut().split_off(0);
-        for (node, text) in pastes {
-            self.dom.paste(node, &text);
+        for paste in pastes {
+            if paste.into_field {
+                self.dom.paste_event(paste.node, &paste.text);
+            } else {
+                self.dom.paste(paste.node, &paste.text);
+            }
         }
     }
 
@@ -623,7 +645,7 @@ impl HtmlRuntime {
             self.composing.remove(&node);
             self.pending_pastes
                 .borrow_mut()
-                .retain(|(id, _)| *id != node);
+                .retain(|paste| paste.node != node);
         }
     }
 
@@ -734,7 +756,7 @@ impl Runtime for HtmlRuntime {
                 },
             ) => {
                 let modifiers = wire_modifiers(*shift_key, *ctrl_key, *alt_key, *meta_key);
-                let is_composing = self.composing.contains(&node);
+                let is_composing = self.composing.contains_key(&node);
                 let input = wire_key_input(*key, modifiers, *repeat, *code, text, is_composing);
                 let dom_code = input.code;
                 let from_field = kind == BridgeEvent::FieldKeyDown;
@@ -742,32 +764,32 @@ impl Runtime for HtmlRuntime {
                     self.deliver_focus(node);
                 }
                 let prevented = self.dom.key_down_input(Some(node), &input);
-                if !prevented {
-                    let is_mac = cfg!(target_os = "macos");
-                    let cmd_ctrl = if is_mac {
-                        *meta_key && !*ctrl_key
-                    } else {
-                        *ctrl_key && !*meta_key
-                    };
-                    if cmd_ctrl && !*alt_key {
-                        let is_v = text.eq_ignore_ascii_case("v") || matches!(dom_code, Code::KeyV);
-                        let is_c = text.eq_ignore_ascii_case("c") || matches!(dom_code, Code::KeyC);
-                        let is_x = text.eq_ignore_ascii_case("x") || matches!(dom_code, Code::KeyX);
-                        if is_v {
-                            let target = self.focused.unwrap_or(node);
-                            let pending = self.pending_pastes.clone();
-                            compose_rust::clipboard::read_text(move |result| {
-                                if let Ok(Some(clip_text)) = result {
-                                    pending.borrow_mut().push((target, clip_text));
-                                }
-                            });
-                        } else if is_c {
-                            let target = self.focused.unwrap_or(node);
-                            self.dom.copy(target);
-                        } else if is_x {
-                            let target = self.focused.unwrap_or(node);
-                            self.dom.cut(target);
-                        }
+                if !prevented
+                    && !is_composing
+                    && shortcut_modifier(*ctrl_key, *meta_key)
+                    && !*alt_key
+                {
+                    let is_v = text.eq_ignore_ascii_case("v") || matches!(dom_code, Code::KeyV);
+                    let is_c = text.eq_ignore_ascii_case("c") || matches!(dom_code, Code::KeyC);
+                    let is_x = text.eq_ignore_ascii_case("x") || matches!(dom_code, Code::KeyX);
+                    if is_v {
+                        let target = self.focused.unwrap_or(node);
+                        let pending = self.pending_pastes.clone();
+                        compose_rust::clipboard::read_text(move |result| {
+                            if let Ok(Some(text)) = result {
+                                pending.borrow_mut().push(PendingPaste {
+                                    node: target,
+                                    text,
+                                    into_field: from_field,
+                                });
+                            }
+                        });
+                    } else if is_c {
+                        let target = self.focused.unwrap_or(node);
+                        self.dom.copy(target);
+                    } else if is_x {
+                        let target = self.focused.unwrap_or(node);
+                        self.dom.cut(target);
                     }
                 }
                 self.deliver_pastes();
@@ -791,7 +813,7 @@ impl Runtime for HtmlRuntime {
                 },
             ) => {
                 let modifiers = wire_modifiers(*shift_key, *ctrl_key, *alt_key, *meta_key);
-                let is_composing = self.composing.contains(&node);
+                let is_composing = self.composing.contains_key(&node);
                 let input = wire_key_input(*key, modifiers, *repeat, *code, text, is_composing);
                 let from_field = kind == BridgeEvent::FieldKeyUp;
                 let prevented = self.dom.key_up_input(Some(node), &input);
@@ -880,12 +902,16 @@ impl Runtime for HtmlRuntime {
             }
             (BridgeEvent::CompositionChange, EventPayload::CompositionChanged { composing }) => {
                 if *composing {
-                    if self.composing.insert(node) {
-                        let data = self.typed.get(&node).cloned().unwrap_or_default();
-                        self.dom.composition_start(node, &data);
+                    if !self.composing.contains_key(&node) {
+                        let base = self.dom.field_text(node);
+                        self.composing.insert(node, base);
+                        // A browser's `compositionstart` carries the selected text the
+                        // composition replaces. The field keeps its selection to itself, so
+                        // the composition starts from nothing here.
+                        self.dom.composition_start(node, "");
                     }
-                } else if self.composing.remove(&node) {
-                    let data = self.typed.get(&node).cloned().unwrap_or_default();
+                } else if let Some(base) = self.composing.remove(&node) {
+                    let data = self.composed_text(node, &base);
                     self.dom.composition_end(node, &data);
                 }
             }
@@ -935,6 +961,42 @@ impl Runtime for HtmlRuntime {
     fn run_in_context(&mut self, action: &mut dyn FnMut()) {
         self.dom.virtual_dom_mut().in_scope(ScopeId::ROOT, action);
     }
+}
+
+/// Whether the modifiers held are the ones the platform's clipboard shortcuts use:
+/// Command on Apple systems, Control elsewhere, alone either way.
+///
+/// A page built for the web runs on every system in one binary and cannot tell at compile
+/// time which one it is on, so there either key alone counts: a browser on macOS sends
+/// Command V, one on Windows or Linux sends Control V, and neither hands the page the
+/// other combination for a paste.
+fn shortcut_modifier(ctrl_key: bool, meta_key: bool) -> bool {
+    if cfg!(target_arch = "wasm32") {
+        ctrl_key != meta_key
+    } else if cfg!(any(target_os = "macos", target_os = "ios")) {
+        meta_key && !ctrl_key
+    } else {
+        ctrl_key && !meta_key
+    }
+}
+
+/// The part of `text` an IME composed into a field that held `base` when the composition
+/// started: what is left once the text both share at the start and at the end is taken
+/// away. Composing types at one place, so the rest of the field is the same on both sides.
+fn composed_part<'a>(base: &str, text: &'a str) -> &'a str {
+    let prefix = base
+        .char_indices()
+        .zip(text.char_indices())
+        .find(|((_, a), (_, b))| a != b)
+        .map_or(base.len().min(text.len()), |((at, _), _)| at);
+    let suffix = base[prefix..]
+        .chars()
+        .rev()
+        .zip(text[prefix..].chars().rev())
+        .take_while(|(a, b)| a == b)
+        .map(|(a, _)| a.len_utf8())
+        .sum::<usize>();
+    &text[prefix..text.len() - suffix]
 }
 
 fn wire_modifiers(shift_key: bool, ctrl_key: bool, alt_key: bool, meta_key: bool) -> Modifiers {
