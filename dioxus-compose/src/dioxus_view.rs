@@ -407,8 +407,10 @@ impl Runtime for CompositionRuntime {
     }
 
     fn render(&mut self, frame_time_nanos: Option<u64>) {
+        crate::html::set_frame_time(frame_time_nanos);
         Runtime::render(&mut self.composition, frame_time_nanos);
         self.finish();
+        crate::html::set_frame_time(None);
     }
 
     fn handle_event(&mut self, event: &HostEvent<'_>) -> Result<i64, ProtocolError> {
