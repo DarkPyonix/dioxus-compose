@@ -483,7 +483,10 @@ pub(crate) mod inline {
     /// Whether `language`'s grammar has been decoded on this thread.
     #[cfg(test)]
     pub(crate) fn is_warm(language: &str) -> bool {
-        WARM.with(|warm| warm.borrow().contains(super::canonical_language(language).as_str()))
+        WARM.with(|warm| {
+            warm.borrow()
+                .contains(super::canonical_language(language).as_str())
+        })
     }
 
     /// Decodes `language`'s grammar now, in the render that shows its first block, if it
@@ -782,7 +785,10 @@ mod tests {
             dioxus_core::use_hook(|| {
                 for (language, code) in [
                     ("json", "{\"a\": [1, 2, \"three\"]}\n".repeat(200)),
-                    ("typescript", "const value: number = compute(1, \"a\"); // x\n".repeat(200)),
+                    (
+                        "typescript",
+                        "const value: number = compute(1, \"a\"); // x\n".repeat(200),
+                    ),
                     ("rust", big_block(200, 0)),
                 ] {
                     inline::run(
@@ -840,7 +846,12 @@ mod tests {
             resume();
             dioxus_core::use_hook(|| {
                 let code = "val x = 1\n";
-                inline::run(key_of("kotlin", code), "kotlin", Arc::from(code), Box::new(|_, _| {}));
+                inline::run(
+                    key_of("kotlin", code),
+                    "kotlin",
+                    Arc::from(code),
+                    Box::new(|_, _| {}),
+                );
             });
             Ok(dioxus_core::VNode::placeholder())
         }
@@ -855,9 +866,15 @@ mod tests {
 
         let mut dom = VirtualDom::new(kotlin_only);
         dom.rebuild_in_place();
-        assert!(inline::is_warm("kotlin"), "kotlin was not decoded in the block's first render");
+        assert!(
+            inline::is_warm("kotlin"),
+            "kotlin was not decoded in the block's first render"
+        );
         for language in supported_languages().filter(|language| *language != "kotlin") {
-            assert!(!inline::is_warm(language), "{language} was decoded for a kotlin block");
+            assert!(
+                !inline::is_warm(language),
+                "{language} was decoded for a kotlin block"
+            );
         }
     }
 
