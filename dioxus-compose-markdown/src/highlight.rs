@@ -657,7 +657,7 @@ mod tests {
     // colours more than SLICE_BYTES. The bound is in bytes, not milliseconds, because a
     // test runner's clock measures the runner: colouring costs about 390 bytes a
     // millisecond in a release build (a 256 byte slice 0.86 ms at worst on the machine
-    // the SPEC records), and a shared CI machine ran the same slice in 1.28 ms at best.
+    // these numbers were recorded on), and a shared CI machine ran it in 1.28 ms at best.
     // `measure_highlighter_costs` prints the times for this machine.
     #[test]
     fn fr37_21_every_web_slice_stays_within_the_streaming_frame() {
