@@ -346,7 +346,7 @@ dependencies = [
 [[package]]
 name = "compose-rust"
 version = "0.0.12"
-source = "git+https://github.com/DarkPyonix/compose-rust?rev=9171cd5c2abc04e448a135acc1183236d0860097#9171cd5c2abc04e448a135acc1183236d0860097"
+source = "git+https://github.com/DarkPyonix/compose-rust?rev=d240af623d382f45b4475a39cedf354d662cb519#d240af623d382f45b4475a39cedf354d662cb519"
 dependencies = [
  "compose-rust-macros",
  "jni",
@@ -355,7 +355,7 @@ dependencies = [
 [[package]]
 name = "compose-rust-macros"
 version = "0.0.12"
-source = "git+https://github.com/DarkPyonix/compose-rust?rev=9171cd5c2abc04e448a135acc1183236d0860097#9171cd5c2abc04e448a135acc1183236d0860097"
+source = "git+https://github.com/DarkPyonix/compose-rust?rev=d240af623d382f45b4475a39cedf354d662cb519#d240af623d382f45b4475a39cedf354d662cb519"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -2059,6 +2059,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "93fc1dc3aaa9bfed95e02e6eadabb4baf7e3078b0bd1b4d7b6b0b68378900502"
 dependencies = [
  "winapi-util",
+]
+
+[[package]]
+name = "sample-composition"
+version = "0.0.0"
+dependencies = [
+ "compose-rust",
+ "dioxus-compose",
+ "dioxus-hooks",
 ]
 
 [[package]]

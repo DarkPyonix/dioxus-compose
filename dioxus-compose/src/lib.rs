@@ -22,6 +22,7 @@ pub use compose_rust::ios_main;
 // renderer draws (`paint`). Their public names are gathered in `html`, apart from the
 // crate root, because some of them (`Brush`, `TextAlign`) already mean a widget's here.
 mod animated_visibility;
+mod dioxus_view;
 mod dom;
 mod extensions;
 mod hooks;
@@ -125,6 +126,7 @@ pub mod window_attr_markers {
         AttributeValue::any_value(v)
     });
 }
+pub use dioxus_view::{CompositionRuntime, DioxusView, composition_runtime};
 pub use hooks::{
     Animated, CodeEditorHandle, RichTextHandle, WindowHandle, ZoomHandle, animate_color_as_state,
     animate_float_as_state, animate_offset_as_state, current_window, use_animation_event,
