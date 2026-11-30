@@ -210,24 +210,29 @@ pub(crate) fn checkedness(doc: &BaseDocument, node: NodeId) -> bool {
 /// Sets a laid-out checkbox or radio button's checkedness and has its style worked out
 /// again, so `:checked` rules follow. Does nothing to a node that has no such state yet.
 pub(crate) fn set_checkedness(doc: &mut BaseDocument, node: NodeId, checked: bool) {
-    let Some(state) = doc
-        .get_node_mut(node)
-        .and_then(|node| node.element_data_mut())
-        .and_then(|element| element.checkbox_input_checked_mut())
+    let Some(current) = doc
+        .get_node(node)
+        .and_then(|node| node.element_data())
+        .and_then(|element| element.checkbox_input_checked())
     else {
         return;
     };
-    if *state == checked {
+    if current == checked {
         return;
     }
-    *state = checked;
+    // `:checked` matches the element state, which blitz-dom keeps beside the checkedness:
+    // the state is snapshotted before it changes, then both are set together.
+    doc.snapshot_node_state_only(node);
+    if let Some(element) = doc.get_node_mut(node).and_then(|node| node.element_data_mut()) {
+        element.set_checkbox_input_checked(checked);
+    }
     // As blitz-dom does when an attribute changes: the node and its parent are styled
     // again, so that rules on the control's siblings (`:checked + label`) follow too.
-    doc.snapshot_node(node);
     let parent = doc.get_node(node).and_then(|node| node.parent);
     for id in std::iter::once(node).chain(parent) {
-        if let Some(target) = doc.get_node(id)
-            && let Some(data) = target.stylo_element_data.borrow_mut().as_mut()
+        if let Some(target) = doc.get_node_mut(id)
+            && let Some(stylo) = target.try_stylo_element_data_mut()
+            && let Some(mut data) = stylo.get_mut()
         {
             data.hint |= RestyleHint::restyle_subtree();
         }
@@ -326,7 +331,7 @@ fn connected_elements(doc: &BaseDocument) -> Vec<NodeId> {
         }
     }
     let mut out = Vec::new();
-    walk(doc, 0, &mut out);
+    walk(doc, doc.root_node().id, &mut out);
     out
 }
 

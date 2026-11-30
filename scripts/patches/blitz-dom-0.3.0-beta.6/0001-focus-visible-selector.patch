@@ -1,0 +1,81 @@
+diff -ru a/src/document.rs b/src/document.rs
+--- a/src/document.rs	2026-12-01 02:26:32
++++ b/src/document.rs	2026-12-01 02:26:54
+@@ -328,6 +328,9 @@
+     pub(crate) pointer_captures: SmallVec<[(BlitzPointerId, NodeId); 2]>,
+     /// The node which is currently focussed (if any)
+     pub(crate) focus_node_id: Option<NodeId>,
++    /// Whether the next focus change comes from keyboard navigation, which is what
++    /// `:focus-visible` follows.
++    pub(crate) focus_from_keyboard: bool,
+     /// The node which is currently active (if any)
+     pub(crate) active_node_id: Option<NodeId>,
+     /// The node which recieved a mousedown event (if any)
+@@ -558,6 +561,7 @@
+             hover_node_is_text: false,
+             last_client_pointer_position: None,
+             focus_node_id: None,
++            focus_from_keyboard: false,
+             active_node_id: None,
+             mousedown_node_id: None,
+             has_active_animations: false,
+@@ -1944,15 +1948,27 @@
+     pub fn focus_next_node(&mut self) -> Option<NodeId> {
+         let focussed_node_id = self.get_focussed_node_id()?;
+         let id = self.next_node(&self.nodes[focussed_node_id], |node| node.is_focussable())?;
++        let previous = self.focus_from_keyboard;
++        self.focus_from_keyboard = true;
+         self.set_focus_to(id);
++        self.focus_from_keyboard = previous;
+         Some(id)
+     }
+ 
++    /// Say whether the focus changes that follow come from the keyboard. A focused
++    /// element matches `:focus-visible` only when its focus came from the keyboard.
++    pub fn set_focus_from_keyboard(&mut self, from_keyboard: bool) {
++        self.focus_from_keyboard = from_keyboard;
++    }
++
+     /// Move focus to the previous focussable node in the document
+     pub fn focus_prev_node(&mut self) -> Option<NodeId> {
+         let focussed_node_id = self.get_focussed_node_id()?;
+         let id = self.prev_node(&self.nodes[focussed_node_id], |node| node.is_focussable())?;
++        let previous = self.focus_from_keyboard;
++        self.focus_from_keyboard = true;
+         self.set_focus_to(id);
++        self.focus_from_keyboard = previous;
+         Some(id)
+     }
+ 
+@@ -2009,10 +2025,18 @@
+         }
+ 
+         // Focus the new node
++        let from_keyboard = self.focus_from_keyboard;
+         self.snapshot_node_and(
+             focus_node_id,
+             ElementState::FOCUS | ElementState::FOCUSRING,
+-            |node| node.focus(shell_provider),
++            |node| {
++                node.focus(shell_provider);
++                if !from_keyboard {
++                    if let Some(data) = node.element_data_mut() {
++                        data.element_state.remove(ElementState::FOCUSRING);
++                    }
++                }
++            },
+         );
+ 
+         // Update :focus-within on the ancestor chains (shared prefix stays)
+diff -ru a/src/stylo/dom.rs b/src/stylo/dom.rs
+--- a/src/stylo/dom.rs	2026-12-01 02:26:32
++++ b/src/stylo/dom.rs	2026-12-01 02:26:49
+@@ -291,7 +291,7 @@
+             NonTSPseudoClass::FocusWithin => {
+                 self.element_state().contains(ElementState::FOCUS_WITHIN)
+             }
+-            NonTSPseudoClass::FocusVisible => false,
++            NonTSPseudoClass::FocusVisible => self.element_state().contains(ElementState::FOCUSRING),
+             NonTSPseudoClass::Fullscreen => false,
+             NonTSPseudoClass::Hover => self.element_state().contains(ElementState::HOVER),
+             NonTSPseudoClass::Indeterminate => false,

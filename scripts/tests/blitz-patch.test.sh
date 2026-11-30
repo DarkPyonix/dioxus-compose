@@ -24,11 +24,11 @@ fail() {
 }
 
 # --- the directory's version is the pinned version ---------------------------
-pinned="$(sed -nE 's/^blitz-dom[[:space:]]*=[[:space:]]*"=([0-9.]+)".*/\1/p' dioxus-compose/Cargo.toml)"
+pinned="$(sed -nE 's/^blitz-dom[[:space:]]*=[[:space:]]*"=([0-9A-Za-z.-]+)".*/\1/p' dioxus-compose/Cargo.toml)"
 dirs=(scripts/patches/blitz-dom-*)
 if [[ -z "$pinned" ]]; then
     fail "dioxus-compose/Cargo.toml has no exact blitz-dom pin" \
-         "expected a line like: blitz-dom = \"=0.2.4\""
+         "expected a line like: blitz-dom = \"=0.3.0-beta.6\""
 elif [[ ${#dirs[@]} -ne 1 || "${dirs[0]}" != "scripts/patches/blitz-dom-$pinned" ]]; then
     fail "the patch directory does not match the pin" \
          "pinned: blitz-dom =$pinned" \

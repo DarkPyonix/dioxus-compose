@@ -1824,11 +1824,11 @@ pub(crate) struct MeasuredMarker {
 #[derive(Debug, Default)]
 pub(crate) struct MeasuredTexts {
     /// The text of each inline formatting context the measurer sized, keyed by its node.
-    pub texts: HashMap<usize, MeasuredText>,
+    pub texts: HashMap<NodeId, MeasuredText>,
     /// The list markers drawn as runs of their own, keyed by the list item's node.
-    pub markers: HashMap<usize, MeasuredMarker>,
+    pub markers: HashMap<NodeId, MeasuredMarker>,
     /// The alt text of each `<img>` drawn as a broken image, keyed by the `<img>`.
-    pub alts: HashMap<usize, MeasuredAlt>,
+    pub alts: HashMap<NodeId, MeasuredAlt>,
 }
 
 /// The alt text of an `<img>` drawn as a broken image, measured during layout.

@@ -344,13 +344,18 @@ impl Frames for FixtureFrames {
 /// blitz-dom's resolve phases as the layout pass runs them before its own layout: the
 /// style cascade, layout tree construction, the deferred construction tasks (Parley
 /// shaping each inline formatting context) and the conversion of computed styles to
-/// Taffy styles. Kept in step with `resolve_styles` in src/layout.rs by hand.
+/// Taffy styles. blitz-dom 0.3 keeps no Taffy style on its nodes, so the conversion is the
+/// layout pass's own: `stylo_taffy::to_taffy_style` over every styled node. Kept in step
+/// with `resolve_styles` in src/layout.rs by hand.
 fn blitz_resolve_phases(doc: &mut BaseDocument) {
     doc.resolve_stylist(0.0);
     doc.resolve_layout_children();
     doc.resolve_deferred_tasks();
-    let root = doc.root_element().id;
-    doc.flush_styles_to_layout(root);
+    for (_, node) in doc.tree().iter() {
+        if let Some(style) = node.primary_styles() {
+            black_box(stylo_taffy::to_taffy_style(&style));
+        }
+    }
 }
 
 // ------------------------------------------------------------------------------------------
