@@ -300,6 +300,7 @@ pub(crate) fn resolve_styles(doc: &mut BaseDocument, now: f64) {
     doc.resolve(now);
 }
 
+#[cfg(not(feature = "patched-blitz"))]
 /// What the last pass left on a node: its cache, its unrounded layout, the out-of-flow
 /// boxes it is the containing block of, and its own containing block.
 struct SavedLayout {
@@ -309,6 +310,7 @@ struct SavedLayout {
     containing_block: Option<DomId>,
 }
 
+#[cfg(not(feature = "patched-blitz"))]
 /// What the last pass left on every node that takes part in layout, so that what blitz-dom's
 /// own layout in `resolve` writes over it can be put back.
 fn save_layouts(doc: &BaseDocument) -> HashMap<DomId, SavedLayout> {
@@ -361,6 +363,11 @@ pub(crate) fn resolve_styles_incremental(
     #[cfg(feature = "patched-blitz")]
     doc.update_form_control_states();
 
+    // Without the workspace's patch, blitz-dom's own layout inside `resolve` writes over the
+    // caches and layouts the last pass left, so they are saved here and put back below.
+    // With it, `resolve` lays nothing out and only clears the caches of the nodes it
+    // damaged, which are recomputed to the same values; nothing needs saving.
+    #[cfg(not(feature = "patched-blitz"))]
     let saved_layouts = if state.initialized {
         save_layouts(doc)
     } else {
@@ -371,6 +378,9 @@ pub(crate) fn resolve_styles_incremental(
 
     let mut box_style_changed_nodes = HashSet::new();
     let mut text_style_changed_nodes = HashSet::new();
+    // The nodes in the document whose computed values are new this frame. Only their Taffy
+    // styles can have changed: the conversion reads nothing but the computed values.
+    let mut restyled: HashSet<DomId> = HashSet::new();
     for (id, node) in doc.tree().iter() {
         if !node.flags.is_in_document() {
             continue;
@@ -388,6 +398,7 @@ pub(crate) fn resolve_styles_incremental(
             continue;
         }
         state.computed_ptrs.insert(id, held);
+        restyled.insert(id);
 
         let disp = primary.slow_clone_display();
         let pos = primary.slow_clone_position();
@@ -412,12 +423,40 @@ pub(crate) fn resolve_styles_incremental(
         }
     }
 
-    // Box construction may have made new anonymous blocks and pseudo-elements, which have
-    // no computed values of their own to compare, so every node's Taffy style is compared.
+    // Box construction may have made new anonymous blocks and pseudo-elements, which are
+    // not in the document, so their computed values are compared here by address as well.
+    // A node whose computed values are the ones it had keeps the Taffy style it had.
     let mut style_changed_nodes = HashSet::new();
+    let mut outside: Vec<(DomId, ServoArc<ComputedValues>)> = Vec::new();
     for (id, node) in doc.tree().iter() {
-        if !node.flags.is_in_document() && node.layout_parent.get().is_none() {
+        let in_document = node.flags.is_in_document();
+        if !in_document && node.layout_parent.get().is_none() {
             continue;
+        }
+        // A node that lost its computed values (under `display: none`) has no Taffy style,
+        // as a table converted from scratch would not have one for it.
+        if node.primary_styles().is_none() {
+            if state.styles.remove(&id).is_some() {
+                style_changed_nodes.insert(id);
+            }
+            continue;
+        }
+        if state.styles.contains_key(&id) {
+            if in_document {
+                if !restyled.contains(&id) {
+                    continue;
+                }
+            } else if let Some(primary) = node.primary_styles()
+                && state
+                    .computed_ptrs
+                    .get(&id)
+                    .is_some_and(|kept| ServoArc::ptr_eq(kept, &*primary))
+            {
+                continue;
+            }
+        }
+        if !in_document && let Some(primary) = node.primary_styles() {
+            outside.push((id, (*primary).clone()));
         }
         let Some(style) = taffy_style(node) else {
             continue;
@@ -427,6 +466,7 @@ pub(crate) fn resolve_styles_incremental(
             style_changed_nodes.insert(id);
         }
     }
+    state.computed_ptrs.extend(outside);
 
     // Build the set of nodes whose own layout cache must be invalidated:
     // dirty_nodes, dirty_children_nodes, nodes inside a dirty subtree, nodes whose Taffy,
@@ -491,18 +531,26 @@ pub(crate) fn resolve_styles_incremental(
     }
 
     // A node blitz-dom made during this construction (an anonymous block, a pseudo-element)
-    // has no saved layout: its cache is cleared below with the invalidated ones.
+    // has no saved layout: its cache is cleared below with the invalidated ones. With the
+    // patch nothing is saved, and such a node is one no pass has laid out yet.
     let fresh: Vec<DomId> = doc
         .tree()
         .iter()
         .filter(|(id, node)| {
-            (node.flags.is_in_document() || node.layout_parent.get().is_some())
-                && !saved_layouts.contains_key(id)
+            #[cfg(not(feature = "patched-blitz"))]
+            let unseen = !saved_layouts.contains_key(id);
+            #[cfg(feature = "patched-blitz")]
+            let unseen = {
+                let _ = id;
+                node.try_layout_data().is_none()
+            };
+            (node.flags.is_in_document() || node.layout_parent.get().is_some()) && unseen
         })
         .map(|(id, _)| id)
         .collect();
     if state.initialized {
         invalidated.extend(fresh);
+        #[cfg(not(feature = "patched-blitz"))]
         for (id, saved) in saved_layouts {
             if invalidated.contains(&id) {
                 continue;
@@ -529,7 +577,7 @@ pub(crate) fn resolve_styles_incremental(
 /// keyed by the inline formatting context that holds it, and the list markers that are
 /// drawn on their own.
 pub(crate) fn run_layout(doc: &mut BaseDocument, measurer: &mut dyn TextMeasurer) -> MeasuredTexts {
-    let mut laid_out = run_layout_pass(doc, measurer, None);
+    let mut laid_out = run_layout_pass(doc, measurer, None, None);
     // A measurer that answers from outside the pass (the renderer) is given the questions
     // the pass asked, all at once, and the page is laid out again with its answers. The
     // answers are kept, so the second pass asks nothing new unless a width moved.
@@ -537,7 +585,7 @@ pub(crate) fn run_layout(doc: &mut BaseDocument, measurer: &mut dyn TextMeasurer
         if !measurer.settle() {
             break;
         }
-        laid_out = run_layout_pass(doc, measurer, None);
+        laid_out = run_layout_pass(doc, measurer, None, None);
     }
     laid_out
 }
@@ -564,12 +612,12 @@ pub(crate) fn run_layout_incremental(
     }
 
     let filter = if vp_changed { None } else { Some(invalidated) };
-    let mut laid_out = run_layout_pass(doc, measurer, filter);
+    let mut laid_out = run_layout_pass(doc, measurer, filter, Some(&state.styles));
     for _ in 0..MAX_SETTLE_PASSES {
         if !measurer.settle() {
             break;
         }
-        laid_out = run_layout_pass(doc, measurer, filter);
+        laid_out = run_layout_pass(doc, measurer, filter, Some(&state.styles));
     }
     for (id, measured) in laid_out.texts {
         state.texts.texts.insert(id, measured);
@@ -598,10 +646,14 @@ pub(crate) fn run_layout_incremental(
 /// pass. Answers are cached, so a page settles after one or two.
 const MAX_SETTLE_PASSES: usize = 3;
 
+/// `base` is the Taffy style of every node as [`taffy_styles`] would convert it, when the
+/// caller keeps such a table up to date (the incremental path); otherwise it is converted
+/// here.
 fn run_layout_pass(
     doc: &mut BaseDocument,
     measurer: &mut dyn TextMeasurer,
     invalidated: Option<&HashSet<DomId>>,
+    base: Option<&TaffyStyles>,
 ) -> MeasuredTexts {
     // No size blitz-dom measured with Parley may answer for a node this pass measures.
     match invalidated {
@@ -627,7 +679,10 @@ fn run_layout_pass(
     let width = viewport.window_size.0 as f32 / scale;
     let height = viewport.window_size.1 as f32 / scale;
     let root = taffy_node_id(doc.root_element().id);
-    let mut styles = taffy_styles(doc);
+    let mut styles = match base {
+        Some(base) => base.clone(),
+        None => taffy_styles(doc),
+    };
     size_selects_in_lines(doc, &mut styles, measurer);
     size_widgets(doc, &mut styles);
     size_image_fallbacks(doc, &mut styles, measurer);
