@@ -514,7 +514,7 @@ pub struct ReplacedImage {
     /// outside is not drawn. Without a natural size it is the content box.
     pub image_rect: Rect,
     pub fit: ObjectFit,
-    /// What the application's [`ImageResolver`](crate::html::ImageResolver) answered for the
+    /// What the application's [`ResourceResolver`](crate::html::ResourceResolver) answered for the
     /// image's natural size during layout, if anything.
     pub natural_size: Option<(f32, f32)>,
     /// The element's computed CSS `color`, which `currentColor` in an SVG image takes.

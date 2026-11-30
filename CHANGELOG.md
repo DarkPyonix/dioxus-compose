@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+### HTML: `@font-face` fonts are registered and drawn
+
+A font declared with `@font-face` in any of the document's stylesheets is registered with the
+renderer once as a font asset, and text whose `font-family` names it is measured and drawn in
+it, the `::before` letters of an icon font included. A `data:` source is decoded in place;
+any other URL is asked of the application through `ResourceResolver::font`, once per
+document. Of several faces of one family, the one CSS font matching picks for the text's
+`font-style` and `font-weight` is used. Rules inside a matching `@media` block or a true
+`@supports` block count. Each document uses its own faces. Not yet: rules from an `@import`ed
+sheet (the document does not load imported CSS), `font-stretch` and `unicode-range`.
+
+`ImageResolver` is now `ResourceResolver`, since it hands over fonts as well as images;
+`HtmlConfig::images` is `HtmlConfig::resources` and `HtmlDom::set_image_resolver` is
+`HtmlDom::set_resource_resolver`.
+
 ### HTML: motion through a 3D transform is played
 
 A `transform` transition or `@keyframes` animation with a 3D keyframe goes to the renderer
@@ -22,7 +37,7 @@ it: a `cubic-bezier()` at the same points, `linear` as it is, and `steps()` as o
 An `<svg>` written in the page is drawn in its box. Its markup is registered with the
 renderer as an SVG asset, with the SVG namespace added and every `currentColor` written as
 the colour of the element that uses it, so an inline icon follows the colour of its button.
-No `ImageResolver` is involved. At most 256 inline pictures stay registered; past that the
+No `ResourceResolver` is involved. At most 256 inline pictures stay registered; past that the
 one drawn longest ago is released.
 
 ### rsx: the Switch and Checkbox properties of compose-rust 519ffede
@@ -73,7 +88,7 @@ glyph.
 
 An SVG drawn by an `<img>` takes the element's CSS `color` wherever it says
 `currentColor`, so an icon follows the colour of its button the way it does in a browser.
-`ImageResolver::svg` hands over the SVG's source (it defaults to `None`). The page registers
+`ResourceResolver::svg` hands over the SVG's source (it defaults to `None`). The page registers
 it once per colour it is drawn in, with every `currentColor` written as that colour, and a
 change of `color` draws the registration for the new one. One SVG keeps at most 16 colours
 registered: a new colour past that releases the one drawn longest ago (never one the
@@ -82,7 +97,7 @@ bound, and a released colour drawn again is registered afresh. An SVG without `c
 and an image the resolver gives no source for, is still the asset `resolve` names.
 
 Breaking: `ReplacedImage` has a new public field, `color`, the element's computed `color`,
-so code that builds a `ReplacedImage` with a struct literal must set it. `ImageResolver`
+so code that builds a `ReplacedImage` with a struct literal must set it. `ResourceResolver`
 has a new method, `svg`, with a default that returns `None`, so an existing resolver
 compiles unchanged and keeps drawing what `resolve` names.
 

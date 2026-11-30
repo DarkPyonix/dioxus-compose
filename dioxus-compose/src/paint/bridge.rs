@@ -36,6 +36,7 @@ use compose_rust::schema::{
 use compose_rust::spans::{TextSpan, TextSpans};
 
 use crate::html::NodeId;
+use crate::layout::font_face::DeclaredFonts;
 use crate::layout::measure::{SpanRun, TextLineHeight, TextStyle};
 use crate::layout::renderer_measure::{SpanBase, font_refs, wire_spans};
 use crate::paint::animate;
@@ -324,6 +325,9 @@ impl Placed {
 
 /// Keeps a compose-rust tree in step with a sequence of plans.
 pub struct PlanBridge {
+    /// The faces the plan's document declares with `@font-face`, which font lists are
+    /// built against.
+    fonts: DeclaredFonts,
     next_node_id: u32,
     next_handler_id: u64,
     /// The scroll the page is placed in.
@@ -404,6 +408,7 @@ impl PlanBridge {
     /// into takes ids from a range of its own, so the two never name the same node.
     pub fn with_id_bases(first_node: u32, first_handler: u64) -> Self {
         Self {
+            fonts: DeclaredFonts::default(),
             next_node_id: first_node,
             next_handler_id: first_handler,
             viewport_node: None,
@@ -626,6 +631,8 @@ impl PlanBridge {
             self.sync_zoom(viewport, batch);
             return;
         }
+        let old_fonts = (self.fonts != plan.fonts)
+            .then(|| std::mem::replace(&mut self.fonts, plan.fonts.clone()));
         self.page_size = (viewport.0, viewport.1.max(page_extent(&plan.root)));
         self.canvas_source = plan.canvas;
         self.brushes.clone_from(&plan.brushes);
@@ -702,6 +709,9 @@ impl PlanBridge {
             }
             Some(previous) => {
                 self.apply_changes(batch, &previous, &plan, &pinned, clicks);
+                if let Some(old_fonts) = &old_fonts {
+                    self.refresh_fonts(batch, old_fonts, clicks);
+                }
                 // Brushes the plan no longer uses. compose-rust keeps a registration for
                 // the life of the process and sends it once, so only the bridge's own
                 // record of them goes.
@@ -1560,7 +1570,12 @@ impl PlanBridge {
                 self.set_prop(batch, key, PropertyKind::Text, Prop::Str(text.text.clone()));
                 let color = (inherited_color != Some(text.color)).then_some(text.color);
                 self.set_text_style(batch, key, &text.style, color);
-                self.set_prop(batch, key, PropertyKind::Font, font_prop(&text.style));
+                self.set_prop(
+                    batch,
+                    key,
+                    PropertyKind::Font,
+                    font_prop(&text.style, &self.fonts),
+                );
                 self.sync_text_spans(batch, key, text, clicks);
                 self.set_prop(
                     batch,
@@ -1718,7 +1733,12 @@ impl PlanBridge {
             Prop::Bool(field.multiline),
         );
         self.set_text_style(batch, key, &field.style, Some(field.color));
-        self.set_prop(batch, key, PropertyKind::Font, font_prop(&field.style));
+        self.set_prop(
+            batch,
+            key,
+            PropertyKind::Font,
+            font_prop(&field.style, &self.fonts),
+        );
     }
 
     fn set_dropdown(
@@ -1773,7 +1793,7 @@ impl PlanBridge {
                     value: value.wire(),
                 });
             }
-            let font = font_prop(&dropdown.style);
+            let font = font_prop(&dropdown.style, &self.fonts);
             if font != Prop::None {
                 batch.write(Mutation::SetProp {
                     node_id: option,
@@ -1855,6 +1875,52 @@ impl PlanBridge {
         }
     }
 
+    /// Sends every text's font list again, built against faces the document declared
+    /// since: a text already drawn in a family that has just loaded switches to its face.
+    /// Only lists that changed go out. `old` is what the lists were built against before.
+    fn refresh_fonts(&mut self, batch: &mut Batch, old: &DeclaredFonts, clicks: &dyn ClickTargets) {
+        let texts: Vec<(PlanKey, PlanKind, Vec<u32>)> = self
+            .nodes
+            .iter()
+            .filter(|(_, placed)| {
+                matches!(
+                    placed.kind,
+                    PlanKind::Text(_) | PlanKind::TextField(_) | PlanKind::Dropdown(_)
+                )
+            })
+            .map(|(key, placed)| (*key, placed.kind.clone(), placed.extras.clone()))
+            .collect();
+        for (key, kind, extras) in texts {
+            match kind {
+                PlanKind::Text(text) => {
+                    let font = font_prop(&text.style, &self.fonts);
+                    self.set_prop(batch, key, PropertyKind::Font, font);
+                    self.sync_text_spans(batch, key, &text, clicks);
+                }
+                PlanKind::TextField(field) => {
+                    let font = font_prop(&field.style, &self.fonts);
+                    self.set_prop(batch, key, PropertyKind::Font, font);
+                }
+                // A dropdown's options are Text nodes of its own, each sent the dropdown's
+                // font list when it was made; they are sent the new one.
+                PlanKind::Dropdown(dropdown) => {
+                    let font = font_prop(&dropdown.style, &self.fonts);
+                    if font == font_prop(&dropdown.style, old) {
+                        continue;
+                    }
+                    for option in extras {
+                        batch.write(Mutation::SetProp {
+                            node_id: option,
+                            property: PropertyKind::Font,
+                            value: font.wire(),
+                        });
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
     /// Brings a text node's spans, span fonts, and per-span click handlers up to date.
     fn sync_text_spans(
         &mut self,
@@ -1910,7 +1976,7 @@ impl PlanBridge {
                 .map(|&(handler_id, target)| (target, handler_id))
                 .collect()
         };
-        let (spans, span_fonts) = text_spans(text, &mut |run| {
+        let (spans, span_fonts) = text_spans(text, &self.fonts, &mut |run| {
             let owner = run.owner?;
             let container = container?;
             let target = clicks.run_target(owner, container)?;
@@ -2686,8 +2752,13 @@ fn text_style(style: &TextStyle, color: Option<Rgba>) -> [(PropertyKind, Prop); 
 }
 
 /// The `PropertyKind::Font` property for a text style's `font-family` list.
-fn font_prop(style: &TextStyle) -> Prop {
-    let fonts = font_refs(&style.font_family);
+fn font_prop(style: &TextStyle, declared: &DeclaredFonts) -> Prop {
+    let fonts = font_refs(
+        &style.font_family,
+        style.font_weight,
+        style.italic,
+        declared,
+    );
     if fonts.is_empty() {
         Prop::None
     } else {
@@ -2701,7 +2772,11 @@ fn font_prop(style: &TextStyle) -> Prop {
 /// the font table for the runs that name a family: the renderer measures and draws the
 /// text, bold phrase and link included, as one. A run without spans sends the slant and
 /// lines of the whole text, if it has any, and no font table.
-fn text_spans(text: &PlanText, on_click: &mut dyn FnMut(&SpanRun) -> Option<u64>) -> (Prop, Prop) {
+fn text_spans(
+    text: &PlanText,
+    fonts: &DeclaredFonts,
+    on_click: &mut dyn FnMut(&SpanRun) -> Option<u64>,
+) -> (Prop, Prop) {
     if text.spans.is_empty() {
         return (slant_and_lines(text), Prop::None);
     }
@@ -2709,11 +2784,13 @@ fn text_spans(text: &PlanText, on_click: &mut dyn FnMut(&SpanRun) -> Option<u64>
         italic: text.style.italic,
         underline: text.decoration.underline,
         line_through: text.decoration.line_through,
+        weight: text.style.font_weight,
     };
     let spans = wire_spans(
         text.text.len(),
         base,
         &text.spans,
+        fonts,
         &mut |colour| Some(literal(colour)),
         on_click,
     );
