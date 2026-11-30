@@ -63,6 +63,69 @@ use crate::paint::plan::LiteralColours;
 /// page is laid out again at that size.
 const FALLBACK_VIEWPORT: (f32, f32) = (800.0, 600.0);
 
+thread_local! {
+    /// The time of the frame the renderer is drawing on this thread, in nanoseconds, while
+    /// a runtime renders it. `None` outside a frame and for a render an event started,
+    /// which has no frame time. A page that is one island of a widget tree reads it here,
+    /// since the tree's runtime is the one the renderer hands the time to.
+    static FRAME_TIME: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+}
+
+/// Records the time of the frame being rendered, for the pages drawn in it.
+pub(crate) fn set_frame_time(frame_time_nanos: Option<u64>) {
+    FRAME_TIME.with(|time| time.set(frame_time_nanos));
+}
+
+fn frame_time() -> Option<u64> {
+    FRAME_TIME.with(std::cell::Cell::get)
+}
+
+/// The clock CSS motions that change layout are resolved at, driven by the renderer's
+/// frame times.
+///
+/// The document's clock moves only while such a motion runs, so a page at rest, or one
+/// whose motions the renderer plays by itself (`opacity`, `transform`, colours), does no
+/// work in a frame that changed nothing. A motion starts at whatever the document's clock
+/// says when the change that starts it is laid out, which can be long after the last
+/// frame the clock saw. The first frame after the start is therefore tied to that moment,
+/// and every later frame moves the clock by the time that passed since it: the motion
+/// begins at the frame after the change, from its start value, and never jumps ahead by
+/// the time the page spent idle.
+#[derive(Default)]
+struct MotionClock {
+    /// A frame time and the document time it stands for, from the first frame of the
+    /// motion running now. `None` while nothing runs.
+    anchor: Option<(u64, f64)>,
+}
+
+impl MotionClock {
+    /// Moves the document's clock to the frame's time, when a motion the Host has to tick
+    /// is running and the render has a frame time.
+    fn advance(&mut self, dom: &mut HtmlDom, frame_time_nanos: Option<u64>) {
+        let Some(nanos) = frame_time_nanos else {
+            return;
+        };
+        if !dom.needs_frames() {
+            self.anchor = None;
+            return;
+        }
+        let (at, seconds) = *self.anchor.get_or_insert((nanos, dom.time()));
+        let elapsed = nanos.saturating_sub(at) as f64 / 1e9;
+        let now = seconds + elapsed;
+        // The clock only moves forward, even if the renderer's frame times do not.
+        if now > dom.time() {
+            dom.set_time(now);
+        }
+    }
+
+    /// Forgets the anchor once nothing runs, so the next motion is tied to its own start.
+    fn settle(&mut self, dom: &HtmlDom) {
+        if !dom.needs_frames() {
+            self.anchor = None;
+        }
+    }
+}
+
 /// The factor the page is drawn at: what the renderer reported, kept to a number a page can
 /// be laid out at. One before the renderer has said anything.
 pub(crate) fn page_zoom() -> f32 {
@@ -174,6 +237,8 @@ pub struct HtmlRuntime {
     composing: HashMap<NodeId, String>,
     /// Clipboard text waiting to be delivered as a `paste` event.
     pending_pastes: Rc<RefCell<Vec<PendingPaste>>>,
+    /// The clock the page's layout motions run on, which follows the renderer's frames.
+    clock: MotionClock,
 }
 
 /// A clipboard read a paste shortcut asked for, answered and waiting for the page.
@@ -275,6 +340,7 @@ impl HtmlRuntime {
             titlebar_follows_window: false,
             composing: HashMap::new(),
             pending_pastes: Rc::default(),
+            clock: MotionClock::default(),
         }
     }
 
@@ -434,6 +500,7 @@ impl HtmlRuntime {
     ) -> Option<u32> {
         let _owner = crate::html_widget::OwnerScope::enter(self.owner);
         if run_dom {
+            self.clock.advance(&mut self.dom, frame_time());
             self.deliver_moments();
             self.deliver_pastes();
             self.dom.render();
@@ -473,6 +540,7 @@ impl HtmlRuntime {
             &|node| bridge.node_id(PlanKey::Node(node)),
             batch,
         );
+        self.clock.settle(&self.dom);
         if first { self.bridge.root_node() } else { None }
     }
 
@@ -697,14 +765,18 @@ impl Runtime for HtmlRuntime {
         self.deliver_host_moments();
     }
 
-    fn render(&mut self, _frame_time_nanos: Option<u64>) {
+    fn render(&mut self, frame_time_nanos: Option<u64>) {
         let _owner = crate::html_widget::OwnerScope::enter(self.owner);
+        set_frame_time(frame_time_nanos);
+        self.clock.advance(&mut self.dom, frame_time_nanos);
         self.deliver_moments();
         self.deliver_pastes();
         self.dom.render();
         self.prune_removed_nodes();
         self.draw();
         self.deliver_host_moments();
+        self.clock.settle(&self.dom);
+        set_frame_time(None);
     }
 
     fn handle_event(&mut self, event: &HostEvent<'_>) -> Result<i64, ProtocolError> {
@@ -942,6 +1014,9 @@ impl Runtime for HtmlRuntime {
         let restyled = self.dom.take_pointer_restyle();
         // Text measured before the renderer could answer is measured again next frame.
         let relayout = self.dom.wants_relayout();
+        // A motion that changes layout is drawn by the Host, a frame at a time, so the
+        // next frame is asked for as long as one runs. Nothing is asked for once it ends.
+        let moving = self.dom.needs_frames();
         let future = self.dom.virtual_dom_mut().wait_for_work();
         let mut future = pin!(future);
         let outer = future.as_mut().poll(context);
@@ -957,6 +1032,9 @@ impl Runtime for HtmlRuntime {
             return Poll::Ready(());
         }
         if !self.pending_pastes.borrow().is_empty() {
+            return Poll::Ready(());
+        }
+        if moving {
             return Poll::Ready(());
         }
         outer
