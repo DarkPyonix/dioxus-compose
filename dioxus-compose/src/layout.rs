@@ -109,10 +109,60 @@ pub(crate) fn is_sticky(node: &Node) -> bool {
         .is_some_and(|style| style.slow_clone_position() == Position::Sticky)
 }
 
-/// The Taffy styles this pass lays the document out with, one for each node that has
-/// computed values. Filled by [`taffy_styles`] at the start of every pass; the pass writes
-/// the sizes it measures into them.
+/// The Taffy styles of a document, one for each node that has computed values, as
+/// [`taffy_styles`] converts them. A pass reads them through [`PassStyles`], which keeps
+/// the sizes it measures beside them.
 pub(crate) type TaffyStyles = HashMap<DomId, Style<Atom>>;
+
+/// The Taffy styles one pass lays out with: the converted styles, borrowed, and the styles
+/// of the few nodes the pass writes sizes into, copied on their first write. A pass leaves
+/// the converted table as it found it, so the next pass starts from it without a copy.
+pub(crate) struct PassStyles<'s> {
+    base: &'s TaffyStyles,
+    written: TaffyStyles,
+}
+
+impl<'s> PassStyles<'s> {
+    fn new(base: &'s TaffyStyles) -> Self {
+        Self {
+            base,
+            written: HashMap::new(),
+        }
+    }
+
+    fn get(&self, id: &DomId) -> Option<&Style<Atom>> {
+        self.view().get(id)
+    }
+
+    /// The style of `id` to write into, when it has one.
+    fn get_mut(&mut self, id: &DomId) -> Option<&mut Style<Atom>> {
+        if !self.written.contains_key(id) {
+            let style = self.base.get(id)?.clone();
+            self.written.insert(*id, style);
+        }
+        self.written.get_mut(id)
+    }
+
+    fn view(&self) -> StylesView<'_> {
+        StylesView {
+            base: self.base,
+            written: &self.written,
+        }
+    }
+}
+
+/// Read access to a pass's styles: a written style where there is one, else the converted.
+#[derive(Clone, Copy)]
+pub(crate) struct StylesView<'s> {
+    base: &'s TaffyStyles,
+    written: &'s TaffyStyles,
+}
+
+impl<'s> StylesView<'s> {
+    fn get(&self, id: &DomId) -> Option<&'s Style<Atom>> {
+        self.written.get(id).or_else(|| self.base.get(id))
+    }
+}
 
 /// The Taffy style of a node, converted from its computed values the way the layout pass
 /// reads it. `None` for a node with no computed values (text, comments).
@@ -158,7 +208,7 @@ fn taffy_display(node: &Node) -> Option<Display> {
 /// Clears Taffy's relative insets on `position: sticky` boxes before layout so they sit at
 /// their normal-flow positions; their CSS insets are applied when clamping against the
 /// scroll viewport during display list construction.
-fn clear_sticky_insets(doc: &BaseDocument, styles: &mut TaffyStyles) {
+fn clear_sticky_insets(doc: &BaseDocument, styles: &mut PassStyles<'_>) {
     for (id, node) in doc.tree().iter() {
         if !is_sticky(node) {
             continue;
@@ -679,10 +729,15 @@ fn run_layout_pass(
     let width = viewport.window_size.0 as f32 / scale;
     let height = viewport.window_size.1 as f32 / scale;
     let root = taffy_node_id(doc.root_element().id);
-    let mut styles = match base {
-        Some(base) => base.clone(),
-        None => taffy_styles(doc),
+    let converted;
+    let base = match base {
+        Some(base) => base,
+        None => {
+            converted = taffy_styles(doc);
+            &converted
+        }
     };
+    let mut styles = PassStyles::new(base);
     size_selects_in_lines(doc, &mut styles, measurer);
     size_widgets(doc, &mut styles);
     size_image_fallbacks(doc, &mut styles, measurer);
@@ -691,7 +746,8 @@ fn run_layout_pass(
     let mut texts = HashMap::new();
     let mut tree = MeasuredTree {
         doc: &mut *doc,
-        styles: &mut styles,
+        base: styles.base,
+        written: &mut styles.written,
         default_style: Style::DEFAULT,
         measurer: &mut *measurer,
         texts: &mut texts,
@@ -707,8 +763,8 @@ fn run_layout_pass(
     tree.place_fixed_boxes(root, Size { width, height });
     round_layout(&mut tree, root);
     tree.rebase_out_of_flow_locations(root);
-    let markers = measure_markers(doc, &styles, measurer, &texts);
-    let alts = measure_alts(doc, &styles, measurer);
+    let markers = measure_markers(doc, styles.view(), measurer, &texts);
+    let alts = measure_alts(doc, styles.view(), measurer);
     MeasuredTexts {
         texts,
         markers,
@@ -739,7 +795,7 @@ fn widget_token(node: &Node) -> Option<u32> {
 /// callback, because an inline formatting context that holds the box is laid out by
 /// blitz-dom, which reads the box's size from its style. A widget the renderer has not
 /// measured yet keeps its `auto` size, and the page is laid out again once it has.
-fn size_widgets(doc: &mut BaseDocument, styles: &mut TaffyStyles) {
+fn size_widgets(doc: &mut BaseDocument, styles: &mut PassStyles<'_>) {
     let widget_ids: Vec<(DomId, u32)> = doc
         .tree()
         .iter()
@@ -869,7 +925,7 @@ fn place_alt(
 /// the image has a natural size or stands for nothing.
 fn size_image_fallbacks(
     doc: &mut BaseDocument,
-    styles: &mut TaffyStyles,
+    styles: &mut PassStyles<'_>,
     measurer: &mut dyn TextMeasurer,
 ) {
     let images: Vec<DomId> = doc
@@ -982,7 +1038,7 @@ fn size_image_fallbacks(
 /// gave it.
 fn measure_alts(
     doc: &BaseDocument,
-    styles: &TaffyStyles,
+    styles: StylesView<'_>,
     measurer: &mut dyn TextMeasurer,
 ) -> HashMap<DomId, MeasuredAlt> {
     let mut alts = HashMap::new();
@@ -1041,7 +1097,7 @@ fn measure_alts(
 /// over the place its character keeps in the text.
 fn measure_markers(
     doc: &BaseDocument,
-    styles: &TaffyStyles,
+    styles: StylesView<'_>,
     measurer: &mut dyn TextMeasurer,
     texts: &HashMap<DomId, MeasuredText>,
 ) -> HashMap<DomId, MeasuredMarker> {
@@ -1162,9 +1218,11 @@ enum Route {
 
 struct MeasuredTree<'a> {
     doc: &'a mut BaseDocument,
-    /// The Taffy style of every node, as [`taffy_styles`] made them and the pass has written
-    /// sizes into them.
-    styles: &'a mut TaffyStyles,
+    /// The Taffy style of every node, as [`taffy_styles`] made them.
+    base: &'a TaffyStyles,
+    /// The styles of the nodes this pass has written sizes into, which stand in for theirs
+    /// in `base`.
+    written: &'a mut TaffyStyles,
     /// The style of a node with no computed values, which Taffy never lays out.
     default_style: Style<Atom>,
     measurer: &'a mut dyn TextMeasurer,
@@ -1190,13 +1248,20 @@ impl MeasuredTree<'_> {
     }
 
     fn style_of(&self, id: DomId) -> &Style<Atom> {
-        self.styles.get(&id).unwrap_or(&self.default_style)
+        self.written
+            .get(&id)
+            .or_else(|| self.base.get(&id))
+            .unwrap_or(&self.default_style)
     }
 
     /// The Taffy style of `id`, to write a measured size into. A node with no style of its
     /// own (which Taffy never lays out) is given the default one.
     fn style_mut(&mut self, id: NodeId) -> &mut Style<Atom> {
-        self.styles.entry(dom_node_id(id)).or_default()
+        let id = dom_node_id(id);
+        let base = self.base;
+        self.written
+            .entry(id)
+            .or_insert_with(|| base.get(&id).cloned().unwrap_or_default())
     }
 
     fn display_of(&self, id: DomId) -> Display {
@@ -1311,23 +1376,29 @@ impl MeasuredTree<'_> {
                 .margin
                 .resolve_or_zero(inputs.parent_size, resolve_calc_value);
             let box_inputs = inline_box_inputs(box_style.size.width, margin, child_inputs);
-            let output = self.compute_child_layout(taffy_node_id(box_id), box_inputs);
-            // Taffy keeps only the size of a ComputeSize result (`Cache::store`), so a hit
-            // comes back with no baselines and blitz-dom would stand the box on its bottom
-            // edge, adding the line's descent below it. A box with a baseline is left for
-            // blitz-dom to size itself in this mode, with every cache under it, so it is
-            // sized as it is when blitz-dom lays the line out alone (clearing the box alone
-            // was not enough: the first baseline still came back empty). The PerformLayout
-            // entries, which keep the whole output, are written again on that pass.
-            if inputs.run_mode == RunMode::ComputeSize
-                && (output.baselines.first.is_some() || output.baselines.last.is_some())
+            #[cfg(feature = "patched-blitz")]
+            self.compute_child_layout(taffy_node_id(box_id), box_inputs);
+            // Without the workspace's patch, blitz-dom measures a box on a line with a
+            // measuring request, and Taffy's cache keeps only the size of a measurement: the
+            // entry left here would come back without the box's baseline, and the line would
+            // grow by its descent. So a box with a baseline is left for blitz-dom to measure
+            // itself, with every cache under it, as it does when it lays the line out alone.
+            // Slower, but the line comes out right. The patch lays boxes out in full instead,
+            // which the cache keeps whole.
+            #[cfg(not(feature = "patched-blitz"))]
             {
-                self.clear_subtree_caches(box_id);
+                let output = self.compute_child_layout(taffy_node_id(box_id), box_inputs);
+                if inputs.run_mode == RunMode::ComputeSize
+                    && (output.baselines.first.is_some() || output.baselines.last.is_some())
+                {
+                    self.clear_subtree_caches(box_id);
+                }
             }
         }
     }
 
     /// Forgets every size cached for `root` and everything laid out under it.
+    #[cfg(not(feature = "patched-blitz"))]
     fn clear_subtree_caches(&mut self, root: DomId) {
         let mut stack = vec![root];
         while let Some(id) = stack.pop() {
@@ -1506,7 +1577,11 @@ impl MeasuredTree<'_> {
     /// viewport coordinates (without the `transform` of any ancestor) and is kept.
     fn place_fixed_boxes(&mut self, root: NodeId, viewport: Size<f32>) {
         let mut fixed = Vec::new();
-        collect_fixed(&*self.doc, self.styles, dom_node_id(root), &mut fixed);
+        let styles = StylesView {
+            base: self.base,
+            written: &*self.written,
+        };
+        collect_fixed(&*self.doc, styles, dom_node_id(root), &mut fixed);
         for id in fixed {
             self.place_fixed(taffy_node_id(id), viewport, Point { x: 0.0, y: 0.0 });
         }
@@ -2702,7 +2777,7 @@ fn select_content_size(
 /// sized by [`MeasuredTree::compute_select`] instead and is left alone.
 fn size_selects_in_lines(
     doc: &mut BaseDocument,
-    styles: &mut TaffyStyles,
+    styles: &mut PassStyles<'_>,
     measurer: &mut dyn TextMeasurer,
 ) {
     let selects: Vec<DomId> = doc
@@ -2762,7 +2837,7 @@ fn size_selects_in_lines(
 
 /// The `position: fixed` boxes below `id` in the layout tree, in tree order, so that a fixed
 /// box comes before the fixed boxes inside it.
-fn collect_fixed(doc: &BaseDocument, styles: &TaffyStyles, id: DomId, out: &mut Vec<DomId>) {
+fn collect_fixed(doc: &BaseDocument, styles: StylesView<'_>, id: DomId, out: &mut Vec<DomId>) {
     let Some(node) = doc.get_node(id) else {
         return;
     };
@@ -3328,8 +3403,10 @@ fn inline_child_inputs(
 }
 
 /// The inputs blitz-dom lays an atomic inline box out with: the line's inputs less the box's
-/// margins, with a sizing keyword on its `width` resolved. A copy of `inline_box_inputs` in
-/// blitz-dom's `layout/inline/layout.rs`, which this must follow for the layout cache to be
+/// margins, with a sizing keyword on its `width` resolved, as a full layout. A copy of
+/// `inline_box_inputs` in blitz-dom's `layout/inline/layout.rs` (with the workspace's patch,
+/// which lays the box out in full even when the line is only measured, so that the cached
+/// result keeps the box's baseline), which this must follow for the layout cache to be
 /// shared.
 fn inline_box_inputs(
     width_style: Dimension,
@@ -3339,6 +3416,11 @@ fn inline_box_inputs(
     use taffy::CompactLength;
     use taffy::MaybeMath as _;
     let mut inputs = child_inputs;
+    #[cfg(feature = "patched-blitz")]
+    {
+        inputs.run_mode = RunMode::PerformLayout;
+        inputs.axis = RequestedAxis::Both;
+    }
     inputs.available_space = inputs
         .available_space
         .maybe_sub(margin.sum_axes())
