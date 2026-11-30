@@ -1197,9 +1197,15 @@ impl MeasuredTree<'_> {
         compute_leaf_layout(inputs, &style, resolve_calc_value, |_, _| content)
     }
 
-    /// Sizes embedded inline boxes (buttons, images, inline-blocks) inside an inline formatting
-    /// context before blitz-dom lays out the line, so their children and text runs are measured
-    /// by this tree and recorded in measured texts.
+    /// Sizes embedded inline boxes (buttons, images, inline-blocks, selects, widgets) inside
+    /// an inline formatting context before blitz-dom lays out the line, so their children and
+    /// text runs are measured by this tree and recorded in measured texts.
+    ///
+    /// blitz-dom 0.3 reads an inline box's style from stylo, not from the Taffy styles this
+    /// pass writes sizes into, so the sizes reach its line only through the layout cache the
+    /// two share: each box is laid out here with exactly the inputs blitz-dom's inline layout
+    /// (`compute_inline_layout_inner` and `inline_box_inputs` in its `layout/inline/layout.rs`)
+    /// then asks for, and blitz-dom's request hits the entry this left.
     fn pre_measure_inline_boxes(&mut self, node_id: NodeId, inputs: LayoutInput) {
         let id = dom_node_id(node_id);
         let Some(node) = self.doc.get_node(id) else {
@@ -1219,41 +1225,33 @@ impl MeasuredTree<'_> {
             .inline_boxes()
             .map(|ibox| DomId::from_u64(ibox.id))
             .collect();
-        let style = self.style_of(id).clone();
         if boxes.is_empty() {
             return;
         }
-        let mut child_space = None;
-        compute_leaf_layout(
-            inputs,
-            &style,
-            resolve_calc_value,
-            |_known, available_space| {
-                child_space = Some(available_space);
-                Size::ZERO
-            },
-        );
-        let Some(available_space) = child_space else {
+        let is_anonymous = node.is_anonymous();
+        let Some(child_inputs) = inline_child_inputs(&blitz_style(node), inputs, is_anonymous)
+        else {
             return;
         };
-        let child_inputs = LayoutInput {
-            known_dimensions: Size::NONE,
-            available_space,
-            parent_size: available_space.into_options(),
-            ..inputs
-        };
         for box_id in boxes {
-            let is_abs = self
-                .doc
-                .get_node(box_id)
-                .and_then(|n| n.primary_styles())
-                .is_some_and(|s| {
-                    matches!(s.slow_clone_position(), Position::Absolute | Position::Fixed)
-                });
-            if is_abs {
+            let Some(box_node) = self.doc.get_node(box_id) else {
+                continue;
+            };
+            let Some(computed) = box_node.primary_styles() else {
+                continue;
+            };
+            let floated = computed.slow_clone_float()
+                != style::values::computed::Float::None;
+            let box_style = stylo_taffy::to_taffy_style(&computed);
+            drop(computed);
+            if box_style.position.is_out_of_flow() || floated {
                 continue;
             }
-            self.compute_child_layout(taffy_node_id(box_id), child_inputs);
+            let margin = box_style
+                .margin
+                .resolve_or_zero(inputs.parent_size, resolve_calc_value);
+            let box_inputs = inline_box_inputs(box_style.size.width, margin, child_inputs);
+            self.compute_child_layout(taffy_node_id(box_id), box_inputs);
         }
     }
 
@@ -3107,4 +3105,168 @@ impl RoundTree for MeasuredTree<'_> {
 /// A tag name for comparisons that do not go through markup5ever's static atom macros.
 pub(crate) fn local(name: &str) -> LocalName {
     LocalName::from(name)
+}
+
+/// The Taffy style blitz-dom lays `node` out with: stylo's computed values as stylo_taffy
+/// converts them, before this pass writes anything into its own copy. A node without
+/// computed values gets the default style.
+fn blitz_style(node: &Node) -> Style<Atom> {
+    node.primary_styles()
+        .map(|style| stylo_taffy::to_taffy_style(&style))
+        .unwrap_or_default()
+}
+
+/// The inputs blitz-dom's inline layout gives the boxes on the lines of an inline root laid
+/// out with `inputs`: its content box as available space, every box sized as itself, and no
+/// margin collapsing. A copy of the start of `compute_inline_layout_inner` in blitz-dom's
+/// `layout/inline/layout.rs`, which this must follow for the layout cache to be shared.
+/// `None` when the root would collapse through as an empty box.
+fn inline_child_inputs(
+    style: &Style<Atom>,
+    inputs: LayoutInput,
+    is_anonymous: bool,
+) -> Option<LayoutInput> {
+    use taffy::MaybeMath as _;
+    let LayoutInput {
+        known_dimensions,
+        parent_size,
+        available_space,
+        sizing_mode,
+        ..
+    } = inputs;
+    let padding = style
+        .padding
+        .resolve_or_zero(parent_size.width, resolve_calc_value);
+    let border = style
+        .border
+        .resolve_or_zero(parent_size.width, resolve_calc_value);
+    let container_pb = padding + border;
+    let box_sizing_adjustment = if style.box_sizing == BoxSizing::ContentBox {
+        container_pb.sum_axes()
+    } else {
+        Size::ZERO
+    };
+    let gutter = |overflow: taffy::Overflow| match overflow {
+        taffy::Overflow::Scroll => style.scrollbar_width,
+        _ => 0.0,
+    };
+    let mut content_box_inset = container_pb;
+    content_box_inset.right += gutter(style.overflow.y);
+    content_box_inset.bottom += gutter(style.overflow.x);
+
+    let (node_size, node_min_size, node_max_size) = match sizing_mode {
+        SizingMode::ContentSize => (known_dimensions, Size::NONE, Size::NONE),
+        SizingMode::InherentSize => {
+            let aspect_ratio = style.aspect_ratio;
+            let style_size = style
+                .size
+                .maybe_resolve(parent_size, resolve_calc_value)
+                .maybe_apply_aspect_ratio(aspect_ratio)
+                .maybe_add(box_sizing_adjustment);
+            let style_min_size = style
+                .min_size
+                .maybe_resolve(parent_size, resolve_calc_value)
+                .maybe_apply_aspect_ratio(aspect_ratio)
+                .maybe_add(box_sizing_adjustment);
+            let style_max_size = style
+                .max_size
+                .maybe_resolve(parent_size, resolve_calc_value)
+                .maybe_add(box_sizing_adjustment);
+            let node_size =
+                known_dimensions.or(style_size.maybe_clamp(style_min_size, style_max_size));
+            (node_size, style_min_size, style_max_size)
+        }
+    };
+
+    let available_space = Size {
+        width: known_dimensions
+            .width
+            .map(AvailableSpace::from)
+            .unwrap_or(available_space.width)
+            .maybe_set(known_dimensions.width)
+            .maybe_set(node_size.width)
+            .map_definite_value(|size| {
+                (size.maybe_clamp(node_min_size.width, node_max_size.width)
+                    - content_box_inset.horizontal_axis_sum())
+                .max(0.0)
+            }),
+        height: known_dimensions
+            .height
+            .map(AvailableSpace::from)
+            .unwrap_or(available_space.height)
+            .maybe_set(known_dimensions.height)
+            .maybe_set(node_size.height)
+            .map_definite_value(|size| {
+                (size.maybe_clamp(node_min_size.height, node_max_size.height)
+                    - content_box_inset.vertical_axis_sum())
+                .max(0.0)
+            }),
+    };
+    Some(LayoutInput {
+        known_dimensions: Size::NONE,
+        available_space,
+        sizing_mode: SizingMode::InherentSize,
+        parent_size: Size {
+            width: available_space.width.into_option(),
+            height: if is_anonymous {
+                parent_size.height
+            } else {
+                available_space.height.into_option()
+            },
+        },
+        vertical_margins_are_collapsible: Line::FALSE,
+        ..inputs
+    })
+}
+
+/// The inputs blitz-dom lays an atomic inline box out with: the line's inputs less the box's
+/// margins, with a sizing keyword on its `width` resolved. A copy of `inline_box_inputs` in
+/// blitz-dom's `layout/inline/layout.rs`, which this must follow for the layout cache to be
+/// shared.
+fn inline_box_inputs(
+    width_style: Dimension,
+    margin: Rect<f32>,
+    child_inputs: LayoutInput,
+) -> LayoutInput {
+    use taffy::CompactLength;
+    use taffy::MaybeMath as _;
+    let mut inputs = child_inputs;
+    inputs.available_space = inputs
+        .available_space
+        .maybe_sub(margin.sum_axes())
+        .maybe_max(Size::ZERO);
+    let stretch_width = inputs.available_space.width.into_option();
+    let percent_basis = child_inputs.parent_size.width;
+    match width_style.tag() {
+        CompactLength::MIN_CONTENT_TAG => inputs.available_space.width = AvailableSpace::MinContent,
+        CompactLength::MAX_CONTENT_TAG => inputs.available_space.width = AvailableSpace::MaxContent,
+        CompactLength::FIT_CONTENT_PX_TAG => {
+            inputs.available_space.width = AvailableSpace::Definite(width_style.value())
+        }
+        CompactLength::FIT_CONTENT_PERCENT_TAG => {
+            if let Some(basis) = percent_basis {
+                inputs.available_space.width =
+                    AvailableSpace::Definite(basis * width_style.value());
+            }
+        }
+        CompactLength::FIT_CONTENT_KEYWORD_TAG => {
+            if let Some(width) = stretch_width {
+                inputs.available_space.width = AvailableSpace::Definite(width);
+            }
+        }
+        _ if width_style.is_fit_content_calc() => {
+            if let Some(basis) = percent_basis {
+                inputs.available_space.width =
+                    AvailableSpace::Definite(resolve_calc_value(width_style.calc_value(), basis));
+            }
+        }
+        CompactLength::STRETCH_TAG => {
+            if let Some(width) = stretch_width {
+                inputs.known_dimensions.width = Some(width);
+                inputs.available_space.width = AvailableSpace::Definite(width);
+            }
+        }
+        _ => {}
+    }
+    inputs
 }

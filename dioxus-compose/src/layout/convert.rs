@@ -303,6 +303,10 @@ fn full_size_kana(c: char) -> char {
 /// Whether an inline element takes room of its own beside its text on the line: padding, a
 /// border or a margin on its left or right. Its text then no longer starts and ends where
 /// the run around it does, which one measurement of the whole run cannot describe.
+///
+/// A border counts only when its style draws one: stylo 0.24 keeps the computed
+/// `border-*-width` (`medium`, 3px) under `border-style: none`, as CSS now specifies, and
+/// only the used width is zero.
 pub(crate) fn has_inline_spacing(style: &ComputedValues) -> bool {
     let padding = style.get_padding();
     let margin = style.get_margin();
@@ -314,8 +318,10 @@ pub(crate) fn has_inline_spacing(style: &ComputedValues) -> bool {
     };
     !padding.padding_left.0.is_zero()
         || !padding.padding_right.0.is_zero()
-        || style.slow_clone_border_left_width().0.to_f32_px() != 0.0
-        || style.slow_clone_border_right_width().0.to_f32_px() != 0.0
+        || (!style.slow_clone_border_left_style().none_or_hidden()
+            && style.slow_clone_border_left_width().0.to_f32_px() != 0.0)
+        || (!style.slow_clone_border_right_style().none_or_hidden()
+            && style.slow_clone_border_right_width().0.to_f32_px() != 0.0)
         || margin_takes_room(&margin.margin_left)
         || margin_takes_room(&margin.margin_right)
 }
