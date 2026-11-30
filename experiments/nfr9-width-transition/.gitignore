@@ -1,0 +1,5 @@
+build/
+.kotlin/
+.amper/
+/compose/kotlin
+/dioxus/Cargo.lock
