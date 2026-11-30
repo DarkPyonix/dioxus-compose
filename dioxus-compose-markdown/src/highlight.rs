@@ -92,9 +92,31 @@ pub(crate) mod engine {
         ParseState, Scope, ScopeStack, SyntaxReference, SyntaxSet,
     };
 
+    static SET: OnceLock<SyntaxSet> = OnceLock::new();
+
     fn syntaxes() -> &'static SyntaxSet {
-        static SET: OnceLock<SyntaxSet> = OnceLock::new();
         SET.get_or_init(two_face::syntax::extra_newlines)
+    }
+
+    /// Whether the grammar set is in memory. Each language's grammar is decoded on its
+    /// first line, separately (syntect keeps them serialized until then).
+    #[cfg_attr(not(any(target_family = "wasm", test)), allow(dead_code))]
+    pub(crate) fn is_loaded() -> bool {
+        SET.get().is_some()
+    }
+
+    /// Loads the grammar set: every language's name and scopes, not its rules.
+    #[cfg_attr(not(any(target_family = "wasm", test)), allow(dead_code))]
+    pub(crate) fn load() {
+        let _ = syntaxes();
+    }
+
+    /// Decodes `language`'s grammar by colouring one empty line with it.
+    #[cfg_attr(not(any(target_family = "wasm", test)), allow(dead_code))]
+    pub(crate) fn warm(language: &str) {
+        if let Some(mut slices) = Slices::new(language, std::sync::Arc::from("\n")) {
+            slices.step(usize::MAX);
+        }
     }
 
     /// Grammar scope prefixes and the role each is drawn in. The innermost scope that has
@@ -364,68 +386,130 @@ mod worker {
 }
 
 /// How many bytes of code one slice colours on a thread that also draws (the browser
-/// build). Measured to stay within half of the 1 ms streaming frame on the desktop, which
-/// leaves room for WebAssembly being slower.
+/// build), measured to stay within half of the 1 ms streaming frame.
+#[cfg(any(target_family = "wasm", test))]
 pub(crate) const SLICE_BYTES: usize = 1024;
 
 /// A line longer than this is left plain on every platform. One line cannot be cut into
 /// slices, so without a limit a minified one-line file would hold the UI thread.
 pub(crate) const LINE_LIMIT: usize = 1024;
 
-/// The browser build's highlighter: there is no worker thread, so it runs in the code
-/// block's scope as a Dioxus task, one slice per poll, and hands the frame back between
-/// slices. Compiled for tests as well, so the slicing is checked on every platform.
+/// Wakes the browser build's highlight tasks that are waiting for a frame. The code block
+/// and the document call it when they render; on other targets it does nothing.
+pub(crate) fn resume() {
+    #[cfg(any(target_family = "wasm", test))]
+    inline::resume();
+}
+
+/// Starts loading the grammars in idle frames, once per thread, so the first highlighted
+/// block does not pay for them. Only the browser build needs it; elsewhere the highlighter
+/// thread loads them.
+pub(crate) fn warm_up() {
+    #[cfg(target_family = "wasm")]
+    inline::warm_up();
+}
+
+/// The browser build's highlighter: there is no worker thread, so it runs as a Dioxus task
+/// on the UI thread, one unit of work per frame: loading the grammar set, decoding one
+/// language's grammar, or colouring one slice. Compiled for tests as well, so the slicing
+/// is checked on every platform.
 #[cfg(any(target_family = "wasm", test))]
 pub(crate) mod inline {
-    use super::{CACHE_LIMIT, CodeSpan, Delivery, SLICE_BYTES};
-    use std::cell::RefCell;
-    use std::collections::HashMap;
+    use super::{CACHE_LIMIT, CodeSpan, Delivery, SLICE_BYTES, engine};
+    use dioxus_compose::prelude::dioxus_core;
+    use std::cell::{Cell, RefCell};
+    use std::collections::{HashMap, HashSet};
     use std::future::Future;
     use std::pin::Pin;
     use std::sync::Arc;
-    use std::task::{Context, Poll};
+    use std::task::{Context, Poll, Waker};
 
     thread_local! {
         static CACHE: RefCell<HashMap<u64, Arc<Vec<CodeSpan>>>> = RefCell::new(HashMap::new());
+        static WAITING: RefCell<Vec<Waker>> = const { RefCell::new(Vec::new()) };
+        static WARM: RefCell<HashSet<String>> = RefCell::new(HashSet::new());
+        static WARMING: Cell<bool> = const { Cell::new(false) };
     }
 
-    /// Pending once, then ready: lets the scheduler go back to the frame.
-    struct YieldOnce(bool);
+    pub(crate) fn resume() {
+        for waker in WAITING.with(|waiting| std::mem::take(&mut *waiting.borrow_mut())) {
+            waker.wake();
+        }
+    }
 
-    impl Future for YieldOnce {
+    /// Pending until the component that owns the task renders again and calls `resume`.
+    ///
+    /// A task that only woke itself would be polled again inside the same
+    /// `render_immediate`, before the frame. Parking the waker until the owner renders,
+    /// and marking the owner dirty, puts each unit of work in a frame of its own: the
+    /// owner's render wakes the task, and the scheduler polls it on the next frame.
+    struct NextFrame(bool);
+
+    impl Future for NextFrame {
         type Output = ();
         fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
             if self.0 {
                 return Poll::Ready(());
             }
             self.0 = true;
-            cx.waker().wake_by_ref();
+            WAITING.with(|waiting| waiting.borrow_mut().push(cx.waker().clone()));
             Poll::Pending
         }
     }
 
-    /// Must be called while a component renders: the task belongs to that component and
-    /// ends with it.
+    async fn next_frame(owner: &(dyn Fn() + Send + Sync)) {
+        owner();
+        NextFrame(false).await;
+    }
+
+    /// Whatever of the set and `language` is not loaded yet, a frame each.
+    async fn load(language: &str, owner: &(dyn Fn() + Send + Sync)) {
+        if !engine::is_loaded() {
+            engine::load();
+            next_frame(owner).await;
+        }
+        let canonical = super::canonical_language(language);
+        if !WARM.with(|warm| warm.borrow().contains(canonical.as_str())) {
+            engine::warm(language);
+            WARM.with(|warm| warm.borrow_mut().insert(canonical));
+            next_frame(owner).await;
+        }
+    }
+
+    #[cfg_attr(test, allow(dead_code))]
+    pub(crate) fn warm_up() {
+        if WARMING.with(|warming| warming.replace(true)) {
+            return;
+        }
+        let owner = dioxus_core::schedule_update();
+        dioxus_core::spawn(async move {
+            for language in super::supported_languages() {
+                load(language, &*owner).await;
+            }
+        });
+    }
+
+    /// Must be called while a component renders: the task belongs to that component, ends
+    /// with it, and is resumed by its renders.
     pub(crate) fn run(key: u64, language: &str, text: Arc<str>, deliver: Delivery) {
         if let Some(spans) = CACHE.with(|cache| cache.borrow().get(&key).cloned()) {
             deliver(key, spans);
             return;
         }
-        let Some(mut slices) = super::engine::Slices::new(language, text) else {
-            deliver(key, Arc::new(Vec::new()));
-            return;
-        };
-        // Marking the block dirty is what makes the scheduler return to the frame: a
-        // task that only wakes itself is polled again before the frame ever comes.
-        let next_frame = dioxus_core::schedule_update();
+        let language = language.to_owned();
+        let owner = dioxus_core::schedule_update();
         dioxus_core::spawn(async move {
+            load(&language, &*owner).await;
+            let Some(mut slices) = engine::Slices::new(&language, text) else {
+                deliver(key, Arc::new(Vec::new()));
+                return;
+            };
             loop {
                 slices.step(SLICE_BYTES);
                 if slices.is_done() {
                     break;
                 }
-                next_frame();
-                YieldOnce(false).await;
+                next_frame(&*owner).await;
             }
             let spans = Arc::new(slices.finish());
             CACHE.with(|cache| {
@@ -475,6 +559,7 @@ pub(crate) fn key_of(language: &str, text: &str) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use dioxus_compose::prelude::dioxus_core;
     use std::sync::Arc;
     use std::sync::mpsc::channel;
     use std::time::Duration;
@@ -610,6 +695,7 @@ mod tests {
             big_block(300, 0)
         }
         fn app() -> Element {
+            resume();
             dioxus_core::use_hook(|| {
                 let code = code();
                 let key = key_of("rust", &code);
@@ -632,10 +718,10 @@ mod tests {
         let mut cx = Context::from_waker(Waker::noop());
         let mut frames = 0;
         loop {
-            let work = dom.wait_for_work();
-            let mut work = std::pin::pin!(work);
-            let ready = work.as_mut().poll(&mut cx);
-            drop(work);
+            let ready = {
+                let mut work = std::pin::pin!(dom.wait_for_work());
+                work.as_mut().poll(&mut cx)
+            };
             if !GOT.with(|g| g.borrow().is_empty()) {
                 break;
             }

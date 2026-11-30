@@ -74,6 +74,10 @@ pub fn Markdown(
     #[props(default)] options: MarkdownOptions,
     expanded: Option<Signal<BTreeSet<usize>>>,
 ) -> Element {
+    // In the browser build the grammars load in idle frames from the first document on,
+    // a unit a frame, so the first highlighted block does not pay for them.
+    highlight::warm_up();
+    highlight::resume();
     let own = use_signal(BTreeSet::new);
     let expanded = expanded.unwrap_or(own);
     view::markdown(
