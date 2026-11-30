@@ -660,4 +660,72 @@ mod tests {
             code.len()
         );
     }
+
+    /// Prints what the highlighter costs on this machine: the grammar set's load, each
+    /// language's first line (its grammar decoded and its first regexes compiled), and the
+    /// steady cost of a slice. `cargo test -p dioxus-compose-markdown --lib
+    /// measure_highlighter_costs -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "prints measurements; run by hand"]
+    fn measure_highlighter_costs() {
+        use std::time::Instant;
+        let started = Instant::now();
+        let set = two_face::syntax::extra_newlines();
+        println!("grammar set load: {:?}", started.elapsed());
+        let started = Instant::now();
+        let _ = engine::Slices::new("rust", Arc::from(""));
+        println!(
+            "grammar set load through the engine: {:?}",
+            started.elapsed()
+        );
+        for language in supported_languages() {
+            let started = Instant::now();
+            let mut slices =
+                engine::Slices::new(language, Arc::from("x = 1 // a\n")).expect(language);
+            slices.step(usize::MAX);
+            let first = started.elapsed();
+            let started = Instant::now();
+            let mut slices =
+                engine::Slices::new(language, Arc::from("y = 2 // b\n")).expect(language);
+            slices.step(usize::MAX);
+            println!(
+                "first line {language}: {first:?} (again: {:?})",
+                started.elapsed()
+            );
+        }
+        let code = big_block(5000, 0);
+        let _ = highlight("rust", &code);
+        for bytes in [256usize, 512, 1024, 2048, 4096] {
+            let mut slices = engine::Slices::new("rust", Arc::from(code.as_str())).expect("rust");
+            let (mut worst, mut total, mut count) =
+                (std::time::Duration::ZERO, std::time::Duration::ZERO, 0u32);
+            while !slices.is_done() {
+                let started = Instant::now();
+                slices.step(bytes);
+                let took = started.elapsed();
+                worst = worst.max(took);
+                total += took;
+                count += 1;
+            }
+            println!(
+                "slice {bytes} B: worst {worst:?}, mean {:?}, {count} slices",
+                total / count
+            );
+        }
+        use two_face::re_exports::syntect::parsing::ParseState;
+        let rust = set.find_syntax_by_token("rs").expect("rust");
+        let mut warm = ParseState::new(rust);
+        let _ = warm.parse_line("let s = \"a\";\n", &set);
+        for long in [1024usize, 4096, 16_384] {
+            let line = format!("let s = \"{}\";\n", "a b(c) 'd' 1.5 ".repeat(long / 16));
+            let mut state = ParseState::new(rust);
+            let started = Instant::now();
+            let _ = state.parse_line(&line, &set);
+            println!(
+                "one line of {} B: {:?} (LINE_LIMIT {LINE_LIMIT})",
+                line.len(),
+                started.elapsed()
+            );
+        }
+    }
 }
