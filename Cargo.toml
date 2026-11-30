@@ -62,3 +62,8 @@ opt-level = 3
 opt-level = 3
 [profile.dev.package.bincode]
 opt-level = 3
+# The highlighter's own per-line loop (spans and scope roles) is part of every slice.
+[profile.dev.package.dioxus-compose-markdown]
+opt-level = 3
+[profile.dev.package.two-face]
+opt-level = 3
