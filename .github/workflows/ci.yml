@@ -14,3 +14,45 @@ jobs:
   test:
     uses: ./.github/workflows/test.yml
     secrets: inherit
+
+  highlighter-timing:
+    name: Time the web highlighter (macos-latest)
+    # The per-slice frame budget of the web highlighter is measured on the shipped
+    # code, so it runs optimized; the debug test run skips it.
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+      - name: Build the patched blitz-dom
+        run: ./scripts/apply-patches.sh
+      - name: Time the slices
+        run: cargo test --release -p dioxus-compose-markdown --lib fr37_21
+
+  markdown-size:
+    name: Measure the Markdown crate's size (ubuntu-latest)
+    # The same window built with and without one Markdown message; the difference is
+    # what the crate adds to a release binary on Linux.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+      - name: Build the patched blitz-dom
+        run: ./scripts/apply-patches.sh
+      - name: Build both windows
+        run: >
+          cargo build --release -p dioxus-compose-markdown
+          --example size_plain --example size_markdown
+          --features dioxus-compose/mock-renderer
+      - name: Record the sizes
+        run: |
+          plain=$(stat -c %s target/release/examples/size_plain)
+          markdown=$(stat -c %s target/release/examples/size_markdown)
+          {
+            echo "| Binary | Bytes |"
+            echo "|---|---|"
+            echo "| size_plain | $plain |"
+            echo "| size_markdown | $markdown |"
+            echo "| difference | $((markdown - plain)) |"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
