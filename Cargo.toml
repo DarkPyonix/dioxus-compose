@@ -67,3 +67,9 @@ opt-level = 3
 opt-level = 3
 [profile.dev.package.two-face]
 opt-level = 3
+[profile.dev.package.bit-set]
+opt-level = 3
+[profile.dev.package.bit-vec]
+opt-level = 3
+[profile.dev.package.fnv]
+opt-level = 3
