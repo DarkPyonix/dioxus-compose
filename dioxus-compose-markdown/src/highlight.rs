@@ -400,10 +400,10 @@ pub(crate) const LINE_LIMIT: usize = SLICE_BYTES;
 #[cfg(not(target_family = "wasm"))]
 pub(crate) const LINE_LIMIT: usize = 20_000;
 
-/// Grammars whose first decode measured under 1 ms (JSON 0.55 ms, Dockerfile 0.31 ms).
-/// The browser build decodes these lazily in idle frames; every other grammar takes longer
-/// than a frame to decode and cannot be split, so it is decoded at startup, before the
-/// first frame is shown.
+/// Grammars whose first decode measured under 1 ms (JSON 0.54 ms, Dockerfile 0.28 ms).
+/// The browser build decodes these in a frame of their own after the block appears; every
+/// other grammar takes longer than a frame and cannot be split, so it is decoded while the
+/// first block in that language renders, before the frame that shows the block.
 #[cfg(any(target_family = "wasm", test))]
 const DECODED_IN_A_FRAME: &[&str] = &["json", "dockerfile"];
 
@@ -414,15 +414,6 @@ pub(crate) fn resume() {
     inline::resume();
 }
 
-/// Loads the grammars once per thread, so the first highlighted block does not pay for
-/// them: the ones that take longer than a frame now, during the first render and before
-/// the first frame is shown, and the rest in idle frames after it. Only the browser build
-/// needs it; elsewhere the highlighter thread loads them.
-pub(crate) fn warm_up() {
-    #[cfg(any(target_family = "wasm", test))]
-    inline::warm_up();
-}
-
 /// The browser build's highlighter: there is no worker thread, so it runs as a Dioxus task
 /// on the UI thread, one unit of work per frame: loading the grammar set, decoding one
 /// language's grammar, or colouring one slice. Compiled for tests as well, so the slicing
@@ -431,7 +422,7 @@ pub(crate) fn warm_up() {
 pub(crate) mod inline {
     use super::{CACHE_LIMIT, CodeSpan, Delivery, SLICE_BYTES, engine};
     use dioxus_compose::prelude::dioxus_core;
-    use std::cell::{Cell, RefCell};
+    use std::cell::RefCell;
     use std::collections::{HashMap, HashSet};
     use std::future::Future;
     use std::pin::Pin;
@@ -442,7 +433,6 @@ pub(crate) mod inline {
         static CACHE: RefCell<HashMap<u64, Arc<Vec<CodeSpan>>>> = RefCell::new(HashMap::new());
         static WAITING: RefCell<Vec<Waker>> = const { RefCell::new(Vec::new()) };
         static WARM: RefCell<HashSet<String>> = RefCell::new(HashSet::new());
-        static WARMING: Cell<bool> = const { Cell::new(false) };
     }
 
     pub(crate) fn resume() {
@@ -490,23 +480,25 @@ pub(crate) mod inline {
         }
     }
 
-    pub(crate) fn warm_up() {
-        if WARMING.with(|warming| warming.replace(true)) {
+    /// Whether `language`'s grammar has been decoded on this thread.
+    #[cfg(test)]
+    pub(crate) fn is_warm(language: &str) -> bool {
+        WARM.with(|warm| warm.borrow().contains(super::canonical_language(language).as_str()))
+    }
+
+    /// Decodes `language`'s grammar now, in the render that shows its first block, if it
+    /// takes longer than a frame: it cannot be split, and a frame of its own would be a
+    /// visible stall. Applications that never show a block in that language never pay it.
+    fn load_slow_now(language: &str) {
+        let canonical = super::canonical_language(language);
+        if super::DECODED_IN_A_FRAME.contains(&canonical.as_str())
+            || WARM.with(|warm| warm.borrow().contains(canonical.as_str()))
+        {
             return;
         }
         engine::load();
-        for language in super::supported_languages() {
-            if !super::DECODED_IN_A_FRAME.contains(&language) {
-                engine::warm(language);
-                WARM.with(|warm| warm.borrow_mut().insert(super::canonical_language(language)));
-            }
-        }
-        let owner = dioxus_core::schedule_update();
-        dioxus_core::spawn(async move {
-            for language in super::DECODED_IN_A_FRAME {
-                load(language, &*owner).await;
-            }
-        });
+        engine::warm(language);
+        WARM.with(|warm| warm.borrow_mut().insert(canonical));
     }
 
     /// Must be called while a component renders: the task belongs to that component, ends
@@ -516,6 +508,7 @@ pub(crate) mod inline {
             deliver(key, spans);
             return;
         }
+        load_slow_now(language);
         let language = language.to_owned();
         let owner = dioxus_core::schedule_update();
         dioxus_core::spawn(async move {
@@ -775,20 +768,20 @@ mod tests {
         );
     }
 
-    // FR-37 criterion 21: grammars that take longer than a frame load during the first
-    // render, before the first frame is shown; after it, no frame of the web highlighter
-    // (idle grammar loads included, and colouring blocks in two languages) runs past the
-    // 1 ms streaming frame. Retried, as the other timing checks are.
+    // FR-37 criterion 21: a grammar that takes longer than a frame loads while its block's
+    // first render runs; after that, no frame of the web highlighter (a grammar that fits a
+    // frame included, and colouring blocks in two languages) runs past the 1 ms streaming
+    // frame. Retried, as the other timing checks are.
     #[test]
     fn fr37_21_no_frame_after_first_paint_runs_past_the_streaming_frame() {
         use dioxus_core::{Element, VirtualDom};
         use std::task::{Context, Poll, Waker};
 
         fn app() -> Element {
-            warm_up();
             resume();
             dioxus_core::use_hook(|| {
                 for (language, code) in [
+                    ("json", "{\"a\": [1, 2, \"three\"]}\n".repeat(200)),
                     ("typescript", "const value: number = compute(1, \"a\"); // x\n".repeat(200)),
                     ("rust", big_block(200, 0)),
                 ] {
@@ -830,6 +823,42 @@ mod tests {
             last = format!("worst frame {worst:?} of {frames}, budget {budget:?}");
         }
         panic!("{last}");
+    }
+
+    // FR-37 criterion 21: grammars load per language, when a block in that language first
+    // renders; a page that shows no code block, or blocks in one language, decodes no
+    // other grammar.
+    #[test]
+    fn fr37_21_a_grammar_loads_only_when_a_block_in_its_language_renders() {
+        use dioxus_core::{Element, VirtualDom};
+
+        fn nothing() -> Element {
+            resume();
+            Ok(dioxus_core::VNode::placeholder())
+        }
+        fn kotlin_only() -> Element {
+            resume();
+            dioxus_core::use_hook(|| {
+                let code = "val x = 1\n";
+                inline::run(key_of("kotlin", code), "kotlin", Arc::from(code), Box::new(|_, _| {}));
+            });
+            Ok(dioxus_core::VNode::placeholder())
+        }
+
+        // Thread-local state: each test runs on its own thread, so this one starts cold.
+        let mut dom = VirtualDom::new(nothing);
+        dom.rebuild_in_place();
+        assert!(
+            supported_languages().all(|language| !inline::is_warm(language)),
+            "a page without code blocks decoded a grammar"
+        );
+
+        let mut dom = VirtualDom::new(kotlin_only);
+        dom.rebuild_in_place();
+        assert!(inline::is_warm("kotlin"), "kotlin was not decoded in the block's first render");
+        for language in supported_languages().filter(|language| *language != "kotlin") {
+            assert!(!inline::is_warm(language), "{language} was decoded for a kotlin block");
+        }
     }
 
     /// Prints what the highlighter costs on this machine: the grammar set's load, each
