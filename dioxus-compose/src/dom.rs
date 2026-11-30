@@ -596,7 +596,7 @@ impl HtmlDom {
         self.doc
             .get_node(node)
             .and_then(|node| node.data.downcast_element())
-            .is_some_and(|element| (&*element.name.local).eq_ignore_ascii_case("dialog"))
+            .is_some_and(|element| element.name.local.eq_ignore_ascii_case("dialog"))
     }
 
     /// Monotonic counter incremented whenever [`HtmlDom::layout`] recomputes the display list.
@@ -757,10 +757,10 @@ impl HtmlDom {
             // next frame compares freshly converted styles against these, and a written
             // size would read as a style change on every such box.
             for (id, node) in self.doc.tree().iter() {
-                if node.flags.is_in_document() || node.layout_parent.get().is_some() {
-                    if let Some(style) = taffy_style(node) {
-                        self.layout_state.styles.insert(id, style);
-                    }
+                if (node.flags.is_in_document() || node.layout_parent.get().is_some())
+                    && let Some(style) = taffy_style(node)
+                {
+                    self.layout_state.styles.insert(id, style);
                 }
             }
             let texts = run_layout(&mut self.doc, &mut *self.measurer);
@@ -2026,7 +2026,6 @@ fn same_scheme(a: ColorScheme, b: ColorScheme) -> bool {
         (ColorScheme::Light, ColorScheme::Light) | (ColorScheme::Dark, ColorScheme::Dark)
     )
 }
-
 
 /// The first element in the document tree whose `id` attribute is `id`.
 ///

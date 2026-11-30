@@ -21,10 +21,10 @@ use style::values::computed::{
 use style::values::specified::TextAlignKeyword;
 use style::values::specified::box_::{DisplayInside, DisplayOutside};
 
+use crate::html::NodeId;
 use crate::layout::measure::{
     OverflowWrap, TextLineHeight, TextStyle, TextWhiteSpace, WhiteSpaceCollapse, WordBreak,
 };
-use crate::html::NodeId;
 use crate::paint::display_list::{Rgba, TextAlign, TextDecoration};
 
 /// An absolute stylo colour as 8-bit sRGB.
@@ -85,9 +85,10 @@ pub(crate) fn text_decoration(doc: &BaseDocument, owner: NodeId) -> TextDecorati
             let atomic_inline = display.outside() == DisplayOutside::Inline
                 && display.inside() != DisplayInside::Flow
                 && display.inside() != DisplayInside::Contents;
-            let out_of_flow =
-                matches!(style.slow_clone_position(), Position::Absolute | Position::Fixed)
-                    || style.slow_clone_float() != Float::None;
+            let out_of_flow = matches!(
+                style.slow_clone_position(),
+                Position::Absolute | Position::Fixed
+            ) || style.slow_clone_float() != Float::None;
             if atomic_inline || out_of_flow {
                 break;
             }

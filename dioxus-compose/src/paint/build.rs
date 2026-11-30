@@ -193,7 +193,8 @@ fn layout_children(node: &Node) -> Vec<NodeId> {
 }
 
 fn clips(style: &ComputedValues) -> bool {
-    style.slow_clone_overflow_x() != Overflow::Visible || style.slow_clone_overflow_y() != Overflow::Visible
+    style.slow_clone_overflow_x() != Overflow::Visible
+        || style.slow_clone_overflow_y() != Overflow::Visible
 }
 
 fn scrolls(overflow: Overflow) -> bool {
@@ -484,8 +485,11 @@ impl Painter<'_, '_> {
             }
         }
 
-        let own_opacity = animated_opacity
-            .unwrap_or_else(|| style.as_ref().map_or(1.0, |style| style.slow_clone_opacity()));
+        let own_opacity = animated_opacity.unwrap_or_else(|| {
+            style
+                .as_ref()
+                .map_or(1.0, |style| style.slow_clone_opacity())
+        });
         let positioned = style
             .as_ref()
             .is_some_and(|style| style.slow_clone_position() != Position::Static);

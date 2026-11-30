@@ -70,13 +70,12 @@ use style::values::computed::{
 };
 use taffy::{
     AvailableSpace, BoxSizing, Cache, CacheTree, CalcHandle, DetailedGridInfo, DetailedLayoutInfo,
-    Dimension, Display, FlexDirection, Layout, LayoutBlockContainer,
-    LayoutContainingBlock, LayoutFlexboxContainer, LayoutGridContainer, LayoutInput, LayoutOutput,
-    LayoutPartialTree, LengthPercentageAuto, Line, MaybeResolve, NodeId, Point, Rect,
-    RequestedAxis, ResolveOrZero, RoundTree, RunMode, Size, SizingMode, Style,
-    TraversePartialTree, TraverseTree, compute_block_layout, compute_cached_layout,
-    compute_flexbox_layout, compute_grid_layout, compute_leaf_layout, compute_oof_layout,
-    compute_root_layout, round_layout,
+    Dimension, Display, FlexDirection, Layout, LayoutBlockContainer, LayoutContainingBlock,
+    LayoutFlexboxContainer, LayoutGridContainer, LayoutInput, LayoutOutput, LayoutPartialTree,
+    LengthPercentageAuto, Line, MaybeResolve, NodeId, Point, Rect, RequestedAxis, ResolveOrZero,
+    RoundTree, RunMode, Size, SizingMode, Style, TraversePartialTree, TraverseTree,
+    compute_block_layout, compute_cached_layout, compute_flexbox_layout, compute_grid_layout,
+    compute_leaf_layout, compute_oof_layout, compute_root_layout, round_layout,
 };
 
 /// A node of the blitz-dom document, as the rest of the crate names it.
@@ -197,7 +196,10 @@ fn is_replaced(doc: &BaseDocument, id: DomId) -> bool {
 /// is not.
 pub(crate) fn centres_content(node: &Node) -> bool {
     matches!(&node.data, NodeData::Element(element) if &*element.name.local == "button")
-        && matches!(taffy_display(node), Some(Display::Block | Display::FlowRoot))
+        && matches!(
+            taffy_display(node),
+            Some(Display::Block | Display::FlowRoot)
+        )
 }
 
 /// How far a centring button's content moves down: half the room its content box has
@@ -1240,8 +1242,7 @@ impl MeasuredTree<'_> {
             let Some(computed) = box_node.primary_styles() else {
                 continue;
             };
-            let floated = computed.slow_clone_float()
-                != style::values::computed::Float::None;
+            let floated = computed.slow_clone_float() != style::values::computed::Float::None;
             let box_style = stylo_taffy::to_taffy_style(&computed);
             drop(computed);
             if box_style.position.is_out_of_flow() || floated {
@@ -1251,7 +1252,19 @@ impl MeasuredTree<'_> {
                 .margin
                 .resolve_or_zero(inputs.parent_size, resolve_calc_value);
             let box_inputs = inline_box_inputs(box_style.size.width, margin, child_inputs);
-            self.compute_child_layout(taffy_node_id(box_id), box_inputs);
+            let output = self.compute_child_layout(taffy_node_id(box_id), box_inputs);
+            // Taffy keeps only the size of a ComputeSize result (`Cache::store`), so a hit
+            // comes back with no baselines and blitz-dom would stand the box on its bottom
+            // edge, adding the line's descent below it. A box with a baseline is left for
+            // blitz-dom to size itself in this mode; its descendants keep the entries this
+            // pass left, and the PerformLayout entry, which keeps the whole output, is
+            // written again on that pass.
+            if inputs.run_mode == RunMode::ComputeSize
+                && (output.baselines.first.is_some() || output.baselines.last.is_some())
+                && let Some(node) = self.doc.get_node_mut(box_id)
+            {
+                clear_cache(node);
+            }
         }
     }
 
@@ -1358,8 +1371,7 @@ impl MeasuredTree<'_> {
                 continue;
             };
             let style = self.style_of(id);
-            let out_of_flow =
-                style.display != Display::None && style.position.is_out_of_flow();
+            let out_of_flow = style.display != Display::None && style.position.is_out_of_flow();
             let containing_block = node
                 .oof_containing_block
                 .get()
@@ -1738,13 +1750,18 @@ impl MeasuredTree<'_> {
             .child_ids(node_id)
             .map(dom_node_id)
             .filter(|&child| {
-                self.doc.get_node(child).is_some() && !self.style_of(child).position.is_out_of_flow()
+                self.doc.get_node(child).is_some()
+                    && !self.style_of(child).position.is_out_of_flow()
             })
             .collect();
         let content = if let Some(text) = self.texts.get(&id) {
             text.metrics.height
-        } else if let Some(height) = inline_content_height(node) {
-            height
+        } else if inline_content_height(node).is_some() {
+            // Lines blitz-dom laid out itself are centred already: blitz-dom 0.3 gives a
+            // button's inline formatting context `align-content: safe center`
+            // (stylo_taffy's `align_content` for `IS_BUTTON`) and places the boxes on its
+            // lines that far down. Moving them again would put them twice as low.
+            return;
         } else {
             let bottom = in_flow
                 .iter()
@@ -2448,8 +2465,23 @@ fn prepare_inline(doc: &BaseDocument, root: DomId) -> Option<Option<PreparedText
         (convert::transform_text(&text, transform), Vec::new())
     } else {
         let known = |holder: DomId| helds.contains_key(&holder);
-        let Some(segments) = inline_spans::align(own_text, &content.pieces, collapses, &known)
-        else {
+        // blitz-dom 0.3 builds its text with `text-transform` already applied (0.2 left it
+        // to painting), so each piece is matched in the case its element draws it in. The
+        // transforms below are then no-ops on letters already transformed.
+        let pieces: Vec<inline_spans::Piece> = content
+            .pieces
+            .iter()
+            .map(|piece| inline_spans::Piece {
+                holder: piece.holder,
+                raw: convert::transform_text(
+                    &piece.raw,
+                    helds
+                        .get(&piece.holder)
+                        .map_or(base.transform, |held| held.transform),
+                ),
+            })
+            .collect();
+        let Some(segments) = inline_spans::align(own_text, &pieces, collapses, &known) else {
             warn_unspanned(
                 doc,
                 root,

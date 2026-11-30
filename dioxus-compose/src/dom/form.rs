@@ -223,7 +223,10 @@ pub(crate) fn set_checkedness(doc: &mut BaseDocument, node: NodeId, checked: boo
     // `:checked` matches the element state, which blitz-dom keeps beside the checkedness:
     // the state is snapshotted before it changes, then both are set together.
     doc.snapshot_node_state_only(node);
-    if let Some(element) = doc.get_node_mut(node).and_then(|node| node.element_data_mut()) {
+    if let Some(element) = doc
+        .get_node_mut(node)
+        .and_then(|node| node.element_data_mut())
+    {
         element.set_checkbox_input_checked(checked);
     }
     // As blitz-dom does when an attribute changes: the node and its parent are styled

@@ -7,8 +7,9 @@
 use blitz_dom::Node;
 use style::properties::ComputedValues;
 use style::values::computed::{
-    BackgroundClip, BackgroundOrigin, BackgroundSize, Color, ObjectFit as StyloObjectFit, Gradient, Image, Length, LengthPercentage, LineDirection,
-    NonNegativeLength, NonNegativeLengthPercentage,
+    BackgroundClip, BackgroundOrigin, BackgroundSize, Color, Gradient, Image, Length,
+    LengthPercentage, LineDirection, NonNegativeLength, NonNegativeLengthPercentage,
+    ObjectFit as StyloObjectFit,
 };
 use style::values::generics::background::GenericBackgroundSize;
 use style::values::generics::image::{

@@ -49,7 +49,10 @@ pub(crate) fn marker(doc: &BaseDocument, id: NodeId) -> Option<ListMarker> {
         }
         (
             style.slow_clone_list_style_type(),
-            matches!(style.slow_clone_list_style_position(), ListStylePosition::Inside),
+            matches!(
+                style.slow_clone_list_style_position(),
+                ListStylePosition::Inside
+            ),
         )
     };
     let symbol = match counter_style_name(&list_style_type) {
