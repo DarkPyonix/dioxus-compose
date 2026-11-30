@@ -761,7 +761,9 @@ mod tests {
             "delivered once, with every span"
         );
         assert!(
-            frames >= code.len() / SLICE_BYTES,
+            // A slice ends on the first line boundary at or past SLICE_BYTES, so it can
+            // run one line over; every line here is under SLICE_BYTES.
+            frames >= code.len() / (2 * SLICE_BYTES),
             "{frames} frames for {} bytes",
             code.len()
         );
