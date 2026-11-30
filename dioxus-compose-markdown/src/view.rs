@@ -997,7 +997,7 @@ fn CodeFrame(
     // Colours come from the highlighter thread and land in a signal that thread can
     // write. Until they do, and for as long as the block is still growing, the code is
     // plain monospace.
-    // The browser build's highlight task waits for this block's next render (FR-37.10).
+    // The browser build's highlight task waits for this block's next render.
     highlight::resume();
     let colours = use_signal_sync(|| None as Colours);
     let requested = use_hook(|| Rc::new(Cell::new(0_u64)));
