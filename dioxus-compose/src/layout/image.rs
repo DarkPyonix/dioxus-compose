@@ -3,7 +3,7 @@
 //!
 //! This crate never loads an image. A `src` attribute or a CSS `url()` is recorded as
 //! written, resolved against the document's base URL when there is one, and the
-//! application decides what it draws through an [`ImageResolver`]: it may have the bytes
+//! application decides what it draws through an [`ResourceResolver`]: it may have the bytes
 //! already, fetch them itself, or refuse. Without a resolver no picture is drawn. An `<img>`
 //! with no picture is drawn the way Chromium draws an image it could not load: with alt text,
 //! as the broken-image icon and that text, sized by them on each axis its CSS leaves `auto`;
@@ -52,11 +52,12 @@ impl ImageSize {
     }
 }
 
-/// What the application knows about the images a document names.
+/// What the application knows about the images and fonts a document names: the assets and
+/// natural sizes of its images, and the bytes of the fonts its `@font-face` rules load.
 ///
 /// URLs are passed as the display list records them: as written, resolved against the
 /// document's base URL when there is one.
-pub trait ImageResolver {
+pub trait ResourceResolver {
     /// The asset that draws the image at `url`, or `None` when the application has none
     /// for it, in which case no picture is drawn: an `<img>` with alt text shows the
     /// broken-image icon and its alt text instead, and one without draws nothing. Asked
@@ -84,6 +85,16 @@ pub trait ImageResolver {
     /// name `currentColor`, and `None`, the default, leave the image to
     /// [`resolve`](Self::resolve).
     fn svg(&mut self, _url: &str) -> Option<&'static [u8]> {
+        None
+    }
+
+    /// The bytes of the font at `url`, which a stylesheet's `@font-face` names in its
+    /// `src`. Asked once per URL, the first time a layout finds the rule; the bytes are
+    /// registered with the renderer and every text whose `font-family` names the face's
+    /// family is measured and drawn in it. A `data:` URL is decoded without asking. `None`,
+    /// the default, leaves the face unloaded: the next source in its `src` is tried, and
+    /// with none left the family is looked for among the system's fonts.
+    fn font(&mut self, _url: &str) -> Option<&'static [u8]> {
         None
     }
 }
@@ -296,12 +307,12 @@ pub(crate) fn css_url(url: &ComputedUrl) -> Option<String> {
 
 /// The images a layout pass may ask about, and the base their URLs resolve against.
 pub(crate) struct ImageLookup<'a> {
-    resolver: Option<&'a mut dyn ImageResolver>,
+    resolver: Option<&'a mut dyn ResourceResolver>,
     base: Option<Url>,
 }
 
 impl<'a> ImageLookup<'a> {
-    pub(crate) fn new(resolver: Option<&'a mut dyn ImageResolver>, base: Option<&str>) -> Self {
+    pub(crate) fn new(resolver: Option<&'a mut dyn ResourceResolver>, base: Option<&str>) -> Self {
         Self {
             resolver,
             base: base.and_then(|base| Url::parse(base).ok()),
