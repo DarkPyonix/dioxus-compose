@@ -128,6 +128,14 @@ pub(crate) fn resolve_current_window() -> u32 {
         .as_ref()
         .and_then(|rt| rt.try_current_scope_id())
     {
+        // A Dioxus tree inside a compose-rust composition sits in one window, which its
+        // root provides. Its scope ids are its own and would collide with another tree's
+        // in the map below, so it never reaches it.
+        if let Some(crate::dioxus_view::TreeWindow(window)) =
+            dioxus_core::try_consume_context::<crate::dioxus_view::TreeWindow>()
+        {
+            return window;
+        }
         if let Some(known) = SCOPE_WINDOWS.with_borrow(|map| map.get(&scope).copied()) {
             return known;
         }

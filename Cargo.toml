@@ -4,6 +4,7 @@ members = [
     "dioxus-compose-markdown",
     "samples/article",
     "samples/chat",
+    "samples/composition",
     "samples/dashboard",
     "samples/gallery",
     "samples/hello",
