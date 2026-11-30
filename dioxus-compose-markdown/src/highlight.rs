@@ -84,7 +84,7 @@ pub fn supported_languages() -> impl Iterator<Item = &'static str> {
     LANGUAGES.iter().map(|(names, _, _)| names[0])
 }
 
-mod engine {
+pub(crate) mod engine {
     use super::{CodeSpan, LANGUAGES, RUNS_ON_THIS_THREAD};
     use dioxus_compose::ColorRole;
     use std::sync::OnceLock;
@@ -194,49 +194,101 @@ mod engine {
         spans.push(CodeSpan::colored(start as u32, (end - start) as u32, role));
     }
 
-    pub(super) fn highlight(language: &str, text: &str) -> Option<Vec<CodeSpan>> {
-        RUNS_ON_THIS_THREAD.with(|runs| runs.set(runs.get() + 1));
-        let key = super::canonical_language(language);
-        let syntax = syntax_for(&key)?;
-        let set = syntaxes();
-        let table = scope_table();
-        let mut state = ParseState::new(syntax);
-        let mut stack = ScopeStack::new();
-        let mut spans = Vec::new();
-        let mut offset = 0;
-        for line in text.split_inclusive('\n') {
-            let Ok(operations) = state.parse_line(line, set) else {
-                break;
-            };
-            let mut cursor = 0;
-            for (at, operation) in operations {
-                let at = at.min(line.len());
-                if at > cursor {
-                    push(
-                        &mut spans,
-                        offset + cursor,
-                        offset + at,
-                        role_of(&stack, table),
-                    );
-                    cursor = at;
-                }
-                if stack.apply(&operation).is_err() {
-                    return Some(spans);
-                }
-            }
-            // The line break itself is never coloured.
-            let end = line.strip_suffix('\n').map_or(line.len(), str::len);
-            if end > cursor {
-                push(
-                    &mut spans,
-                    offset + cursor,
-                    offset + end,
-                    role_of(&stack, table),
-                );
-            }
-            offset += line.len();
+    /// A highlight that can stop at any line boundary and carry on later, so the browser
+    /// build can colour a long block a slice at a time on the UI thread.
+    pub(crate) struct Slices {
+        text: std::sync::Arc<str>,
+        state: ParseState,
+        stack: ScopeStack,
+        spans: Vec<CodeSpan>,
+        offset: usize,
+        failed: bool,
+    }
+
+    impl Slices {
+        /// `None` when no grammar knows `language`.
+        pub(crate) fn new(language: &str, text: std::sync::Arc<str>) -> Option<Slices> {
+            RUNS_ON_THIS_THREAD.with(|runs| runs.set(runs.get() + 1));
+            let syntax = syntax_for(&super::canonical_language(language))?;
+            Some(Slices {
+                text,
+                state: ParseState::new(syntax),
+                stack: ScopeStack::new(),
+                spans: Vec::new(),
+                offset: 0,
+                failed: false,
+            })
         }
-        Some(spans)
+
+        pub(crate) fn is_done(&self) -> bool {
+            self.failed || self.offset >= self.text.len()
+        }
+
+        /// Colours whole lines until at least `budget` bytes are done or the text ends.
+        /// Always takes at least one line, so every call makes progress.
+        pub(crate) fn step(&mut self, budget: usize) {
+            let set = syntaxes();
+            let table = scope_table();
+            let text = self.text.clone();
+            let stop = self.offset.saturating_add(budget.max(1));
+            while !self.is_done() && self.offset < stop {
+                let rest = &text[self.offset..];
+                let line = match rest.find('\n') {
+                    Some(at) => &rest[..=at],
+                    None => rest,
+                };
+                let offset = self.offset;
+                self.offset += line.len();
+                // One line cannot be cut, so a line past the limit stays plain and the
+                // grammar carries on from the state before it.
+                if line.len() > super::LINE_LIMIT {
+                    continue;
+                }
+                let Ok(operations) = self.state.parse_line(line, set) else {
+                    self.failed = true;
+                    break;
+                };
+                let mut cursor = 0;
+                for (at, operation) in operations {
+                    let at = at.min(line.len());
+                    if at > cursor {
+                        push(
+                            &mut self.spans,
+                            offset + cursor,
+                            offset + at,
+                            role_of(&self.stack, table),
+                        );
+                        cursor = at;
+                    }
+                    if self.stack.apply(&operation).is_err() {
+                        self.failed = true;
+                        return;
+                    }
+                }
+                // The line break itself is never coloured.
+                let end = line.strip_suffix('\n').map_or(line.len(), str::len);
+                if end > cursor {
+                    push(
+                        &mut self.spans,
+                        offset + cursor,
+                        offset + end,
+                        role_of(&self.stack, table),
+                    );
+                }
+            }
+        }
+
+        pub(crate) fn finish(self) -> Vec<CodeSpan> {
+            self.spans
+        }
+    }
+
+    pub(super) fn highlight(language: &str, text: &str) -> Option<Vec<CodeSpan>> {
+        let mut slices = Slices::new(language, std::sync::Arc::from(text))?;
+        while !slices.is_done() {
+            slices.step(usize::MAX);
+        }
+        Some(slices.finish())
     }
 }
 
@@ -311,34 +363,80 @@ mod worker {
     }
 }
 
-#[cfg(target_family = "wasm")]
-mod inline {
-    use super::{CACHE_LIMIT, CodeSpan, Delivery};
+/// How many bytes of code one slice colours on a thread that also draws (the browser
+/// build). Measured to stay within half of the 1 ms streaming frame on the desktop, which
+/// leaves room for WebAssembly being slower.
+pub(crate) const SLICE_BYTES: usize = 1024;
+
+/// A line longer than this is left plain on every platform. One line cannot be cut into
+/// slices, so without a limit a minified one-line file would hold the UI thread.
+pub(crate) const LINE_LIMIT: usize = 1024;
+
+/// The browser build's highlighter: there is no worker thread, so it runs in the code
+/// block's scope as a Dioxus task, one slice per poll, and hands the frame back between
+/// slices. Compiled for tests as well, so the slicing is checked on every platform.
+#[cfg(any(target_family = "wasm", test))]
+pub(crate) mod inline {
+    use super::{CACHE_LIMIT, CodeSpan, Delivery, SLICE_BYTES};
     use std::cell::RefCell;
     use std::collections::HashMap;
+    use std::future::Future;
+    use std::pin::Pin;
     use std::sync::Arc;
+    use std::task::{Context, Poll};
 
     thread_local! {
         static CACHE: RefCell<HashMap<u64, Arc<Vec<CodeSpan>>>> = RefCell::new(HashMap::new());
     }
 
-    pub(super) fn run(key: u64, language: &str, text: Arc<str>, deliver: Delivery) {
-        let cached = CACHE.with(|cache| cache.borrow().get(&key).cloned());
-        let spans = match cached {
-            Some(spans) => spans,
-            None => {
-                let spans = Arc::new(super::highlight(language, &text).unwrap_or_default());
-                CACHE.with(|cache| {
-                    let mut cache = cache.borrow_mut();
-                    if cache.len() >= CACHE_LIMIT {
-                        cache.clear();
-                    }
-                    cache.insert(key, spans.clone());
-                });
-                spans
+    /// Pending once, then ready: lets the scheduler go back to the frame.
+    struct YieldOnce(bool);
+
+    impl Future for YieldOnce {
+        type Output = ();
+        fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+            if self.0 {
+                return Poll::Ready(());
             }
+            self.0 = true;
+            cx.waker().wake_by_ref();
+            Poll::Pending
+        }
+    }
+
+    /// Must be called while a component renders: the task belongs to that component and
+    /// ends with it.
+    pub(crate) fn run(key: u64, language: &str, text: Arc<str>, deliver: Delivery) {
+        if let Some(spans) = CACHE.with(|cache| cache.borrow().get(&key).cloned()) {
+            deliver(key, spans);
+            return;
+        }
+        let Some(mut slices) = super::engine::Slices::new(language, text) else {
+            deliver(key, Arc::new(Vec::new()));
+            return;
         };
-        deliver(key, spans);
+        // Marking the block dirty is what makes the scheduler return to the frame: a
+        // task that only wakes itself is polled again before the frame ever comes.
+        let next_frame = dioxus_core::schedule_update();
+        dioxus_core::spawn(async move {
+            loop {
+                slices.step(SLICE_BYTES);
+                if slices.is_done() {
+                    break;
+                }
+                next_frame();
+                YieldOnce(false).await;
+            }
+            let spans = Arc::new(slices.finish());
+            CACHE.with(|cache| {
+                let mut cache = cache.borrow_mut();
+                if cache.len() >= CACHE_LIMIT {
+                    cache.clear();
+                }
+                cache.insert(key, spans.clone());
+            });
+            deliver(key, spans);
+        });
     }
 }
 
@@ -415,6 +513,151 @@ mod tests {
         assert!(
             !spans.is_empty(),
             "delivered rust spans should not be empty"
+        );
+    }
+
+    /// A Rust block of `lines` lines, plus one line of `long` bytes in the middle.
+    fn big_block(lines: usize, long: usize) -> String {
+        let mut code = String::new();
+        for n in 0..lines {
+            if n == lines / 2 && long > 0 {
+                code.push_str("let s = \"");
+                code.push_str(&"x".repeat(long));
+                code.push_str("\";\n");
+            }
+            code.push_str(&format!(
+                "    let value_{n} = compute({n}, \"text {n}\") + 0x{n:x}; // note {n}\n"
+            ));
+        }
+        code
+    }
+
+    // FR-37 criterion 21: on the web the highlighter runs on the UI thread, a slice at a
+    // time, and no slice takes more than half the 1 ms streaming frame on this machine.
+    // Retried, as the other timing checks are, so a loaded runner cannot fail it alone.
+    #[test]
+    fn fr37_21_every_web_slice_stays_within_half_the_streaming_frame() {
+        let _ = highlight("rust", "fn warm() {}\n");
+        let budget = Duration::from_micros(500);
+        let mut last = String::new();
+        for _ in 0..5 {
+            let mut worst = Duration::ZERO;
+            let mut count = 0;
+            for code in [big_block(5000, 0), big_block(5000, 50_000)] {
+                let mut slices =
+                    engine::Slices::new("rust", Arc::from(code.as_str())).expect("rust");
+                while !slices.is_done() {
+                    let started = std::time::Instant::now();
+                    slices.step(SLICE_BYTES);
+                    worst = worst.max(started.elapsed());
+                    count += 1;
+                }
+            }
+            if worst <= budget {
+                return;
+            }
+            last = format!(
+                "worst slice {worst:?} of {count}, budget {budget:?} ({SLICE_BYTES} bytes a slice)"
+            );
+        }
+        panic!("{last}");
+    }
+
+    // FR-37 criterion 21: slices joined give what one pass gives, and a line past the limit
+    // is left plain on every platform.
+    #[test]
+    fn fr37_21_slices_join_to_the_whole_and_long_lines_stay_plain() {
+        let code = big_block(400, LINE_LIMIT + 1);
+        let whole = highlight("rust", &code).expect("rust");
+        let mut slices = engine::Slices::new("rust", Arc::from(code.as_str())).expect("rust");
+        let mut steps = 0;
+        while !slices.is_done() {
+            slices.step(SLICE_BYTES);
+            steps += 1;
+        }
+        assert!(
+            steps > code.len() / SLICE_BYTES / 2,
+            "{steps} slices for {} bytes",
+            code.len()
+        );
+        assert_eq!(slices.finish(), whole);
+        let long_at = code.find("let s = ").expect("the long line") as u32;
+        let long_end = long_at + LINE_LIMIT as u32 + 12;
+        assert!(
+            whole
+                .iter()
+                .all(|span| span.start + span.len <= long_at || span.start >= long_end),
+            "nothing on the long line is coloured"
+        );
+        assert!(
+            whole.iter().any(|span| span.start >= long_end),
+            "the lines after it still are"
+        );
+    }
+
+    // FR-37 criterion 21: in a Dioxus tree, the web highlighter hands the frame back after
+    // every slice (wait_for_work returns with the block dirty) and delivers once, at the end.
+    #[test]
+    fn fr37_21_the_web_highlighter_returns_to_the_frame_between_slices() {
+        use dioxus_core::{Element, VirtualDom};
+        use std::cell::RefCell;
+        use std::task::{Context, Poll, Waker};
+
+        thread_local! {
+            static GOT: RefCell<Vec<(u64, usize)>> = const { RefCell::new(Vec::new()) };
+        }
+        fn code() -> String {
+            big_block(300, 0)
+        }
+        fn app() -> Element {
+            dioxus_core::use_hook(|| {
+                let code = code();
+                let key = key_of("rust", &code);
+                inline::run(
+                    key,
+                    "rust",
+                    Arc::from(code.as_str()),
+                    Box::new(|key, spans| {
+                        GOT.with(|g| g.borrow_mut().push((key, spans.len())));
+                    }),
+                );
+            });
+            Ok(dioxus_core::VNode::placeholder())
+        }
+
+        let mut dom = VirtualDom::new(app);
+        dom.rebuild_in_place();
+        let code = code();
+        let expected = highlight("rust", &code).expect("rust").len();
+        let mut cx = Context::from_waker(Waker::noop());
+        let mut frames = 0;
+        loop {
+            let work = dom.wait_for_work();
+            let mut work = std::pin::pin!(work);
+            let ready = work.as_mut().poll(&mut cx);
+            drop(work);
+            if !GOT.with(|g| g.borrow().is_empty()) {
+                break;
+            }
+            assert_eq!(
+                ready,
+                Poll::Ready(()),
+                "a slice hands the frame back (after {frames} frames)"
+            );
+            dom.render_immediate_to_vec();
+            frames += 1;
+            assert!(frames < 10_000, "the highlight never finished");
+        }
+        let got = GOT.with(|g| g.borrow().clone());
+        assert_eq!(
+            got,
+            vec![(key_of("rust", &code), expected)],
+            "delivered once, with every span"
+        );
+        assert!(
+            frames >= code.len() / SLICE_BYTES,
+            "{frames} frames for {} bytes",
+            code.len()
         );
     }
 }
