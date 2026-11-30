@@ -633,9 +633,11 @@ mod tests {
         code
     }
 
-    // FR-37 criterion 21: on the web the highlighter runs on the UI thread, a slice at a
-    // time, and no slice takes more than the 1 ms streaming frame on this machine.
-    // Retried, as the other timing checks are, so a loaded runner cannot fail it alone.
+    // On the web the highlighter runs on the UI thread, a slice at a time, and no slice
+    // takes more than the 1 ms streaming frame on this machine. Each slice's cost is the
+    // fastest of five passes over the same blocks: a shared runner can stop the thread in
+    // the middle of any one slice (a CI run saw 23 ms), but not in the same slice five
+    // times, while a slice that is really slow is slow in every pass.
     // Timed in an optimized build only: unoptimized, the slice measured 1.3 ms against
     // 0.86 ms in release, so the debug build would measure the profile, not the code.
     #[test]
@@ -644,33 +646,40 @@ mod tests {
         ignore = "times the shipped code; run with cargo test --release"
     )]
     fn fr37_21_every_web_slice_stays_within_the_streaming_frame() {
-        let _ = highlight("rust", "fn warm() {}\n");
+        let blocks = [big_block(5000, 0), big_block(5000, 50_000)];
+        // The first pass compiles the grammar's regexes, which is loading, not colouring.
+        for code in &blocks {
+            let _ = highlight("rust", code);
+        }
         let budget = Duration::from_millis(1);
-        let mut last = String::new();
-        for _ in 0..5 {
-            let mut worst = Duration::ZERO;
-            let mut count = 0;
-            for code in [big_block(5000, 0), big_block(5000, 50_000)] {
+        let mut fastest: Vec<Duration> = Vec::new();
+        for pass in 0..5 {
+            let mut index = 0;
+            for code in &blocks {
                 let mut slices =
                     engine::Slices::new("rust", Arc::from(code.as_str())).expect("rust");
                 while !slices.is_done() {
                     let started = std::time::Instant::now();
                     slices.step(SLICE_BYTES);
-                    worst = worst.max(started.elapsed());
-                    count += 1;
+                    let took = started.elapsed();
+                    if pass == 0 {
+                        fastest.push(took);
+                    } else {
+                        fastest[index] = fastest[index].min(took);
+                    }
+                    index += 1;
                 }
             }
-            if worst <= budget {
-                return;
-            }
-            last = format!(
-                "worst slice {worst:?} of {count}, budget {budget:?} ({SLICE_BYTES} bytes a slice)"
-            );
         }
-        panic!("{last}");
+        let worst = fastest.iter().max().copied().unwrap_or_default();
+        assert!(
+            worst <= budget,
+            "worst slice {worst:?} of {}, budget {budget:?} ({SLICE_BYTES} bytes a slice)",
+            fastest.len()
+        );
     }
 
-    // FR-37 criterion 21: slices joined give what one pass gives, and a line past the limit
+    // Slices joined give what one pass gives, and a line past the limit
     // is left plain on every platform.
     #[test]
     fn fr37_21_slices_join_to_the_whole_and_long_lines_stay_plain() {
@@ -702,7 +711,7 @@ mod tests {
         );
     }
 
-    // FR-37 criterion 21: in a Dioxus tree, the web highlighter hands the frame back after
+    // In a Dioxus tree, the web highlighter hands the frame back after
     // every slice (wait_for_work returns with the block dirty) and delivers once, at the end.
     #[test]
     fn fr37_21_the_web_highlighter_returns_to_the_frame_between_slices() {
@@ -771,7 +780,7 @@ mod tests {
         );
     }
 
-    // FR-37 criterion 21: a grammar that takes longer than a frame loads while its block's
+    // A grammar that takes longer than a frame loads while its block's
     // first render runs; after that, no frame of the web highlighter (a grammar that fits a
     // frame included, and colouring blocks in two languages) runs past the 1 ms streaming
     // frame. Retried, as the other timing checks are.
@@ -831,7 +840,7 @@ mod tests {
         panic!("{last}");
     }
 
-    // FR-37 criterion 21: grammars load per language, when a block in that language first
+    // Grammars load per language, when a block in that language first
     // renders; a page that shows no code block, or blocks in one language, decodes no
     // other grammar.
     #[test]
