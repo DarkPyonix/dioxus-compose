@@ -596,7 +596,7 @@ impl HtmlDom {
         self.doc
             .get_node(node)
             .and_then(|node| node.data.downcast_element())
-            .is_some_and(|element| element.name.local.eq_ignore_ascii_case("dialog"))
+            .is_some_and(|element| str::eq_ignore_ascii_case(&element.name.local, "dialog"))
     }
 
     /// Monotonic counter incremented whenever [`HtmlDom::layout`] recomputes the display list.
