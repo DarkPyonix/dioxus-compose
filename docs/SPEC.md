@@ -1928,7 +1928,7 @@ if design.is_apple() {
 
 #### FR-34.1 CSS transform 전부 (`Agreed`, 목표 M14, 10-18)
 
-추적: 이슈 #46. 2D 변환(`translate`, `rotate`, `scale`, `skew`, `matrix()`, `transform-origin`)과 3D 변환(`Transform3D`, `rotateX`/`Y`/`Z`, `rotate3d`, `translateZ`/`3d`, `scaleZ`/`3d`, `perspective()`, `matrix3d`, 부모 `perspective`, `backface-visibility: hidden`)이 develop에 있으며(#87, #274), 수용 기준 1~11이 Host 테스트로 통과한다. `samples/motion`이 변환과 모션을 담는다. 남은 항목은 실제 렌더러에서의 3D 모양 캡처 확인과 3D 키프레임 모션(compose-rust CR-8a 병합 뒤 연결)이다.
+추적: 이슈 #46. 2D 변환(`translate`, `rotate`, `scale`, `skew`, `matrix()`, `transform-origin`)과 3D 변환(`Transform3D`, `rotateX`/`Y`/`Z`, `rotate3d`, `translateZ`/`3d`, `scaleZ`/`3d`, `perspective()`, `matrix3d`, 부모 `perspective`, `backface-visibility: hidden`)이 develop에 있으며(#87, #274), 수용 기준 1~11이 Host 테스트로 통과한다. `samples/motion`이 변환과 모션을 담는다. 3D 변환을 지나는 transition과 `@keyframes`는 compose-rust `Transform3D` 행렬 키프레임(FR-41.2.1)으로 나가고, 180도 이상의 회전은 180도 미만 조각으로 나뉘어 각 조각이 시간 함수의 제 몫을 가진다(#315, #316). 남은 항목은 `samples/motion`의 3D 모양과 3D 모션을 실제 렌더러에서 캡처해 확인하는 것 하나이고, 손으로 하는 확인이다.
 
 M12 이후 과제이고, 10-18까지 넣습니다(소유자 결정 2026-10-03: "M12 이후 과제로 SPEC에 남기도록 해", 날짜는 "일부 10-18 안"에서 transform을 10-18 안에 포함).
 
@@ -1964,14 +1964,14 @@ M12 이후 과제이고, 10-18까지 넣습니다(소유자 결정 2026-10-03: "
 
 #### FR-34.2 CSS transition과 animation (`Agreed`, 목표 M14 10-18 / M15)
 
-추적: 이슈 #46(렌더러 쪽), #47(레이아웃 속성, 경로 (가)). 렌더러가 재생하는 `opacity`, `transform`(2D), `color`, `background-color`의 transition·`@keyframes`와 Host가 진행시키는 레이아웃 속성 애니메이션(#47)이 모두 develop에 있다(`samples/motion` 포함). 남은 항목은 3D 변환을 지나는 키프레임 모션(compose-rust CR-8a 병합 뒤 연결)이다.
+추적: 이슈 #46(렌더러 쪽), #47(레이아웃 속성, 경로 (가)). 렌더러가 재생하는 `opacity`, `transform`(2D와 3D), `color`, `background-color`의 transition·`@keyframes`와 Host가 진행시키는 레이아웃 속성 애니메이션(#47)이 모두 develop에 있다(`samples/motion` 포함). 3D 변환을 지나는 모션은 `Transform3D` 키프레임으로 나간다(FR-34.1, #315, #316). 남은 항목은 FR-34.1과 같은 실제 렌더러 캡처 확인이다.
 
 M12 이후 과제입니다(소유자 결정 2026-10-03). 예제 overlay와 theme에 transition 확인을 넣습니다.
 
 **경로와 날짜(소유자 결정 2026-10-03).** 경로는 "혼합안"입니다. `opacity`, `color`, `background-color`, `transform`처럼 레이아웃에 영향이 없는 속성은 렌더러가 Compose 애니메이션으로 재생하고(아래 (나)), 폭, 높이, 여백 같은 레이아웃 속성만 Host가 매 프레임 blitz에 시각을 넘겨 다시 계산합니다(아래 (가)). 날짜는 "일부 10-18 안"입니다. (나)에 해당하는 `opacity`와 `transform`(FR-34.1 포함)은 10-18(M14) 안에 넣고, 레이아웃 속성 애니메이션은 그 뒤(M15)로 둡니다.
 
 - `transition`과 `@keyframes`/`animation`을 CSS가 정한 시간 함수와 반복대로 재생합니다.
-- **지금 상태.** blitz-dom 0.2.4는 stylo의 애니메이션과 transition 상태를 스타일 단계에서 진행시킵니다. 현재 시각을 받아 값을 계산하고(`BaseDocument::resolve_stylist(now)`), 진행 중인지 알려 줍니다(`BaseDocument::is_animating()`). dioxus-compose의 HTML 경로는 시각을 늘 0으로 넘기므로 지금은 모든 애니메이션이 첫 값에 멈춰 있습니다. 즉 막혀 있는 것은 blitz가 아니라 이 크레이트입니다.
+- **지금 상태.** 레이아웃에 영향이 없는 속성의 transition과 `@keyframes`는 Host가 한 번 보내는 `StartAnimation` 레코드로 나가고 렌더러가 혼자 재생합니다. 그동안 Host는 프레임마다 일하지 않습니다(`fr34_2_the_host_does_no_work_per_frame_while_the_renderer_plays`). 레이아웃 속성은 Host가 blitz-dom에 현재 시각을 넘겨(`BaseDocument::resolve_stylist(now)`) 진행시킵니다(#47). 아래 두 후보는 그 선택을 할 때의 기록입니다.
 - **구현 경로 후보 둘.**
   - **(가) Host가 매 프레임 시각을 넘긴다.** blitz가 계산한 값이 바뀐 노드만 갱신으로 나갑니다. 구현이 가장 짧습니다. 대가: 애니메이션이 도는 동안 매 프레임 Host가 스타일과 레이아웃을 다시 계산합니다. 지금 측정으로 한 프레임이 사이드바 화면에서 약 2~3ms(dioxus-compose/benches/baseline.json의 `html_frame`)이므로 프레임 예산(NFR-9)을 넘깁니다. 또 애니메이션 상태가 Host에 있게 되어 D5와 어긋납니다.
   - **(나) 렌더러가 Compose 애니메이션으로 재생한다.** Host는 시작 값, 끝 값, 시간, 시간 함수를 한 번 보내고, 렌더러가 `animate*AsState`/`Animatable`과 `graphicsLayer`로 재생합니다. D5(애니메이션 상태는 렌더러)와 맞고 매 프레임 Host 비용이 없습니다. 대가: 레이아웃에 영향을 주는 속성(`width`, `height`, `margin` 등)의 애니메이션은 렌더러가 혼자 재생할 수 없어 (가)로 돌아가야 하고, 애니메이션을 기술하는 레코드가 compose-rust 스키마에 필요합니다.
