@@ -554,7 +554,7 @@ fn fr34_5_font_face_applied_later_reaches_drawn_text_and_options() {
         batch.begin();
         let plan = dom.plan(&mut LiteralColours).expect("laid out");
         bridge.apply(plan, (400.0, 300.0), &*dom, &mut batch);
-        seen(&batch.finish().unwrap())
+        seen(batch.finish().unwrap())
     };
     let sans = FontRef::Generic(GenericFamily::SansSerif);
     let before = apply(&mut dom);
