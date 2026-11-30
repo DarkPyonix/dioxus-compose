@@ -16,9 +16,8 @@ jobs:
     secrets: inherit
 
   highlighter-timing:
-    name: Time the web highlighter (macos-latest)
-    # The per-slice frame budget of the web highlighter is measured on the shipped
-    # code, so it runs optimized; the debug test run skips it.
+    name: Check the web highlighter (macos-latest)
+    # The web highlighter's frame tests, built the way an application ships them.
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
@@ -26,7 +25,7 @@ jobs:
         run: rustup toolchain install stable --profile minimal && rustup default stable
       - name: Build the patched blitz-dom
         run: ./scripts/apply-patches.sh
-      - name: Time the slices
+      - name: Check the slices and frames
         run: cargo test --release -p dioxus-compose-markdown --lib fr37_21
 
   markdown-size:
