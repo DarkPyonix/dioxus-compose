@@ -1983,6 +1983,7 @@ M12 이후 과제입니다(소유자 결정 2026-10-03). 예제 overlay와 theme
 3. 레이아웃에 영향이 없는 속성의 애니메이션이 도는 동안 Host의 프레임당 작업이 0입니다.
 4. 애니메이션이 도는 동안 프레임 시간이 NFR-9 예산 안이고, 수치를 이 항목에 기록합니다. 측정(2026-11-15, Apple Silicon Mac mini, `cargo bench`의 `fr34_html_frame/ticked_width_transition_300_rows`, 300행 페이지에서 폭 transition 한 프레임을 Host가 진행시키는 경우): 레이아웃 1.48 ms, 표시 목록 차이 0.058 ms, 계획 0.36 ms, 계획 차이 0.46 ms, 합계 중앙값 2.57 ms(범위 2.37 ~ 3.37 ms). 한 프레임에 표시 목록 306개 가운데 2개만 보냅니다. 렌더러가 재생하는 속성(`opacity`, `transform`, 색)은 프레임마다 Host 일이 0입니다(기준 3). 순수 Compose 기준선과의 비교(NFR-9의 10%)는 이 수치로 아직 판정하지 않았습니다.
 5. `prefers-reduced-motion: reduce`이면 CSS가 그 조건으로 정한 대로 동작합니다.
+6. [리더, 2026-12-01] 창이 돌리는 실제 런타임(`HtmlRuntime`)이 레이아웃 속성(`width`, `height`, `top`, 여백 등)의 transition과 animation을 렌더러가 넘기는 프레임 시각으로 매 프레임 진행시킵니다. 하나라도 도는 동안 다음 프레임을 요청하고, 도는 것이 없으면 요청을 멈춥니다. 끝 값은 CSS가 정한 끝 값과 같습니다. 바뀐 것이 시작된 뒤 첫 프레임이 그 시작 시각이 되므로, 페이지가 쉬던 시간만큼 앞질러 진행하지 않습니다. 렌더러가 재생하는 속성(`opacity`, `transform`, 색)은 여전히 프레임마다 Host 일이 0입니다. 테스트 `fr34_2_live_runtime_advances_a_width_transition_on_frame_times`, `fr34_2_live_runtime_leaves_an_opacity_transition_to_the_renderer`. (이슈 #333)
 
 기준 1, 3과 `opacity`/`transform`에 대한 기준 2, 5는 M14(10-18)에서, 레이아웃 속성에 대한 기준 2, 4, 5는 M15에서 확인합니다.
 

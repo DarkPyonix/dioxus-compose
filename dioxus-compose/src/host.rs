@@ -163,9 +163,12 @@ impl Runtime for DioxusRuntime {
         self.finalize_frame();
     }
 
-    fn render(&mut self, _frame_time_nanos: Option<u64>) {
+    fn render(&mut self, frame_time_nanos: Option<u64>) {
+        // The HTML pages this tree holds run their layout motions on the frame's time.
+        crate::html::set_frame_time(frame_time_nanos);
         self.dom.render_immediate(&mut self.renderer);
         self.finalize_frame();
+        crate::html::set_frame_time(None);
     }
 
     fn handle_event(&mut self, event: &HostEvent<'_>) -> Result<i64, ProtocolError> {
