@@ -57,6 +57,7 @@ pub(crate) mod renderer_measure;
 
 use std::cell::Ref;
 use std::collections::{HashMap, HashSet};
+use std::hash::{BuildHasherDefault, Hasher};
 
 use blitz_dom::{
     Atom, BaseDocument, LayoutPassState, LocalName, Node, NodeData, dom_node_id, taffy_node_id,
@@ -112,7 +113,34 @@ pub(crate) fn is_sticky(node: &Node) -> bool {
 /// The Taffy styles of a document, one for each node that has computed values, as
 /// [`taffy_styles`] converts them. A pass reads them through [`PassStyles`], which keeps
 /// the sizes it measures beside them.
-pub(crate) type TaffyStyles = HashMap<DomId, Style<Atom>>;
+pub(crate) type TaffyStyles = HashMap<DomId, Style<Atom>, BuildHasherDefault<IdHasher>>;
+
+/// Hashes a node id with one multiply. Taffy reads a node's style many times while it lays
+/// the node out, and every read is a lookup in [`TaffyStyles`]; the standard library's
+/// SipHash, made to resist hostile keys, costs more than the rest of the lookup, and node
+/// ids are not chosen by anyone. The multiply spreads the slot index into the high bits,
+/// which the table's probing reads.
+#[derive(Default)]
+pub(crate) struct IdHasher(u64);
+
+/// The odd constant FxHash multiplies by.
+const ID_HASH_MULTIPLIER: u64 = 0x517c_c1b7_2722_0a95;
+
+impl Hasher for IdHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        for &byte in bytes {
+            self.write_u64(u64::from(byte));
+        }
+    }
+
+    fn write_u64(&mut self, value: u64) {
+        self.0 = (self.0.rotate_left(5) ^ value).wrapping_mul(ID_HASH_MULTIPLIER);
+    }
+}
 
 /// The Taffy styles one pass lays out with: the converted styles, borrowed, and the styles
 /// of the few nodes the pass writes sizes into, copied on their first write. A pass leaves
@@ -126,7 +154,7 @@ impl<'s> PassStyles<'s> {
     fn new(base: &'s TaffyStyles) -> Self {
         Self {
             base,
-            written: HashMap::new(),
+            written: TaffyStyles::default(),
         }
     }
 
@@ -160,6 +188,10 @@ pub(crate) struct StylesView<'s> {
 
 impl<'s> StylesView<'s> {
     fn get(&self, id: &DomId) -> Option<&'s Style<Atom>> {
+        // Most passes write few styles or none, so the second table is skipped when empty.
+        if self.written.is_empty() {
+            return self.base.get(id);
+        }
         self.written.get(id).or_else(|| self.base.get(id))
     }
 }
@@ -293,7 +325,7 @@ fn clear_cache(node: &mut Node) {
 pub(crate) struct LayoutState {
     pub(crate) initialized: bool,
     pub(crate) texts: MeasuredTexts,
-    pub(crate) styles: HashMap<DomId, Style<Atom>>,
+    pub(crate) styles: TaffyStyles,
     /// The computed values each node had at the last pass. They are compared by address,
     /// so the values themselves are kept: an address alone could be handed to a new
     /// value once the old one is freed, and a changed style would then read as unchanged.
@@ -1248,8 +1280,12 @@ impl MeasuredTree<'_> {
     }
 
     fn style_of(&self, id: DomId) -> &Style<Atom> {
-        self.written
-            .get(&id)
+        let written = if self.written.is_empty() {
+            None
+        } else {
+            self.written.get(&id)
+        };
+        written
             .or_else(|| self.base.get(&id))
             .unwrap_or(&self.default_style)
     }
