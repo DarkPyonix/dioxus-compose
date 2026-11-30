@@ -22,7 +22,7 @@ use std::rc::Rc;
 use std::sync::{Arc, Once};
 use std::task::{Context, RawWaker, RawWakerVTable, Waker};
 
-use blitz_dom::{BaseDocument, DocumentConfig, NodeData};
+use blitz_dom::{BaseDocument, DocumentConfig, NodeData, UserAgentStylesheet};
 use blitz_html::HtmlProvider;
 use blitz_traits::net::{DummyNetProvider, Url};
 use blitz_traits::shell::{ColorScheme, Viewport};
@@ -85,7 +85,14 @@ use writer::{DomWriter, WriterState, attribute_name, element_name};
 /// - A checkbox and a radio button are Chromium's: 13 by 13, `border-box`, with Chromium's
 ///   margins, and without the padding, border and background blitz-dom's `input` rule gives
 ///   every input. The renderer's control fills the box, so neither is drawn around it.
-pub(crate) const FORM_CONTROLS_CSS: &str = "\
+pub(crate) fn form_controls_sheet() -> UserAgentStylesheet {
+    static SHEET: std::sync::LazyLock<UserAgentStylesheet> =
+        std::sync::LazyLock::new(|| UserAgentStylesheet::parse(FORM_CONTROLS_CSS));
+    SHEET.clone()
+}
+
+/// The CSS text of [`form_controls_sheet`].
+const FORM_CONTROLS_CSS: &str = "\
 select { display: inline-block; }
 select option, select optgroup { display: none; }
 input, textarea, select, button {
@@ -366,7 +373,10 @@ impl HtmlDom {
             .filter(|base| Url::parse(base).is_ok_and(|url| !url.cannot_be_a_base()))
             .unwrap_or_else(|| UNRESOLVED_BASE.to_string());
         let mut doc = BaseDocument::new(DocumentConfig {
-            ua_stylesheets: config.user_agent_stylesheet.map(|sheet| vec![sheet]),
+            ua_stylesheets: match config.user_agent_stylesheet {
+                Some(sheet) => vec![UserAgentStylesheet::parse(&sheet)],
+                None => vec![UserAgentStylesheet::default_sheet()],
+            },
             // `dangerous_inner_html` is parsed as HTML; scripts in it stay inert.
             html_parser_provider: Some(Arc::new(HtmlProvider)),
             viewport: Some(Viewport::new(0, 0, 1.0, config.color_scheme)),
@@ -377,7 +387,7 @@ impl HtmlDom {
             net_provider: Some(Arc::new(DummyNetProvider)),
             ..DocumentConfig::default()
         });
-        doc.add_user_agent_stylesheet(FORM_CONTROLS_CSS);
+        doc.add_user_agent_stylesheet(form_controls_sheet());
 
         let mut author_sheets = Vec::with_capacity(config.stylesheets.len());
         let (body, root) = {
@@ -398,7 +408,7 @@ impl HtmlDom {
                 mutator.append_children(head, &[style]);
                 author_sheets.push((text, css.clone()));
             }
-            let document = doc_root_id();
+            let document = mutator.doc.root_node().id;
             mutator.append_children(document, &[html]);
             (body, html)
         };
@@ -586,7 +596,7 @@ impl HtmlDom {
         self.doc
             .get_node(node)
             .and_then(|node| node.data.downcast_element())
-            .is_some_and(|element| element.name.local.as_ref().eq_ignore_ascii_case("dialog"))
+            .is_some_and(|element| (&*element.name.local).eq_ignore_ascii_case("dialog"))
     }
 
     /// Monotonic counter incremented whenever [`HtmlDom::layout`] recomputes the display list.
@@ -748,7 +758,9 @@ impl HtmlDom {
             // size would read as a style change on every such box.
             for (id, node) in self.doc.tree().iter() {
                 if node.flags.is_in_document() || node.layout_parent.get().is_some() {
-                    self.layout_state.styles.insert(id, node.style.clone());
+                    if let Some(style) = taffy_style(node) {
+                        self.layout_state.styles.insert(id, style);
+                    }
                 }
             }
             let texts = run_layout(&mut self.doc, &mut *self.measurer);
@@ -1399,7 +1411,7 @@ impl HtmlDom {
         let Some(node) = self.doc.get_node(id) else {
             return;
         };
-        if node.style.display == taffy::Display::None
+        if node.taffy_display() == taffy::Display::None
             || node.attr(local("hidden")).is_some()
             || node.attr(local("disabled")).is_some()
         {
@@ -1418,8 +1430,8 @@ impl HtmlDom {
     /// handler, which does not bubble, then `focusin` to the nearest handler at or around
     /// it, which does, in the order a browser sends them.
     ///
-    /// The node also takes the document's focus state, so `:focus`, and with the patched
-    /// blitz-dom `:focus-within` on its ancestors, apply on the next layout. A focus that
+    /// The node also takes the document's focus state, so `:focus`, and `:focus-within` on
+    /// its ancestors, apply on the next layout. A focus that
     /// arrives here does not show `:focus-visible`: that is for focus that came from the
     /// keyboard, which is [`HtmlDom::focus_by_keyboard`].
     pub fn focus(&mut self, node: NodeId) {
@@ -1430,8 +1442,8 @@ impl HtmlDom {
 
     /// [`HtmlDom::focus`] for focus that came from the keyboard, such as Tab: the node
     /// also matches `:focus-visible`, which a browser shows for keyboard focus and not for
-    /// a pointer press. Without the `patched-blitz` feature the pinned blitz-dom marks
-    /// every focus as keyboard focus, so this and `focus` do the same.
+    /// a pointer press. Without the `patched-blitz` feature the pinned blitz-dom never
+    /// matches `:focus-visible`, so this and `focus` do the same.
     pub fn focus_by_keyboard(&mut self, node: NodeId) {
         #[cfg(feature = "patched-blitz")]
         self.doc.set_focus_from_keyboard(true);
@@ -1988,17 +2000,23 @@ fn layout_moves(doc: &mut BaseDocument, scan: &Scan, now: f64) -> bool {
     let before: Vec<_> = scan
         .layout_nodes
         .iter()
-        .map(|&id| doc.get_node(id).map(|node| node.style.clone()))
+        .map(|&id| doc.get_node(id).and_then(taffy_style))
         .collect();
     resolve_styles(doc, now + 0.001);
     let after: Vec<_> = scan
         .layout_nodes
         .iter()
-        .map(|&id| doc.get_node(id).map(|node| node.style.clone()))
+        .map(|&id| doc.get_node(id).and_then(taffy_style))
         .collect();
     // The probe is not the frame: put the document back at the frame's own time.
     resolve_styles(doc, now);
     before != after
+}
+
+/// The Taffy style the layout pass starts `node` from: the same conversion it uses, so a
+/// comparison with the previous frame's styles sees no change where layout sees none.
+fn taffy_style(node: &blitz_dom::Node) -> Option<taffy::Style<blitz_dom::Atom>> {
+    crate::layout::taffy_style(node)
 }
 
 /// `ColorScheme` does not implement `PartialEq`.
@@ -2009,10 +2027,6 @@ fn same_scheme(a: ColorScheme, b: ColorScheme) -> bool {
     )
 }
 
-/// The document node's id: the first node a `BaseDocument` creates.
-fn doc_root_id() -> NodeId {
-    0
-}
 
 /// The first element in the document tree whose `id` attribute is `id`.
 ///
@@ -2033,7 +2047,7 @@ pub fn element_by_id(doc: &BaseDocument, id: &str) -> Option<NodeId> {
 /// Whether `node` hangs from the document node through its parents.
 fn is_connected(doc: &BaseDocument, mut node: NodeId) -> bool {
     loop {
-        if node == doc_root_id() {
+        if node == doc.root_node().id {
             return true;
         }
         match doc.get_node(node).and_then(|n| n.parent) {

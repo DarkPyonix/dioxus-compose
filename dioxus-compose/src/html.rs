@@ -78,8 +78,10 @@ mod motion_events;
 mod runtime;
 mod scroll;
 
-/// A node in the blitz-dom document. Stable for as long as the node is in the document.
-pub type NodeId = usize;
+/// A node in the blitz-dom document: blitz-dom's own versioned id. Stable for as long as
+/// the node is in the document, and never equal to the id of a node that later takes its
+/// slot.
+pub type NodeId = blitz_dom::NodeId;
 
 pub use crate::dom::{
     AppRegion, ClipboardEventData, Cursor, DialogElement, HtmlConfig, HtmlDom, KeyInput,
@@ -126,7 +128,7 @@ pub(crate) use runtime::{css_extent, page_zoom};
 /// no `input` padding, border or background. Call it once, before the first layout. An
 /// [`HtmlDom`] does this for its own document.
 pub fn add_form_control_styles(doc: &mut BaseDocument) {
-    doc.add_user_agent_stylesheet(dom::FORM_CONTROLS_CSS);
+    doc.add_user_agent_stylesheet(dom::form_controls_sheet());
 }
 
 /// Lays out a document that did not come from Dioxus (one parsed by `blitz-html`, say) at

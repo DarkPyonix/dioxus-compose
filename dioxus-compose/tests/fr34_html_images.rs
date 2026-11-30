@@ -18,7 +18,7 @@ use dioxus_compose::html::prelude::*;
 use dioxus_compose::html::{
     AssetId, BackgroundImage, BackgroundLayer, BaseDocument, DisplayList, GradientStop, HtmlConfig,
     HtmlDom, ImageFallback, ImageResolver, ImageSize, LiteralColours, ModifierSlot, NodeEntry,
-    Plan, PlanChange, PlanKey, PlanKind, PlanModifier, Rect, Rgba, TextMeasureRequest,
+    NodeId, Plan, PlanChange, PlanKey, PlanKind, PlanModifier, Rect, Rgba, TextMeasureRequest,
     TextMeasurer, TextMetrics, TileRepeat, diff, element_by_id, layout_document_with,
     plan_from_images,
 };
@@ -695,7 +695,7 @@ fn fallback_of(entry: &NodeEntry) -> &ImageFallback {
 /// The image of an `<img>` in the plan, with its children: the box the alt text is clipped
 /// to, the broken-image icon and the alt text.
 #[track_caller]
-fn assert_fallback_plan(plan: &Plan, img: usize, content: Rect, text: &str, at: (f32, f32)) {
+fn assert_fallback_plan(plan: &Plan, img: NodeId, content: Rect, text: &str, at: (f32, f32)) {
     let holder = plan
         .find(PlanKey::Image(img))
         .unwrap_or_else(|| panic!("the <img> draws its alt text:\n{plan:#?}"));

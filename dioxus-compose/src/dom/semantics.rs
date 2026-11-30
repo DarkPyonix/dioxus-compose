@@ -213,7 +213,7 @@ impl HtmlDom {
     pub(crate) fn node_semantics(&self, node: NodeId, takes_clicks: bool) -> Option<NodeSemantics> {
         let element = self.doc.get_node(node)?;
         let data = element.data.downcast_element()?;
-        let tag = data.name.local.as_ref().to_ascii_lowercase();
+        let tag = (&*data.name.local).to_ascii_lowercase();
         let attr = |name: &str| element.attr(local(name)).map(str::to_string);
         let content = || text_content(&self.doc, node);
         // A dialog stays modal only while it is open: a page that takes `open` away has

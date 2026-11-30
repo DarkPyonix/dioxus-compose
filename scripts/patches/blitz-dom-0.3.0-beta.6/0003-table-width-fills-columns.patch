@@ -1,0 +1,154 @@
+diff -ru c/src/layout/mod.rs d/src/layout/mod.rs
+--- c/src/layout/mod.rs	2026-12-01 02:27:23
++++ d/src/layout/mod.rs	2026-12-01 02:28:16
+@@ -576,9 +576,11 @@
+                     };
+                     let context = Arc::clone(context);
+ 
++                    let style = table::widened_columns(&context, inputs);
+                     let mut table_wrapper = TableTreeWrapper {
+                         doc: self,
+                         ctx: context,
++                        style,
+                     };
+                     let mut output = compute_grid_layout(&mut table_wrapper, node_id, inputs);
+ 
+diff -ru c/src/layout/table.rs d/src/layout/table.rs
+--- c/src/layout/table.rs	2026-12-01 02:27:23
++++ d/src/layout/table.rs	2026-12-01 02:28:20
+@@ -22,8 +22,8 @@
+ };
+ use style_traits::values::specified::AllowedNumericType;
+ use taffy::{
+-    CalcHandle, DetailedGridInfo, LayoutPartialTree as _, ResolveOrZero, TrackSizingFunction,
+-    style_helpers,
++    BoxSizing, CalcHandle, DetailedGridInfo, LayoutInput, LayoutPartialTree as _, MaybeMath as _,
++    MaybeResolve as _, ResolveOrZero, SizingMode, TrackSizingFunction, style_helpers,
+ };
+ 
+ use crate::BaseDocument;
+@@ -35,6 +35,9 @@
+ pub struct TableTreeWrapper<'a, 'doc> {
+     pub(crate) doc: &'a mut LayoutPassState<'doc>,
+     pub(crate) ctx: Arc<TableContext>,
++    /// The table's grid style for this layout when it differs from `ctx.style`: the
++    /// columns widened to fill a table wider than they are.
++    pub(crate) style: Option<taffy::Style<Atom>>,
+ }
+ 
+ // Deliberately not `Clone`: `style` may hold raw pointers into `calc_values`.
+@@ -54,8 +57,79 @@
+     /// Taffy stores calc values as raw pointers, so these must outlive the `style`.
+     #[allow(dead_code)]
+     calc_values: Vec<LengthPercentage>,
++    /// The width of every column when each one has a fixed length, and `None` when any
++    /// column is `auto`, flexible, a percentage or `calc()`.
++    fixed_column_widths: Option<Vec<f32>>,
+ }
+ 
++/// The table's grid style with its fixed-width columns widened to fill its content box, or
++/// `None` when the table's width is not definite or the columns already fill it.
++///
++/// A grid leaves the space beyond fixed-length tracks empty, but a table whose width is
++/// greater than its columns gives that width to them. With only fixed-width columns, the
++/// auto table layout algorithm (and Chromium) distributes it in proportion to their widths:
++/// a `width: 100%` table of 640px of columns in a 672px container has each column
++/// 672 / 640 times as wide. Tables with `auto` or percentage columns keep the grid's own
++/// behaviour, which stretches the `auto` tracks.
++pub(crate) fn widened_columns(
++    ctx: &TableContext,
++    inputs: LayoutInput,
++) -> Option<taffy::Style<Atom>> {
++    let widths = ctx.fixed_column_widths.as_ref()?;
++    let columns: f32 = widths.iter().sum();
++    if widths.is_empty() || columns <= 0.0 {
++        return None;
++    }
++
++    let style = &ctx.style;
++    let parent_width = inputs.parent_size.width;
++    let padding = style.padding.resolve_or_zero(parent_width, resolve_calc_value);
++    let border = style.border.resolve_or_zero(parent_width, resolve_calc_value);
++    let padding_border = padding.left + padding.right + border.left + border.right;
++    let box_sizing_adjustment = match style.box_sizing {
++        BoxSizing::ContentBox => padding_border,
++        BoxSizing::BorderBox => 0.0,
++    };
++    let adjust = |width: Option<f32>| width.map(|width| width + box_sizing_adjustment);
++
++    // The same width the grid gives the table: the size it was handed, or else its own
++    // `width` (an `auto` width shrinks to the columns, which then have nothing to share).
++    let preferred = match inputs.sizing_mode {
++        SizingMode::InherentSize => {
++            adjust(style.size.width.maybe_resolve(parent_width, resolve_calc_value))
++        }
++        SizingMode::ContentSize => None,
++    };
++    let min = adjust(style.min_size.width.maybe_resolve(parent_width, resolve_calc_value));
++    let max = adjust(style.max_size.width.maybe_resolve(parent_width, resolve_calc_value));
++    let border_box = inputs
++        .known_dimensions
++        .width
++        .or(preferred)?
++        .maybe_clamp(min, max)
++        .max(padding_border);
++    let content_box = border_box - padding_border;
++    let gaps = style
++        .gap
++        .width
++        .resolve_or_zero(Some(content_box), resolve_calc_value)
++        * (widths.len() - 1) as f32;
++    let available = content_box - gaps;
++    if available <= columns {
++        return None;
++    }
++
++    let mut widened = style.clone();
++    widened.grid_template_columns = widths
++        .iter()
++        .map(|width| {
++            let track: TrackSizingFunction = style_helpers::length(width * available / columns);
++            track.into()
++        })
++        .collect();
++    Some(widened)
++}
++
+ // #[derive(Debug, Clone, Eq, PartialEq)]
+ // pub enum TableItemKind {
+ //     Row,
+@@ -348,6 +422,17 @@
+         }
+     }
+ 
++    let fixed_column_widths = column_sizes
++        .iter()
++        .map(|column| {
++            let min = column.min.into_raw();
++            let max = column.max.into_raw();
++            (min.tag() == taffy::CompactLength::LENGTH_TAG
++                && max.tag() == taffy::CompactLength::LENGTH_TAG
++                && min.value() == max.value())
++            .then_some(max.value())
++        })
++        .collect();
+     style.grid_template_columns = column_sizes.into_iter().map(|dim| dim.into()).collect();
+     // A row's `height` is a minimum: the row grows to fit the content of its cells.
+     // Excess table height is distributed to unconstrained rows (via the stretching of
+@@ -433,6 +518,7 @@
+             border_collapse,
+             border_style: first_cell_border,
+             calc_values,
++            fixed_column_widths,
+         },
+         layout_children,
+     )
+@@ -804,7 +890,7 @@
+     type CustomIdent = Atom;
+ 
+     fn get_core_container_style(&self, _node_id: taffy::NodeId) -> &taffy::Style<Atom> {
+-        &self.ctx.style
++        self.style.as_ref().unwrap_or(&self.ctx.style)
+     }
+ 
+     fn resolve_calc_value(&self, calc: CalcHandle, parent_size: f32) -> f32 {

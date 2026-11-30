@@ -2,7 +2,7 @@
 
 [![Test](https://github.com/DarkPyonix/dioxus-compose/actions/workflows/test.yml/badge.svg)](https://github.com/DarkPyonix/dioxus-compose/actions/workflows/test.yml)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](https://github.com/DarkPyonix/dioxus-compose/blob/main/LICENSE)
-[![Rust 1.88+](https://img.shields.io/badge/rust-1.88%2B-orange.svg)](https://www.rust-lang.org)
+[![Rust 1.91+](https://img.shields.io/badge/rust-1.91%2B-orange.svg)](https://www.rust-lang.org)
 
 [English](https://github.com/DarkPyonix/dioxus-compose/blob/main/README.md) · **한국어**
 
@@ -256,7 +256,7 @@ fn main() {
 
 예제의 테스트는 체크아웃에서 cargo 로 돌립니다. 먼저 `./scripts/apply-patches.sh` 를 한 번 실행합니다. 워크스페이스가
 패치된 blitz-dom 사본을 빌드에 쓰기 때문에, 그 사본이 생기기 전에는 cargo 가
-`failed to load source for dependency `blitz-dom` ... .scratch/patched/blitz-dom-0.2.4` 로 멈춥니다.
+`failed to load source for dependency `blitz-dom` ... .scratch/patched/blitz-dom-0.3.0-beta.6` 로 멈춥니다.
 
 ```bash
 ./scripts/apply-patches.sh

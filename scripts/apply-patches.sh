@@ -2,9 +2,9 @@
 # Usage: ./scripts/apply-patches.sh
 #
 # Builds the patched copy of blitz-dom that the workspace's [patch.crates-io] entry points
-# at: .scratch/patched/blitz-dom-0.2.4. Run it once after a fresh clone and again whenever
-# a file under scripts/patches/ changes. Until it has run, cargo and rust-analyzer fail with
-# "failed to load source for dependency `blitz-dom`".
+# at: .scratch/patched/blitz-dom-0.3.0-beta.6. Run it once after a fresh clone and again
+# whenever a file under scripts/patches/ changes. Until it has run, cargo and rust-analyzer
+# fail with "failed to load source for dependency `blitz-dom`".
 #
 # What it does:
 #   1. downloads the blitz-dom crate from crates.io;
@@ -26,8 +26,8 @@ repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$repo_root"
 
 crate=blitz-dom
-version=0.2.4
-checksum=c81d0f520bad6798a54cc4360bcabd245dc0aba2ce5917217d1d82ac5ee6bfed
+version=0.3.0-beta.6
+checksum=ddb8cfa4fe78baf7b3da6376a8b55586181df9ace375e0ca55e49c139bb65c62
 patch_dir="$repo_root/scripts/patches/$crate-$version"
 work="$repo_root/.scratch/patched"
 target="$work/$crate-$version"

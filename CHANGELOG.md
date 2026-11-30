@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+### HTML: blitz-dom 0.3.0-beta.6
+
+The HTML and CSS path runs on blitz-dom 0.3.0-beta.6 (with blitz-html and blitz-traits of
+the same release), stylo 0.24, parley 0.13 and taffy 0.16, where it ran on blitz-dom 0.2.4,
+stylo 0.8, parley 0.6 and taffy 0.9. The minimum Rust version is 1.91, which blitz-dom 0.3
+declares. `html::NodeId` is blitz-dom's versioned `NodeId` rather than a `usize`. The
+workspace patches are rebased onto the new release: `:focus-visible` follows where the
+focus came from, the fieldset, optgroup and option rules of `:disabled` and `:enabled`
+apply, and fixed-width table columns share a wider table's width. blitz-dom 0.3 matches
+`:focus-within` and keeps comments out of layout by itself, so the patches no longer do
+either.
+The pin stays on the beta until 0.3.0 is released.
+
 ### HTML: motion through a 3D transform is played
 
 A `transform` transition or `@keyframes` animation with a 3D keyframe goes to the renderer

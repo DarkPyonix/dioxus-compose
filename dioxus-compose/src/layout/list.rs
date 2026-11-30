@@ -17,6 +17,9 @@ use blitz_dom::ElementData;
 use blitz_dom::node::{ListItemLayout, ListItemLayoutPosition, Marker};
 use style::computed_values::list_style_position::T as ListStylePosition;
 use style::computed_values::list_style_type::T as ListStyleType;
+use style::counter_style::{CounterStyle, Symbol};
+
+use crate::html::NodeId;
 
 use crate::layout::local;
 use crate::paint::display_list::MarkerSymbol;
@@ -36,7 +39,7 @@ pub(crate) struct ListMarker {
 
 /// The marker of the element `id`, if it is a list item and its `list-style-type` is not
 /// `none`.
-pub(crate) fn marker(doc: &BaseDocument, id: usize) -> Option<ListMarker> {
+pub(crate) fn marker(doc: &BaseDocument, id: NodeId) -> Option<ListMarker> {
     let node = doc.get_node(id)?;
     node.element_data()?;
     let (list_style_type, inside) = {
@@ -45,17 +48,17 @@ pub(crate) fn marker(doc: &BaseDocument, id: usize) -> Option<ListMarker> {
             return None;
         }
         (
-            style.clone_list_style_type(),
-            matches!(style.clone_list_style_position(), ListStylePosition::Inside),
+            style.slow_clone_list_style_type(),
+            matches!(style.slow_clone_list_style_position(), ListStylePosition::Inside),
         )
     };
-    let symbol = match list_style_type {
-        ListStyleType::Disc => Some(MarkerSymbol::Disc),
-        ListStyleType::Circle => Some(MarkerSymbol::Circle),
-        ListStyleType::Square => Some(MarkerSymbol::Square),
+    let symbol = match counter_style_name(&list_style_type) {
+        Some("disc") => Some(MarkerSymbol::Disc),
+        Some("circle") => Some(MarkerSymbol::Circle),
+        Some("square") => Some(MarkerSymbol::Square),
         _ => None,
     };
-    let text = marker_text(list_style_type, ordinal(doc, id))?;
+    let text = marker_text(&list_style_type, ordinal(doc, id))?;
     Some(ListMarker {
         text,
         inside,
@@ -63,7 +66,7 @@ pub(crate) fn marker(doc: &BaseDocument, id: usize) -> Option<ListMarker> {
     })
 }
 
-fn is_list_item(doc: &BaseDocument, id: usize) -> bool {
+fn is_list_item(doc: &BaseDocument, id: NodeId) -> bool {
     doc.get_node(id)
         .filter(|node| node.element_data().is_some())
         .and_then(|node| node.primary_styles())
@@ -76,7 +79,7 @@ fn is_list_item(doc: &BaseDocument, id: usize) -> bool {
 /// number of items when the list is `reversed`) and each next one steps by 1 (by -1 when
 /// reversed); an item with a `value` attribute takes that value and the items after it
 /// carry on from there. Outside an `ol` the first item is 1.
-fn ordinal(doc: &BaseDocument, id: usize) -> i32 {
+fn ordinal(doc: &BaseDocument, id: NodeId) -> i32 {
     let Some(parent) = doc
         .get_node(id)
         .and_then(|node| node.parent)
@@ -84,7 +87,7 @@ fn ordinal(doc: &BaseDocument, id: usize) -> i32 {
     else {
         return 1;
     };
-    let items: Vec<usize> = parent
+    let items: Vec<NodeId> = parent
         .children
         .iter()
         .copied()
@@ -120,20 +123,46 @@ fn ordinal(doc: &BaseDocument, id: usize) -> i32 {
 }
 
 /// The text of a marker, without the space after it.
-fn marker_text(list_style_type: ListStyleType, number: i32) -> Option<String> {
+/// The name of a `list-style-type` that names a counter style (`disc`, `decimal`,
+/// `lower-alpha`), and `None` for `none`, a string or `symbols()`.
+fn counter_style_name(list_style_type: &ListStyleType) -> Option<&str> {
+    match &list_style_type.0 {
+        CounterStyle::Name(name) => Some(&*name.0),
+        _ => None,
+    }
+}
+
+fn marker_text(list_style_type: &ListStyleType, number: i32) -> Option<String> {
     let named = |symbols: &[char]| {
         alphabetic(number, symbols).map_or_else(|| format!("{number}."), |name| format!("{name}."))
     };
-    Some(match list_style_type {
-        ListStyleType::None => return None,
-        ListStyleType::Disc => "\u{2022}".to_string(),
-        ListStyleType::Circle => "\u{25e6}".to_string(),
-        ListStyleType::Square => "\u{25aa}".to_string(),
-        ListStyleType::DisclosureOpen => "\u{25be}".to_string(),
-        ListStyleType::DisclosureClosed => "\u{25b8}".to_string(),
-        ListStyleType::LowerAlpha => named(&('a'..='z').collect::<Vec<_>>()),
-        ListStyleType::UpperAlpha => named(&('A'..='Z').collect::<Vec<_>>()),
-        ListStyleType::LowerGreek => named(&LOWER_GREEK.chars().collect::<Vec<_>>()),
+    let name = match &list_style_type.0 {
+        CounterStyle::None => return None,
+        CounterStyle::Name(name) => &*name.0,
+        // A string is the marker itself.
+        CounterStyle::String(text) => return Some(text.as_ref().to_string()),
+        // `symbols()` cycles through its symbols, the way blitz-dom draws them.
+        CounterStyle::Symbols { symbols, .. } => {
+            let symbols = &symbols.0;
+            if symbols.is_empty() {
+                return Some("\u{2022}".to_string());
+            }
+            let index = (number.max(1) - 1) as usize % symbols.len();
+            return Some(match &symbols[index] {
+                Symbol::String(text) => text.to_string(),
+                Symbol::Ident(ident) => ident.0.to_string(),
+            });
+        }
+    };
+    Some(match name {
+        "disc" => "\u{2022}".to_string(),
+        "circle" => "\u{25e6}".to_string(),
+        "square" => "\u{25aa}".to_string(),
+        "disclosure-open" => "\u{25be}".to_string(),
+        "disclosure-closed" => "\u{25b8}".to_string(),
+        "lower-alpha" => named(&('a'..='z').collect::<Vec<_>>()),
+        "upper-alpha" => named(&('A'..='Z').collect::<Vec<_>>()),
+        "lower-greek" => named(&LOWER_GREEK.chars().collect::<Vec<_>>()),
         // `decimal`, and the numbering systems this does not draw (`cjk-decimal`,
         // `devanagari`, `hiragana`, ...), which CSS says fall back to `decimal`.
         _ => format!("{number}."),
@@ -166,6 +195,7 @@ pub(crate) fn blitz_inside_prefix(element: &ElementData) -> String {
         Some(ListItemLayout {
             marker,
             position: ListItemLayoutPosition::Inside,
+            ..
         }) => match marker {
             Marker::Char(c) => format!("{c} "),
             Marker::String(text) => text.clone(),

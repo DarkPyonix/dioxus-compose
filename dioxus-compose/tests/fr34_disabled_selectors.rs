@@ -1,8 +1,9 @@
 //! `:disabled` and `:enabled` in the HTML and CSS path, matched the way Chromium matches
 //! them.
 //!
-//! blitz-dom 0.2.4 answers `false` for both whatever the document holds. The patch under
-//! scripts/patches/blitz-dom-0.2.4/ gives every form control the state HTML defines:
+//! blitz-dom 0.3.0-beta.6 sets them only on a `button`, `input`, `select` or `textarea`,
+//! from that element's own `disabled` attribute. The patch under
+//! scripts/patches/blitz-dom-0.3.0-beta.6/ gives every form control the state HTML defines:
 //! - `button`, `input`, `select`, `textarea` and `fieldset` are disabled by their own
 //!   `disabled` attribute, or by being inside a `fieldset` that has it and not inside that
 //!   fieldset's first `legend` child;

@@ -42,7 +42,7 @@ fi
 # "failed to load source for dependency `blitz-dom`" when it is missing.
 "$repo_root/scripts/apply-patches.sh" || {
     echo "check.sh: scripts/apply-patches.sh failed, so cargo cannot load the workspace" >&2
-    echo "check.sh: it downloads blitz-dom 0.2.4 from crates.io into .scratch/patched/" >&2
+    echo "check.sh: it downloads blitz-dom 0.3.0-beta.6 from crates.io into .scratch/patched/" >&2
     exit 1
 }
 
