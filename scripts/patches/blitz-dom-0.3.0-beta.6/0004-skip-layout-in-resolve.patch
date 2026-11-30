@@ -1,0 +1,49 @@
+diff -ru d/src/document.rs e/src/document.rs
+--- d/src/document.rs	2026-12-01 02:28:08
++++ e/src/document.rs	2026-12-01 04:21:03
+@@ -273,6 +273,9 @@
+     /// every node is treated as damaged on every `resolve`, so the same damage
+     /// pipeline reconstructs and relays out the whole tree.
+     pub(crate) incremental_layout: bool,
++    /// Whether `resolve` leaves out its own layout pass, for an embedder that lays the
++    /// document out itself after `resolve` has restyled it and built its boxes.
++    pub(crate) skip_layout_in_resolve: bool,
+     /// How deeply this document is nested within other documents
+     /// (0 for a root document). Used to limit `<iframe>` nesting depth.
+     pub(crate) subdocument_depth: usize,
+@@ -547,6 +550,7 @@
+             flags: DocumentFlags::empty(),
+             style_threading: config.style_threading,
+             incremental_layout: config.incremental.unwrap_or(true),
++            skip_layout_in_resolve: false,
+             subdocument_depth: config.subdocument_depth,
+             devtool_settings: DevtoolSettings::default(),
+             url: base_url,
+@@ -1956,6 +1960,13 @@
+         self.set_focus_to(id);
+         self.focus_from_keyboard = previous;
+         Some(id)
++    }
++
++    /// Say whether `resolve` leaves out its own layout pass. An embedder that lays the
++    /// document out itself turns this on: `resolve` still restyles, builds boxes and
++    /// inline layout data, and clears damage, but no Taffy pass runs inside it.
++    pub fn set_skip_layout_in_resolve(&mut self, skip: bool) {
++        self.skip_layout_in_resolve = skip;
+     }
+ 
+     /// Say whether the focus changes that follow come from the keyboard. A focused
+diff -ru d/src/resolve.rs e/src/resolve.rs
+--- d/src/resolve.rs	2026-12-01 02:28:08
++++ e/src/resolve.rs	2026-12-01 04:21:03
+@@ -105,7 +105,9 @@
+         timer.record_time("pconstruct");
+ 
+         // Next we resolve layout with the data resolved by stlist
+-        self.resolve_layout();
++        if !self.skip_layout_in_resolve {
++            self.resolve_layout();
++        }
+         self.clamp_viewport_scroll();
+         self.clamp_scroll_animation();
+         self.check_resize_observers();

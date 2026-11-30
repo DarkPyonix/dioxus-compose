@@ -286,13 +286,17 @@ impl LayoutState {
 ///
 /// blitz-dom 0.3 makes the steps of `BaseDocument::resolve` between the cascade and its own
 /// layout private (device changes, damage propagation, background images, the paint tree,
-/// clearing damage), so the whole of `resolve` runs, its own layout included. That layout is
-/// laid over by [`run_layout`], which clears the caches it reads.
+/// clearing damage), so the whole of `resolve` runs. With the `patched-blitz` feature the
+/// workspace's blitz-dom patch lets it leave its own layout pass out, which
+/// [`run_layout`] would only lay over; without it that pass runs too, and costs a full
+/// layout of the document every frame.
 ///
 /// `now` is the time in seconds that CSS transitions and animations are resolved at. A
 /// transition or animation starts at the time of the resolve that first sees it, and a
 /// document resolved at 0 every time never moves past its first values.
 pub(crate) fn resolve_styles(doc: &mut BaseDocument, now: f64) {
+    #[cfg(feature = "patched-blitz")]
+    doc.set_skip_layout_in_resolve(true);
     doc.resolve(now);
 }
 
