@@ -40,6 +40,7 @@
 pub(crate) mod background;
 pub(crate) mod convert;
 mod flex_intrinsic;
+pub(crate) mod font_face;
 pub(crate) mod image;
 pub(crate) mod inline_spans;
 pub(crate) mod list;

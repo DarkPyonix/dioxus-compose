@@ -45,7 +45,8 @@ use dioxus_html::{
 };
 
 use crate::html::NodeId;
-use crate::layout::image::{ImageLookup, ImageResolver, UNRESOLVED_BASE, apply_natural_sizes};
+use crate::layout::font_face::{self, FontFaces};
+use crate::layout::image::{ImageLookup, ResourceResolver, UNRESOLVED_BASE, apply_natural_sizes};
 use crate::layout::measure::TextMeasurer;
 use crate::layout::renderer_measure::RendererMeasurer;
 use crate::layout::{
@@ -221,10 +222,12 @@ pub struct HtmlConfig {
     /// `None`, or when it is not a URL relative ones can be resolved against, they are
     /// recorded as written.
     pub base_url: Option<String>,
-    /// What the application knows about the images the document names: their natural
-    /// sizes during layout, and the assets that draw them when [`HtmlDom::plan`] builds a
-    /// plan. Without one, an `<img>` has no natural size and no image draws anything.
-    pub images: Option<Box<dyn ImageResolver>>,
+    /// What the application knows about the images and fonts the document names: the
+    /// natural sizes of images during layout, the assets that draw them when
+    /// [`HtmlDom::plan`] builds a plan, and the bytes of the fonts `@font-face` rules name.
+    /// Without one, an `<img>` has no natural size, no image draws anything, and only
+    /// `data:` fonts load.
+    pub resources: Option<Box<dyn ResourceResolver>>,
     /// The user's `prefers-reduced-motion` setting: `true` for `reduce`. The author
     /// stylesheets are rewritten so that `@media (prefers-reduced-motion: reduce)` matches
     /// exactly when this is set and `(prefers-reduced-motion: no-preference)` when it is
@@ -255,7 +258,7 @@ impl Default for HtmlConfig {
             measurer: None,
             color_scheme: ColorScheme::Light,
             base_url: None,
-            images: None,
+            resources: None,
             reduced_motion: false,
             safe_area_insets: None,
             titlebar_area: None,
@@ -274,7 +277,9 @@ pub struct HtmlDom {
     doc: BaseDocument,
     state: WriterState,
     measurer: Box<dyn TextMeasurer>,
-    images: Option<Box<dyn ImageResolver>>,
+    images: Option<Box<dyn ResourceResolver>>,
+    /// The faces the document's `@font-face` rules declare, and the font URLs loaded.
+    font_faces: FontFaces,
     /// The base URL the document was given: the application's, or [`UNRESOLVED_BASE`].
     base_url: String,
     color_scheme: ColorScheme,
@@ -410,7 +415,8 @@ impl HtmlDom {
             measurer: config
                 .measurer
                 .unwrap_or_else(|| Box::new(RendererMeasurer::new())),
-            images: config.images,
+            images: config.resources,
+            font_faces: FontFaces::default(),
             base_url,
             color_scheme: config.color_scheme,
             current: None,
@@ -671,11 +677,26 @@ impl HtmlDom {
             self.pointer.kinds.borrow_mut().take();
             self.state.listeners_dirty = false;
         }
+        // The fonts the stylesheets declare are read before anything is measured, so the
+        // first measure of a text in a declared family already names the face.
+        // A viewport change can change which `@media` blocks apply, and so which faces.
+        if stylesheet_dirty || tree_dirty || viewport_changed || !self.layout_state.initialized {
+            let resolver = self
+                .images
+                .as_deref_mut()
+                .map(|images| images as &mut dyn ResourceResolver);
+            if self.font_faces.collect(&self.doc, resolver) && self.layout_state.initialized {
+                self.layout_state.invalidate_all();
+            }
+        }
+        // The measurer builds its font lists against this document's faces for the rest of
+        // this pass, and whatever was current before is current again when the pass ends.
+        let _fonts = font_face::enter_layout(self.font_faces.families());
         let now = self.now;
         let resolver = self
             .images
             .as_deref_mut()
-            .map(|images| images as &mut dyn ImageResolver);
+            .map(|images| images as &mut dyn ResourceResolver);
         let mut lookup = ImageLookup::new(resolver, Some(&self.base_url));
         let was_initialized = self.layout_state.initialized;
         let mut invalidated = resolve_styles_incremental(
@@ -949,7 +970,7 @@ impl HtmlDom {
 
     /// The plan for the last [`HtmlDom::layout`], with colours expressed through
     /// `colours` and images drawn with the assets the configured
-    /// [`ImageResolver`] names. `None` before the first layout.
+    /// [`ResourceResolver`] names. `None` before the first layout.
     pub fn plan(&mut self, colours: &mut dyn ColourResolver) -> Option<Plan> {
         let list = self.current.as_ref()?;
         if let Some((rev, cached)) = &self.cached_plan
@@ -963,15 +984,16 @@ impl HtmlDom {
         let images = self
             .images
             .as_deref_mut()
-            .map(|images| images as &mut dyn ImageResolver);
+            .map(|images| images as &mut dyn ResourceResolver);
         let mut plan = plan_from_images(list, colours, images);
+        plan.fonts = self.font_faces.families().clone();
         plan.revision = self.layout_revision;
         self.cached_plan = Some((self.layout_revision, plan.clone()));
         Some(plan)
     }
 
-    /// Replaces the image resolver; the next layout and plan use it.
-    pub fn set_image_resolver(&mut self, images: Option<Box<dyn ImageResolver>>) {
+    /// Replaces the resource resolver; the next layout and plan use it.
+    pub fn set_resource_resolver(&mut self, images: Option<Box<dyn ResourceResolver>>) {
         self.images = images;
         self.cached_plan = None;
         self.state.dirty = true;

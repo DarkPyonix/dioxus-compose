@@ -17,7 +17,7 @@
 //! same gradient keeps its id from one plan to the next, and a gradient whose stops change
 //! gets a new one, which is one change to the background slot of the node that draws it.
 //!
-//! Images are drawn with the assets an [`ImageResolver`] names for their URLs. A URL it has
+//! Images are drawn with the assets an [`ResourceResolver`] names for their URLs. A URL it has
 //! no asset for, or any URL when there is no resolver, draws no picture and no brush. An
 //! `<img>` with no picture and with alt text draws what Chromium draws for an image it could
 //! not load: a [`PlanKind::BrokenImageIcon`] and its alt text as a [`PlanKind::Text`], in a
@@ -50,7 +50,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 
 use crate::html::NodeId;
 use crate::layout::image::{
-    AssetId, ImageResolver, begin_plan, current_color_asset, inline_svg_asset,
+    AssetId, ResourceResolver, begin_plan, current_color_asset, inline_svg_asset,
 };
 use crate::layout::measure::{SpanRun, TextStyle};
 use crate::paint::display_list::{
@@ -86,6 +86,9 @@ pub struct Plan {
     /// True when [`HtmlDom::plan`] reused the plan from the previous layout because
     /// [`HtmlDom::layout`] skipped recomputing an unchanged document.
     pub(crate) unchanged: bool,
+    /// The faces the document declares with `@font-face`, which the bridge builds font
+    /// lists against.
+    pub(crate) fonts: crate::layout::font_face::DeclaredFonts,
 }
 
 impl PartialEq for Plan {
@@ -328,7 +331,7 @@ pub struct PlanText {
 pub struct PlanImage {
     /// The URL, as the display list records it.
     pub source: String,
-    /// What the application's [`ImageResolver`] named for the URL.
+    /// What the application's [`ResourceResolver`] named for the URL.
     pub asset: AssetId,
     /// Where the image is drawn, from the node's top-left corner, with `object-fit` and
     /// `object-position` applied. The image is stretched to exactly this rectangle. When it
@@ -612,11 +615,11 @@ pub fn plan_from_with(list: &DisplayList, colours: &mut dyn ColourResolver) -> P
 pub fn plan_from_images(
     list: &DisplayList,
     colours: &mut dyn ColourResolver,
-    images: Option<&mut dyn ImageResolver>,
+    images: Option<&mut dyn ResourceResolver>,
 ) -> Plan {
     // Reborrowed so all three share the builder's one lifetime: a `&mut dyn` is invariant,
     // so the resolvers' own lifetimes cannot simply be shortened in place.
-    let images = images.map(|images| -> &mut dyn ImageResolver { &mut *images });
+    let images = images.map(|images| -> &mut dyn ResourceResolver { &mut *images });
     begin_plan();
     Builder::new(list, &mut *colours, images).build()
 }
@@ -650,7 +653,7 @@ struct Builder<'a> {
     entries: &'a [NodeEntry],
     canvas: Option<&'a CanvasBackground>,
     colours: &'a mut dyn ColourResolver,
-    images: Option<&'a mut dyn ImageResolver>,
+    images: Option<&'a mut dyn ResourceResolver>,
     brushes: BTreeMap<BrushId, Brush>,
     by_node: HashMap<NodeId, usize>,
     /// Per entry: what it and every box inside it draw.
@@ -673,7 +676,7 @@ impl<'a> Builder<'a> {
     fn new(
         list: &'a DisplayList,
         colours: &'a mut dyn ColourResolver,
-        images: Option<&'a mut dyn ImageResolver>,
+        images: Option<&'a mut dyn ResourceResolver>,
     ) -> Self {
         let entries = &list.entries[..];
         let by_node: HashMap<NodeId, usize> = entries
@@ -775,6 +778,7 @@ impl<'a> Builder<'a> {
             canvas: self.canvas.map(|canvas| canvas.source),
             revision: 0,
             unchanged: false,
+            fonts: Default::default(),
         }
     }
 

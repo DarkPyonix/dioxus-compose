@@ -326,7 +326,7 @@ Chromium 과 다르기 때문입니다.
 없습니다. 막히는 일은 워커 스레드에서 돌며 시그널을 고치고 프레임을 요청합니다.
 
 **JavaScript 는 실행하지 않고 아무것도 내려받지 않습니다.** `<script>` 는 아무 일도 하지 않고, 이미지
-URL 은 앱의 `ImageResolver` 가 정한 것을 그립니다.
+URL 은 앱의 `ResourceResolver` 가 정한 것을 그립니다.
 
 ---
 
@@ -354,7 +354,7 @@ Host 가 상호작용 하나에 쓸 수 있는 0.5 ms 를 넘으며, HTML 경로
 ```
 dioxus-compose/
 ├─ dioxus-compose/        # 크레이트: Dioxus 어댑터와 HTML 경로
-│  ├─ src/html.rs         #   dioxus_compose::html: HtmlDom, HtmlConfig, TextMeasurer, ImageResolver
+│  ├─ src/html.rs         #   dioxus_compose::html: HtmlDom, HtmlConfig, TextMeasurer, ResourceResolver
 │  ├─ src/dom, layout, paint  # blitz-dom 문서와 이벤트, 레이아웃 단계, 그리기 목록과 계획
 │  ├─ examples/           #   desktop_demo, 위젯 경로 데모
 │  └─ tests/              #   크레이트 테스트
