@@ -1256,15 +1256,32 @@ impl MeasuredTree<'_> {
             // Taffy keeps only the size of a ComputeSize result (`Cache::store`), so a hit
             // comes back with no baselines and blitz-dom would stand the box on its bottom
             // edge, adding the line's descent below it. A box with a baseline is left for
-            // blitz-dom to size itself in this mode; its descendants keep the entries this
-            // pass left, and the PerformLayout entry, which keeps the whole output, is
-            // written again on that pass.
+            // blitz-dom to size itself in this mode, with every cache under it, so it is
+            // sized as it is when blitz-dom lays the line out alone (clearing the box alone
+            // was not enough: the first baseline still came back empty). The PerformLayout
+            // entries, which keep the whole output, are written again on that pass.
             if inputs.run_mode == RunMode::ComputeSize
                 && (output.baselines.first.is_some() || output.baselines.last.is_some())
-                && let Some(node) = self.doc.get_node_mut(box_id)
             {
-                clear_cache(node);
+                self.clear_subtree_caches(box_id);
             }
+        }
+    }
+
+    /// Forgets every size cached for `root` and everything laid out under it.
+    fn clear_subtree_caches(&mut self, root: DomId) {
+        let mut stack = vec![root];
+        while let Some(id) = stack.pop() {
+            let Some(node) = self.doc.get_node_mut(id) else {
+                continue;
+            };
+            clear_cache(node);
+            if let Some(children) = node.layout_children.borrow().as_ref() {
+                stack.extend(children.iter().copied());
+            }
+            stack.extend(node.children.iter().copied());
+            stack.extend(node.before());
+            stack.extend(node.after());
         }
     }
 
