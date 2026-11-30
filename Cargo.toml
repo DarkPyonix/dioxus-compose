@@ -48,3 +48,17 @@ dioxus-signals = "0.7"
 # resolves the unpatched crates.io release.
 [patch.crates-io]
 blitz-dom = { path = ".scratch/patched/blitz-dom-0.2.4" }
+
+# The Markdown crate's highlighter is checked against a frame budget in ordinary `cargo
+# test` runs. Unoptimized, syntect and its regex engines run tens of times slower than any
+# build an application ships, so the check would measure the test profile, not the code.
+[profile.dev.package.syntect]
+opt-level = 3
+[profile.dev.package.fancy-regex]
+opt-level = 3
+[profile.dev.package.regex-automata]
+opt-level = 3
+[profile.dev.package.regex-syntax]
+opt-level = 3
+[profile.dev.package.bincode]
+opt-level = 3
