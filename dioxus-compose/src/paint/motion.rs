@@ -5,7 +5,7 @@
 //! which node is animating, from where, to where. So the document has two ways to play a
 //! motion, and which one a document gets depends on what its CSS asks to animate.
 //!
-//! - **The renderer plays it.** `opacity`, `transform` and `background-color` change
+//! - **The renderer plays it.** `opacity`, `transform`, `color` and `background-color` change
 //!   nothing about layout, so a renderer can play them from a description: the property,
 //!   its keyframes, the duration, delay, easing, repeat, direction and fill. The Host sends
 //!   that description once, with the steady value in the display list, and then does
@@ -13,8 +13,8 @@
 //!   with the last (the document is resolved a second time, past the end of every
 //!   transition, to read where each one lands). An `@keyframes` animation is read from
 //!   the stylesheet and its keyframe values are computed by stylo, in a scratch document.
-//! - **The Host ticks it.** Anything else (`width`, `margin`, `color`, `all`) changes
-//!   layout or is inherited by what is inside the box, so the Host hands blitz-dom the
+//! - **The Host ticks it.** Anything else (`width`, `margin`, `all`) changes
+//!   layout or is not played by the renderer, so the Host hands blitz-dom the
 //!   frame time each frame while the motion runs, lays the page out again and sends the
 //!   entries that changed. blitz-dom has one clock for the whole document, so while such a
 //!   motion runs the whole document is ticked, and the motions a renderer would have
@@ -42,19 +42,20 @@ use crate::layout::image::UNRESOLVED_BASE;
 use crate::layout::{convert, local, resolve_styles};
 use crate::paint::display_list::{
     AnimatedProperty, AnimatedValue, Animation, DisplayList, Easing, FillMode, Iterations,
-    Keyframe, NodeEntry, PlayDirection, Rgba, SkippedTransform, StepPosition, Transform2D,
-    TransformFunction, TransitionStart,
+    Keyframe, NodeEntry, PlayDirection, Rgba, StepPosition, Transform2D, Transform3D,
+    TransformFunction, TransformFunction3D, TransitionStart,
 };
-use crate::paint::transform::functions_of;
+use crate::paint::transform::{functions_3d, functions_of};
 
 /// How far past a transition's end the document is resolved to read where it lands, in
 /// seconds. Added to the longest delay plus duration of the transitions found.
 pub(crate) const SETTLE_MARGIN: f32 = 0.01;
 
 /// The properties a renderer plays by itself, in the order their animations are listed.
-const RENDERER_PROPERTIES: [AnimatedProperty; 3] = [
+const RENDERER_PROPERTIES: [AnimatedProperty; 4] = [
     AnimatedProperty::Opacity,
     AnimatedProperty::Transform,
+    AnimatedProperty::Color,
     AnimatedProperty::BackgroundColor,
 ];
 
@@ -62,6 +63,7 @@ fn css_name(property: AnimatedProperty) -> &'static str {
     match property {
         AnimatedProperty::Opacity => "opacity",
         AnimatedProperty::Transform => "transform",
+        AnimatedProperty::Color => "color",
         AnimatedProperty::BackgroundColor => "background-color",
     }
 }
@@ -127,6 +129,8 @@ pub(crate) struct Scan {
     /// Nodes whose `transform` a renderer plays, which keep even a plain translation as a
     /// transform.
     pub keep_transform: HashSet<NodeId>,
+    /// Nodes that declare a transition of `transform`.
+    pub transform_transitions: HashSet<NodeId>,
 }
 
 impl Scan {
@@ -167,7 +171,7 @@ pub(crate) struct MotionState {
     pub ticking: bool,
     /// When ticking ends, if it does.
     deadline: Option<f64>,
-    /// Transforms already reported as skipped, so each is reported once.
+    /// What has already been warned about, by node, so each is warned about once.
     pub warned: HashSet<(NodeId, String)>,
 }
 
@@ -213,6 +217,7 @@ impl MotionState {
                         scan.horizon = scan.horizon.max(duration + delay.max(0.0));
                         if property == AnimatedProperty::Transform {
                             scan.keep_transform.insert(id);
+                            scan.transform_transitions.insert(id);
                         }
                     }
                     None => {
@@ -357,9 +362,8 @@ impl MotionState {
 }
 
 /// What the display list asks the motion pass while it places a box.
-pub(crate) struct AnimationRequest<'a> {
+pub(crate) struct AnimationRequest {
     pub node: NodeId,
-    pub tag: &'a str,
     /// The box's size, which a percentage in a transform is a share of.
     pub width: f32,
     pub height: f32,
@@ -367,6 +371,10 @@ pub(crate) struct AnimationRequest<'a> {
     pub font_px: f32,
     /// The box's `transform-origin`.
     pub origin: (f32, f32),
+    /// How far in front of the box's plane its `transform-origin` lies.
+    pub origin_depth: f32,
+    /// The box's `backface-visibility` is `hidden`.
+    pub backface_hidden: bool,
 }
 
 /// The motion pass as the display list builder sees it.
@@ -375,8 +383,15 @@ pub(crate) trait Playback {
     /// position.
     fn keeps_transform(&self, node: NodeId) -> bool;
 
+    /// Whether the node keeps its transform as a 3D one, flat or not: it declares a
+    /// transition of `transform` and was drawn through a 3D transform in the last layout.
+    /// A renderer plays a transition through a 3D transform on the node's 3D transform, so
+    /// the node goes on carrying one, even once it lands on a flat transform, for as long
+    /// as it declares the transition.
+    fn keeps_transform_3d(&self, node: NodeId) -> bool;
+
     /// The `@keyframes` animations a renderer plays on the node that are running now.
-    fn animations(&mut self, request: &AnimationRequest<'_>) -> Vec<Animation>;
+    fn animations(&mut self, request: &AnimationRequest) -> Vec<Animation>;
 }
 
 /// [`Playback`] over a [`Scan`].
@@ -387,7 +402,6 @@ pub(crate) struct Playing<'a> {
     /// starts from or ends at when its `@keyframes` rule does not say.
     pub prior: Option<&'a DisplayList>,
     pub now: f64,
-    pub skipped: Vec<SkippedTransform>,
 }
 
 impl Playback for Playing<'_> {
@@ -395,7 +409,15 @@ impl Playback for Playing<'_> {
         self.scan.keep_transform.contains(&node)
     }
 
-    fn animations(&mut self, request: &AnimationRequest<'_>) -> Vec<Animation> {
+    fn keeps_transform_3d(&self, node: NodeId) -> bool {
+        self.scan.transform_transitions.contains(&node)
+            && self
+                .prior
+                .and_then(|list| list.get(node))
+                .is_some_and(|entry| entry.transform_3d.is_some())
+    }
+
+    fn animations(&mut self, request: &AnimationRequest) -> Vec<Animation> {
         let Some(motion) = self.scan.nodes.get(&request.node) else {
             return Vec::new();
         };
@@ -425,7 +447,9 @@ impl Playback for Playing<'_> {
 
             for property in RENDERER_PROPERTIES {
                 let mut keyframes: Vec<Keyframe> = Vec::new();
-                let mut flat = true;
+                // The 3D form of each transform keyframe, which every keyframe takes when
+                // any one of them is 3D.
+                let mut forms: Vec<Option<Transform3D>> = Vec::new();
                 for (block, (names, values)) in blocks.iter().zip(&evaluated) {
                     if !names.iter().any(|name| name == css_name(property)) {
                         continue;
@@ -433,51 +457,74 @@ impl Playback for Playing<'_> {
                     let Some(values) = values else {
                         continue;
                     };
-                    let value = match property {
+                    let (value, form) = match property {
                         AnimatedProperty::Opacity => {
-                            AnimatedValue::Opacity(values.opacity.clamp(0.0, 1.0))
+                            (AnimatedValue::Opacity(values.opacity.clamp(0.0, 1.0)), None)
                         }
+                        AnimatedProperty::Color => (AnimatedValue::Colour(values.color), None),
                         AnimatedProperty::BackgroundColor => {
-                            AnimatedValue::Colour(values.background)
+                            (AnimatedValue::Colour(values.background), None)
                         }
-                        AnimatedProperty::Transform => match &values.functions {
-                            Some(functions) => AnimatedValue::Transform(Transform2D::new(
-                                functions.clone(),
+                        AnimatedProperty::Transform => {
+                            let form = Transform3D::new(
+                                values.functions_3d.clone(),
                                 request.origin,
-                            )),
-                            None => {
-                                self.skipped.push(SkippedTransform {
-                                    node: request.node,
-                                    tag: request.tag.to_string(),
-                                    transform: format!(
-                                        "@keyframes {}: {}",
-                                        spec.name,
-                                        block.declarations.trim()
-                                    ),
-                                });
-                                flat = false;
-                                break;
+                                request.origin_depth,
+                                request.backface_hidden,
+                            );
+                            match &values.functions {
+                                Some(functions) => (
+                                    AnimatedValue::Transform(Transform2D::new(
+                                        functions.clone(),
+                                        request.origin,
+                                    )),
+                                    Some(form),
+                                ),
+                                None => (AnimatedValue::Transform3D(form.clone()), Some(form)),
                             }
-                        },
+                        }
                     };
                     match keyframes.last_mut() {
-                        Some(last) if last.offset == block.offset => last.value = value,
-                        _ => keyframes.push(Keyframe {
-                            offset: block.offset,
-                            value,
-                        }),
+                        Some(last) if last.offset == block.offset => {
+                            last.value = value;
+                            if let Some(slot) = forms.last_mut() {
+                                *slot = form;
+                            }
+                        }
+                        _ => {
+                            keyframes.push(Keyframe {
+                                offset: block.offset,
+                                value,
+                            });
+                            forms.push(form);
+                        }
                     }
                 }
-                if !flat || keyframes.is_empty() {
+                if keyframes.is_empty() {
                     continue;
                 }
                 if keyframes[0].offset > 0.0 {
                     let value = self.implicit(request, property);
+                    forms.insert(0, self.implicit_form(&value, request));
                     keyframes.insert(0, Keyframe { offset: 0.0, value });
                 }
                 if keyframes[keyframes.len() - 1].offset < 1.0 {
                     let value = self.implicit(request, property);
+                    forms.push(self.implicit_form(&value, request));
                     keyframes.push(Keyframe { offset: 1.0, value });
+                }
+                // A renderer plays a transform as a list of 2D functions or as a 4x4
+                // matrix, never the two in one animation, so one 3D keyframe makes them all
+                // matrices.
+                if keyframes
+                    .iter()
+                    .any(|keyframe| matches!(keyframe.value, AnimatedValue::Transform3D(_)))
+                {
+                    for (keyframe, form) in keyframes.iter_mut().zip(forms) {
+                        if let Some(form) = form {
+                            keyframe.value = AnimatedValue::Transform3D(form);
+                        }
+                    }
                 }
                 let animation = Animation {
                     property,
@@ -510,11 +557,7 @@ impl Playback for Playing<'_> {
 impl Playing<'_> {
     /// The value of `property` a keyframe animation takes where its rule does not say:
     /// the box's value in the last layout, else the property's initial value.
-    fn implicit(
-        &self,
-        request: &AnimationRequest<'_>,
-        property: AnimatedProperty,
-    ) -> AnimatedValue {
+    fn implicit(&self, request: &AnimationRequest, property: AnimatedProperty) -> AnimatedValue {
         let entry = self
             .prior
             .and_then(|list| list.get(request.node).map(|entry| (list, entry)));
@@ -522,10 +565,26 @@ impl Playing<'_> {
             AnimatedProperty::Opacity => {
                 AnimatedValue::Opacity(entry.map_or(1.0, |(list, entry)| list.own_opacity(entry)))
             }
-            AnimatedProperty::Transform => AnimatedValue::Transform(
-                entry
-                    .and_then(|(_, entry)| entry.transform.clone())
-                    .unwrap_or_else(|| Transform2D::identity(request.origin)),
+            // The last layout's 3D transform, rebuilt from its functions: its matrix has
+            // the parent's perspective in it already, and the display list puts that in
+            // front of every keyframe of this box.
+            AnimatedProperty::Transform => {
+                match entry.and_then(|(_, entry)| entry.transform_3d.as_ref()) {
+                    Some(three_d) => AnimatedValue::Transform3D(Transform3D::new(
+                        three_d.functions.clone(),
+                        request.origin,
+                        request.origin_depth,
+                        request.backface_hidden,
+                    )),
+                    None => AnimatedValue::Transform(
+                        entry
+                            .and_then(|(_, entry)| entry.transform.clone())
+                            .unwrap_or_else(|| Transform2D::identity(request.origin)),
+                    ),
+                }
+            }
+            AnimatedProperty::Color => AnimatedValue::Colour(
+                entry.map_or(Rgba::new(0, 0, 0, 255), |(_, entry)| entry.color),
             ),
             AnimatedProperty::BackgroundColor => AnimatedValue::Colour(
                 entry
@@ -534,6 +593,75 @@ impl Playing<'_> {
             ),
         }
     }
+
+    /// The 3D form of a value [`Playing::implicit`] gave, for an animation with a 3D
+    /// keyframe. A flat transform from the last layout that left flat 3D functions out
+    /// (`rotateX(0deg)`) is taken with them, as [`NodeEntry::transform_functions_3d`]
+    /// keeps them, so that it lines up with a keyframe that writes `rotateX(360deg)`.
+    fn implicit_form(
+        &self,
+        value: &AnimatedValue,
+        request: &AnimationRequest,
+    ) -> Option<Transform3D> {
+        let written = self
+            .prior
+            .and_then(|list| list.get(request.node))
+            .and_then(|entry| entry.transform_functions_3d.as_ref());
+        match (value, written) {
+            (AnimatedValue::Transform(flat), Some(written)) => Some(Transform3D::new(
+                written.clone(),
+                flat.origin,
+                request.origin_depth,
+                request.backface_hidden,
+            )),
+            _ => form_of(value, request),
+        }
+    }
+}
+
+/// The 3D form of a transform keyframe value; `None` for any other property's value.
+fn form_of(value: &AnimatedValue, request: &AnimationRequest) -> Option<Transform3D> {
+    match value {
+        AnimatedValue::Transform3D(transform) => Some(transform.clone()),
+        AnimatedValue::Transform(flat) => Some(Transform3D::from_2d(
+            flat,
+            request.origin_depth,
+            request.backface_hidden,
+        )),
+        AnimatedValue::Opacity(_) | AnimatedValue::Colour(_) => None,
+    }
+}
+
+/// A box's 2D transform, or no transform, as the 3D transform it is, inside the same
+/// context (`transform-origin` depth, parent perspective, backface) as `like`: the other
+/// end of a transition that passes through a 3D transform.
+///
+/// `written` is the entry's [`NodeEntry::transform_functions_3d`]: the functions as CSS
+/// writes them when the 2D transform left flat 3D ones out. They are taken in place of the
+/// 2D functions, so that `rotateX(0deg) translateX(10px)` to `rotateX(360deg)
+/// translateX(20px)` lines up function by function and is played as the whole turn it
+/// is, not as two equal matrices.
+fn lifted(
+    flat: Option<&Transform2D>,
+    written: Option<&[TransformFunction3D]>,
+    like: &Transform3D,
+) -> Transform3D {
+    let functions: Vec<TransformFunction3D> = match written {
+        Some(written) => written.to_vec(),
+        None => flat.map_or_else(Vec::new, |flat| {
+            flat.functions
+                .iter()
+                .map(TransformFunction3D::from_2d)
+                .collect()
+        }),
+    };
+    Transform3D::wrapped(
+        functions,
+        flat.map_or(like.origin, |flat| flat.origin),
+        like.outer,
+        like.inner,
+        like.backface_hidden,
+    )
 }
 
 /// The value of `property` an entry has, as an animation sees it.
@@ -546,6 +674,7 @@ fn value_of(list: &DisplayList, entry: &NodeEntry, property: AnimatedProperty) -
                 .clone()
                 .unwrap_or_else(|| Transform2D::identity((0.0, 0.0))),
         ),
+        AnimatedProperty::Color => AnimatedValue::Colour(entry.color),
         AnimatedProperty::BackgroundColor => {
             AnimatedValue::Colour(list.background_of(entry).unwrap_or(Rgba::new(0, 0, 0, 0)))
         }
@@ -555,6 +684,11 @@ fn value_of(list: &DisplayList, entry: &NodeEntry, property: AnimatedProperty) -
 /// The transitions that began between two layouts: for each node that declares a
 /// transition of a property a renderer plays, and whose steady value for it is not what it
 /// was, an animation from the old value to the new.
+///
+/// A transition of `transform` to or from a 3D transform has both its ends as 3D
+/// transforms ([`AnimatedValue::Transform3D`]), the flat or missing one turned into the 3D
+/// transform it is. The box it plays on carries a 3D transform (see
+/// [`Playback::keeps_transform_3d`]).
 pub(crate) fn transitions(
     scan: &Scan,
     prior: Option<&DisplayList>,
@@ -572,18 +706,43 @@ pub(crate) fn transitions(
             continue;
         };
         for spec in &motion.transitions {
-            let mut from = value_of(prior, before, spec.property);
-            let mut to = value_of(current, entry, spec.property);
-            // A transform that appears or goes away is a transition to or from the identity
-            // about the other side's origin.
-            if let (AnimatedValue::Transform(a), AnimatedValue::Transform(b)) = (&mut from, &mut to)
+            let (from, to) = if spec.property == AnimatedProperty::Transform
+                && (before.transform_3d.is_some() || entry.transform_3d.is_some())
             {
-                match (before.transform.is_some(), entry.transform.is_some()) {
-                    (false, true) => a.origin = b.origin,
-                    (true, false) => b.origin = a.origin,
-                    _ => {}
+                // The box keeps a 3D transform while it declares this transition, so the
+                // end it lands on is one. Were it not, the renderer would have no 3D
+                // transform to play the matrices on.
+                let Some(to) = entry.transform_3d.clone() else {
+                    continue;
+                };
+                let from = match &before.transform_3d {
+                    Some(from) => from.clone(),
+                    None => lifted(
+                        before.transform.as_ref(),
+                        before.transform_functions_3d.as_deref(),
+                        &to,
+                    ),
+                };
+                (
+                    AnimatedValue::Transform3D(from),
+                    AnimatedValue::Transform3D(to),
+                )
+            } else {
+                let mut from = value_of(prior, before, spec.property);
+                let mut to = value_of(current, entry, spec.property);
+                // A transform that appears or goes away is a transition to or from the
+                // identity about the other side's origin.
+                if let (AnimatedValue::Transform(a), AnimatedValue::Transform(b)) =
+                    (&mut from, &mut to)
+                {
+                    match (before.transform.is_some(), entry.transform.is_some()) {
+                        (false, true) => a.origin = b.origin,
+                        (true, false) => b.origin = a.origin,
+                        _ => {}
+                    }
                 }
-            }
+                (from, to)
+            };
             if !differ(&from, &to) {
                 continue;
             }
@@ -816,9 +975,13 @@ fn keyframe_offset(selector: &str) -> Option<f32> {
 #[derive(Clone)]
 struct BlockValues {
     opacity: f32,
+    color: Rgba,
     background: Rgba,
     /// `None` for a 3D transform.
     functions: Option<Vec<TransformFunction>>,
+    /// The transform's functions in their 3D forms, flat ones included, for an animation
+    /// with a 3D keyframe.
+    functions_3d: Vec<TransformFunction3D>,
 }
 
 /// A document of one element, whose `style` attribute is set to a keyframe's declarations
@@ -908,8 +1071,10 @@ impl ValueProbe {
         let style: &ComputedValues = &style;
         Some(BlockValues {
             opacity: style.clone_opacity(),
+            color: convert::text_color(style),
             background: convert::resolve_color(&style.clone_background_color(), style),
             functions: functions_of(style, width, height),
+            functions_3d: functions_3d(style, width, height),
         })
     }
 }

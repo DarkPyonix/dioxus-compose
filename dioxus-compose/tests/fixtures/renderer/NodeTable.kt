@@ -1,19 +1,25 @@
 package dev.darkpyonix.composerust.ui.node
 
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshots.Snapshot
 import dev.darkpyonix.composerust.foundation.ChromeInsets
 import dev.darkpyonix.composerust.foundation.MessageQueue
 import dev.darkpyonix.composerust.foundation.ScrollPort
 import dev.darkpyonix.composerust.foundation.ScrollReports
 import dev.darkpyonix.composerust.foundation.ScrollRequest
+import dev.darkpyonix.composerust.foundation.SHEET_DETENT_MASK
+import dev.darkpyonix.composerust.foundation.backdropIsDrawable
 import dev.darkpyonix.composerust.protocol.ScrollWire
 import dev.darkpyonix.composerust.protocol.ContentScale
+import dev.darkpyonix.composerust.protocol.FormatOp
 import dev.darkpyonix.composerust.protocol.Mutation
 import dev.darkpyonix.composerust.protocol.OverlayTokens
+import dev.darkpyonix.composerust.protocol.Paint
 import dev.darkpyonix.composerust.protocol.PropertyKind
 import dev.darkpyonix.composerust.protocol.PropertyValue
 import dev.darkpyonix.composerust.protocol.TextAlign
@@ -24,8 +30,10 @@ import dev.darkpyonix.composerust.protocol.Modifier as ProtocolModifier
 import dev.darkpyonix.composerust.foundation.code.CodeEditorModel
 import dev.darkpyonix.composerust.foundation.code.CodePosition
 import dev.darkpyonix.composerust.foundation.codeEvents
+import dev.darkpyonix.composerust.foundation.contentPaddingDp
 import dev.darkpyonix.composerust.foundation.wordWrapRule
 import dev.darkpyonix.composerust.foundation.fontFeatureSettings
+import dev.darkpyonix.composerust.foundation.spanFontFeatureSettings
 import dev.darkpyonix.composerust.protocol.CodeEditorRecords
 import dev.darkpyonix.composerust.protocol.HostEvent
 import dev.darkpyonix.composerust.ui.SEMANTICS_STATE_MASK
@@ -47,6 +55,57 @@ data class HostText(
 )
 
 /**
+ * The most the requests waiting on one rich text field may hold, in bytes: about 1 MiB.
+ *
+ * A request waits on its node until the field's rich text model takes it. Nothing takes
+ * them yet, and a field that is composing or off screen will not take them at once either,
+ * so without a limit a Host that keeps formatting or loading grows the queue for as long as
+ * the node lives. A request that does not fit behind the ones already waiting is dropped and
+ * said once, see [NodeTable.log]. A request that finds nothing waiting is always taken, so
+ * one document larger than this still loads.
+ */
+internal const val MAX_PENDING_RICH_BYTES: Long = 1024L * 1024L
+
+/** The length of a `FormatText` record. */
+private const val FORMAT_TEXT_BYTES: Long = 20L
+
+/** The length of a `SetRichText` record, without its text and its two arrays. */
+private const val SET_RICH_TEXT_BYTES: Long = 40L
+
+/**
+ * Something the Host asked of a rich text field, in the order it was asked. The field's
+ * rich text model takes them in turn; until then they wait on the node.
+ */
+internal sealed interface RichRequest {
+    /**
+     * What the request holds while it waits, which is what counts towards
+     * [MAX_PENDING_RICH_BYTES]: its record, and for a document the text at two bytes a
+     * UTF-16 unit and the two arrays.
+     */
+    val bytes: Long
+
+    /** One `FormatText`: the operation, the value it takes and, for a colour, the paint. */
+    data class Format(val op: FormatOp, val value: Int, val paint: Paint?) : RichRequest {
+        override val bytes: Long get() = FORMAT_TEXT_BYTES
+    }
+
+    /**
+     * One `SetRichText`: the document and the selection the Host gave, -1 and -1 for none.
+     * The records are as sent and are checked against the text where they are applied.
+     */
+    class Load(
+        val text: String,
+        val characters: ByteArray,
+        val paragraphs: ByteArray,
+        val selectionStart: Int,
+        val selectionEnd: Int,
+    ) : RichRequest {
+        override val bytes: Long
+            get() = SET_RICH_TEXT_BYTES + 2L * text.length + characters.size + paragraphs.size
+    }
+}
+
+/**
  * One interpreted node. Each field is its own snapshot state, so a `SetProp` on one node
  * invalidates only the composables that read that node.
  */
@@ -58,12 +117,70 @@ class Node internal constructor(val id: Int, val widget: WidgetKind) {
     internal var hostText by mutableStateOf<HostText?>(null)
     internal var focusRequestRevision by mutableStateOf(0L)
 
+    /** Whether a `TextField` keeps character and paragraph formatting (`RichText`). */
+    internal val rich: Boolean get() = flag(PropertyKind.RichText, default = false)
+
+    /** The handler that hears the formatting at the selection, or null. */
+    internal val onTextFormat: Long? get() = handler(PropertyKind.OnTextFormat)
+
+    /** The handler that hears the document, or null. */
+    internal val onRichTextChanged: Long? get() = handler(PropertyKind.OnRichTextChanged)
+
+    private val richQueue = ArrayList<RichRequest>()
+
+    /**
+     * What the Host asked of a rich text field and nothing has applied yet, oldest first.
+     * Only a field with `RichText` on gets any. [queueRich] adds to it and
+     * [takePendingRich] empties it.
+     */
+    internal val pendingRich: List<RichRequest> get() = richQueue
+
+    /** What [pendingRich] holds, in bytes, kept as requests come and go so it is never summed. */
+    internal var pendingRichBytes: Long = 0
+        private set
+
+    /** How many requests found no room since [pendingRich] was last taken. */
+    internal var droppedRich: Int = 0
+        private set
+
+    /**
+     * Adds [request] to the ones waiting, and answers whether it did. A request that does
+     * not fit in [MAX_PENDING_RICH_BYTES] behind the ones already waiting is dropped and
+     * counted. One that finds nothing waiting is taken whatever its size.
+     */
+    internal fun queueRich(request: RichRequest): Boolean {
+        if (richQueue.isNotEmpty() && pendingRichBytes + request.bytes > MAX_PENDING_RICH_BYTES) {
+            droppedRich++
+            return false
+        }
+        richQueue += request
+        pendingRichBytes += request.bytes
+        return true
+    }
+
+    /** Hands over the waiting requests, oldest first, and leaves room for new ones. */
+    internal fun takePendingRich(): List<RichRequest> {
+        val taken = richQueue.toList()
+        richQueue.clear()
+        pendingRichBytes = 0
+        droppedRich = 0
+        return taken
+    }
+
     /**
      * The node's font features as Compose's `fontFeatureSettings` string, or null for none.
      * Made once when the `FontFeatureSettings` property changes and read as it is on every
      * frame after, so a text whose value changes builds no string for its features.
      */
     internal var fontFeatures by mutableStateOf<String?>(null)
+
+    /**
+     * The OpenType features runs of a `Text` name for themselves, as Compose's
+     * `fontFeatureSettings` strings by run index, or null where no run names any or the
+     * table could not be read. Made once when the `SpanFontFeatures` property changes and
+     * read as it is on every composition, so drawing the text parses nothing.
+     */
+    internal var spanFontFeatures by mutableStateOf<Map<Int, String>?>(null)
 
     /**
      * A code editor's document and everything over it. Created with the node and kept for
@@ -79,12 +196,38 @@ class Node internal constructor(val id: Int, val widget: WidgetKind) {
      */
     internal val scroll: ScrollPort? = if (widget in NodeTable.SCROLL_CONTAINERS) ScrollPort(id) else null
 
+    init {
+        // An editor says its offset in an event of its own as well. The scroll report for
+        // a move leaves with that event, so the port asks whether it is still to come.
+        if (code != null) scroll?.companionOwes = code::owesScroll
+    }
+
     /**
-     * Set while a scroll request needs to know where this node is drawn. Nothing records
-     * that for a node nobody asked about.
+     * Count of active scroll requests that need to know where this node is drawn. Nothing
+     * records that for a node nobody asked about, and overlapping requests on the same
+     * target keep placement alive until the last request finishes.
      */
-    internal var placementWanted by mutableStateOf(false)
+    private var placementWatchers by mutableIntStateOf(0)
+    internal val placementWanted: Boolean get() = placementWatchers > 0
     internal var placement: androidx.compose.ui.layout.LayoutCoordinates? = null
+
+    internal fun watchPlacement() {
+        placementWatchers++
+    }
+
+    internal fun unwatchPlacement() {
+        placementWatchers = (placementWatchers - 1).coerceAtLeast(0)
+        if (placementWatchers == 0) placement = null
+    }
+
+    /**
+     * A `NativeView`'s platform view: the handle the Host attached, 0 for none. The view is
+     * put into the window, and taken out, where the node is drawn.
+     */
+    internal var nativeHandle by androidx.compose.runtime.mutableLongStateOf(0L)
+
+    /** The last `FocusNativeView` for this node, or null before one came. */
+    internal var nativeFocusRequest by mutableStateOf<NativeFocusRequest?>(null)
 
     fun property(kind: PropertyKind): PropertyValue? = props[kind]
 
@@ -102,6 +245,15 @@ class Node internal constructor(val id: Int, val widget: WidgetKind) {
     /** The raw bytes of a byte-valued property, such as a Canvas command list. */
     fun bytes(kind: PropertyKind): ByteArray? = (props[kind] as? PropertyValue.Bytes)?.value
 }
+
+/** One node that hears a request to go back, and the handler it is sent to. */
+data class BackTarget(val nodeId: Int, val handlerId: Long)
+
+/**
+ * A request to move keyboard focus into a platform view ([focus] true) or out of it. The
+ * revision makes a second request of the same kind a new one.
+ */
+data class NativeFocusRequest(val focus: Boolean, val revision: Long)
 
 /** A protocol violation that must become a `ProtocolError` event, never a crash. */
 data class TableError(val code: Int, val message: String) {
@@ -135,10 +287,16 @@ data class TableError(val code: Int, val message: String) {
         const val NOT_SCROLLABLE = 19
         /** A scroll request whose values make no sense for the container. The request is dropped. */
         const val INVALID_SCROLL = 20
+        /** A platform view command for a node that is not a `NativeView`. The command is dropped. */
+        const val NOT_NATIVE_VIEW = 21
         /**
-         * A font feature list that cannot be read. The text is drawn without features. 21 to 23
-         * are held by the native view errors, which are numbered on another branch.
+         * A platform view the window would not take: not a view of this platform, or one
+         * already attached to another node. The command is dropped.
          */
+        const val NATIVE_VIEW_REJECTED = 22
+        /** A platform view command where the window has no place for platform views. The command is dropped. */
+        const val NATIVE_VIEW_UNSUPPORTED = 23
+        /** A font feature list that cannot be read. The text is drawn without features. */
         const val INVALID_FONT_FEATURES = 24
     }
 }
@@ -156,6 +314,13 @@ class NodeTable {
     private val codeNodes = LinkedHashMap<Int, Node>()
     private val rootChildren = mutableStateListOf<Int>()
     private val errors = mutableListOf<TableError>()
+
+    /**
+     * Where a request that was dropped for want of room is said. It is a line for whoever is
+     * developing the Host, not a protocol error: the Host did nothing the protocol forbids.
+     * Tests replace it to read what was said.
+     */
+    var log: (String) -> Unit = { line -> println(line) }
 
     /**
      * The theme each `Window` node overrides the application's with. A window with
@@ -269,6 +434,110 @@ class NodeTable {
     internal val scrolls: ScrollReports = ScrollReports()
 
     private var revision = 0L
+
+    /**
+     * The `NativeView` node each attached platform view handle belongs to. A handle is in one
+     * place at a time, so a second node asking for it is refused.
+     */
+    private val nativeHandles = HashMap<Long, Int>()
+
+    /**
+     * The nodes that hear a request to go back. Kept beside the tree so that asking whether
+     * a window has one, which a platform back hook does in every composition, is not a walk
+     * of the tree.
+     */
+    private val backNodes = LinkedHashSet<Int>()
+
+    /** Moves whenever [backNodes] or where one of them sits can have changed. */
+    private var backRevision by mutableStateOf(0L)
+
+    /**
+     * Whether a node drawn in the window [windowId] hears a request to go back. Read in
+     * composition, so what follows it is told when the answer changes.
+     */
+    internal fun hearsBack(windowId: Int): Boolean {
+        // The read that subscribes. The set is not snapshot state, and the walk up from
+        // each node is kept out of the reader's subscriptions: every change that can move
+        // the answer moves the revision.
+        val revision = backRevision
+        return Snapshot.withoutReadObservation { revision >= 0L && backNodes.any { hearsBackIn(it, windowId) } }
+    }
+
+    /**
+     * The handlers a request to go back in the window [windowId] is offered to, in order:
+     * the innermost node that has one, then each of its ancestors that has one. Innermost
+     * is deepest in the tree, and among equally deep nodes the one that comes last.
+     */
+    internal fun backChain(windowId: Int): List<BackTarget> {
+        var innermost: Int? = null
+        var innermostPath: List<Int>? = null
+        for (candidate in backNodes) {
+            if (!hearsBackIn(candidate, windowId)) continue
+            val path = pathOf(candidate) ?: continue
+            val best = innermostPath
+            if (best == null || path.size > best.size || (path.size == best.size && comesAfter(path, best))) {
+                innermost = candidate
+                innermostPath = path
+            }
+        }
+        val chain = mutableListOf<BackTarget>()
+        var current = innermost ?: return chain
+        var steps = nodes.size + 1
+        while (current != ROOT_ID && steps-- > 0) {
+            val node = nodes[current] ?: break
+            node.handler(PropertyKind.OnBackRequested)?.let { chain += BackTarget(current, it) }
+            current = node.parentId
+        }
+        return chain
+    }
+
+    /**
+     * Whether [nodeId] is in the tree of the window [windowId] and on screen as far as the
+     * tree says: a node under an overlay that is not open is not heard, because nothing of
+     * it is drawn.
+     */
+    private fun hearsBackIn(nodeId: Int, windowId: Int): Boolean {
+        if ((windowOf(nodeId) ?: ROOT_ID) != windowId) return false
+        var current = nodes[nodeId]?.parentId ?: return false
+        var steps = nodes.size + 1
+        while (current != ROOT_ID && steps-- > 0) {
+            val ancestor = nodes[current] ?: return false
+            if (ancestor.widget in OVERLAYS && !ancestor.flag(PropertyKind.Open, default = false)) return false
+            current = ancestor.parentId
+        }
+        return true
+    }
+
+    /** Where [nodeId] sits: the index of each node on the way down from the root to it. */
+    private fun pathOf(nodeId: Int): List<Int>? {
+        val path = ArrayList<Int>()
+        var current = nodeId
+        var steps = nodes.size + 1
+        while (current != ROOT_ID && steps-- > 0) {
+            val parent = nodes[current]?.parentId ?: return null
+            val index = childrenOf(parent)?.indexOf(current) ?: return null
+            if (index < 0) return null
+            path.add(index)
+            current = parent
+        }
+        path.reverse()
+        return path
+    }
+
+    /** Whether the path [a] comes after [b] in the order the tree is drawn in. */
+    private fun comesAfter(a: List<Int>, b: List<Int>): Boolean {
+        for (index in 0 until minOf(a.size, b.size)) {
+            if (a[index] != b[index]) return a[index] > b[index]
+        }
+        return a.size > b.size
+    }
+
+    /**
+     * Increments on each `RequestFocus` for a node that is not a platform view, so a
+     * platform view holding keyboard focus gives it back to the scene first.
+     */
+    var sceneFocusRevision by mutableStateOf(0L)
+        private set
 
     /** Increments on each `RequestFocus(0)` so the root composition clears active focus. */
     var focusClearRevision by mutableStateOf(0L)
@@ -387,6 +656,9 @@ class NodeTable {
         outbox.clear()
         windowThemes.clear()
         focusRequests.clear()
+        nativeHandles.clear()
+        backNodes.clear()
+        backRevision++
         assets.clear()
         messages.clear()
         theme = null
@@ -405,6 +677,22 @@ class NodeTable {
             is Mutation.Move -> insert(mutation.parentId, mutation.nodeId, mutation.index)
             is Mutation.Remove -> remove(mutation.nodeId)
             is Mutation.SetText -> setText(mutation)
+            is Mutation.FormatText -> queueRich(
+                mutation.nodeId,
+                "FormatText",
+                RichRequest.Format(mutation.op, mutation.value, mutation.paint),
+            )
+            is Mutation.SetRichText -> queueRich(
+                mutation.nodeId,
+                "SetRichText",
+                RichRequest.Load(
+                    mutation.text,
+                    mutation.characters,
+                    mutation.paragraphs,
+                    mutation.selectionStart,
+                    mutation.selectionEnd,
+                ),
+            )
             is Mutation.AppendText -> appendText(mutation)
             // One record changes the whole tree's appearance. `ComposeRustContent`
             // resolves it into tokens and rules, and Compose invalidates the readers.
@@ -572,7 +860,64 @@ class NodeTable {
             // and drops it while the user is scrolling.
             is Mutation.ScrollTo -> scrollTo(mutation)
             is Mutation.ScrollIntoView -> scrollIntoView(mutation)
+
+            // A platform view the Host made, and focus moving into it or out. Checked here;
+            // the view itself is put into the window where the node is drawn.
+            is Mutation.AttachNativeView -> attachNativeView(mutation)
+            is Mutation.FocusNativeView -> focusNativeView(mutation)
         }
+    }
+
+    /** The `NativeView` a command names, or null after reporting that it names none. */
+    private fun nativeViewNode(nodeId: Int, command: String): Node? {
+        val node = nodes[nodeId] ?: run {
+            fail(TableError.UNKNOWN_NODE, "$command for unknown node $nodeId")
+            return null
+        }
+        if (node.widget != WidgetKind.NativeView) {
+            fail(TableError.NOT_NATIVE_VIEW, "$command on ${node.widget}, which holds no platform view")
+            return null
+        }
+        if (!dev.darkpyonix.composerust.foundation.NativeViewPlatform.available) {
+            fail(
+                TableError.NATIVE_VIEW_UNSUPPORTED,
+                "$command on node $nodeId: this renderer's windows have no place for a platform view",
+            )
+            return null
+        }
+        return node
+    }
+
+    private fun attachNativeView(mutation: Mutation.AttachNativeView) {
+        val node = nativeViewNode(mutation.nodeId, "AttachNativeView") ?: return
+        val handle = mutation.handle
+        if (handle != 0L) {
+            val holder = nativeHandles[handle]
+            if (holder != null && holder != node.id) {
+                fail(
+                    TableError.NATIVE_VIEW_REJECTED,
+                    "AttachNativeView on node ${node.id}: handle 0x${handle.toULong().toString(16)} is already " +
+                        "attached to node $holder",
+                )
+                return
+            }
+        }
+        if (node.nativeHandle != 0L) nativeHandles.remove(node.nativeHandle)
+        node.nativeHandle = handle
+        if (handle != 0L) nativeHandles[handle] = node.id
+    }
+
+    private fun focusNativeView(mutation: Mutation.FocusNativeView) {
+        val node = nativeViewNode(mutation.nodeId, "FocusNativeView") ?: return
+        revision += 1
+        node.nativeFocusRequest = NativeFocusRequest(mutation.focus, revision)
+    }
+
+    /** The window would not take the node's view: the node holds none. */
+    internal fun forgetNativeHandle(nodeId: Int) {
+        val node = nodes[nodeId] ?: return
+        if (node.nativeHandle != 0L) nativeHandles.remove(node.nativeHandle)
+        node.nativeHandle = 0L
     }
 
     private fun windowNode(nodeId: Int, command: String): Node? {
@@ -658,6 +1003,7 @@ class NodeTable {
         val node = nodes[nodeId] ?: return false
         revision += 1
         node.focusRequestRevision = revision
+        if (node.widget != WidgetKind.NativeView) sceneFocusRevision = revision
         return true
     }
 
@@ -750,6 +1096,38 @@ class NodeTable {
                 width = mutation.rectWidthPx,
                 height = mutation.rectHeightPx,
             ),
+        )
+    }
+
+    /**
+     * The rich text field a command names, or null after reporting that it names none: no
+     * such node, not a text field, or a text field that did not turn `RichText` on.
+     */
+    private fun richNode(nodeId: Int, command: String): Node? {
+        val node = nodes[nodeId] ?: run {
+            fail(TableError.UNKNOWN_NODE, "$command for unknown node $nodeId")
+            return null
+        }
+        if (node.widget != WidgetKind.TextField || !node.rich) {
+            fail(TableError.UNSUPPORTED_PROPERTY, "$command on ${node.widget} without RichText")
+            return null
+        }
+        return node
+    }
+
+    /**
+     * Keeps [request] waiting on the rich text field [nodeId]. Where the field already
+     * holds [MAX_PENDING_RICH_BYTES] of them the request is dropped, and the first one
+     * dropped since the field last took its requests is said to [log]. The ones after it are
+     * dropped without a line each, so a Host that floods a field does not flood the log.
+     */
+    private fun queueRich(nodeId: Int, command: String, request: RichRequest) {
+        val node = richNode(nodeId, command) ?: return
+        if (node.queueRich(request) || node.droppedRich != 1) return
+        log(
+            "compose-rust: dropped $command for node $nodeId. Its field already keeps " +
+                "${node.pendingRichBytes} bytes of rich text requests waiting and the most is " +
+                "$MAX_PENDING_RICH_BYTES. Requests are dropped until the field takes them.",
         )
     }
 
@@ -888,6 +1266,20 @@ class NodeTable {
                 }
                 return
             }
+            // Read where the editor is drawn. Here padding that is not two lengths of zero or
+            // more is said once, when it arrives, and the editor is drawn without it.
+            PropertyKind.ContentPaddingDp -> {
+                (value as? PropertyValue.Bytes)?.value?.let { bytes ->
+                    if (contentPaddingDp(bytes) == null) {
+                        fail(
+                            TableError.INVALID_CODE_EDIT,
+                            "content padding on node ${node.id}: ${bytes.size} bytes that are not " +
+                                "two lengths of zero or more, top then bottom",
+                        )
+                    }
+                }
+                return
+            }
             // Whether there is anyone to tell. The model reports only what is heard, and
             // the next frame's drain carries what a new listener has yet to hear.
             PropertyKind.OnCodeMetrics -> {
@@ -909,9 +1301,10 @@ class NodeTable {
 
     private fun collectCode(node: Node, includeReports: Boolean = false) {
         val code = node.code ?: return
-        outbox += node.codeEvents(code.drainOutput(includeReports)) { message ->
+        val events = node.codeEvents(code.drainOutput(includeReports)) { message ->
             fail(TableError.INVALID_CODE_EDIT, "code editor ${node.id}: $message")
         }
+        outbox += scrolls.paired(node.scroll, events)
     }
 
     private fun create(mutation: Mutation.Create) {
@@ -970,6 +1363,21 @@ class NodeTable {
                 return
             }
         }
+        if (mutation.property == PropertyKind.SheetDetents) {
+            val bits = (mutation.value as? PropertyValue.Integer)?.value
+            if (bits != null && bits and SHEET_DETENT_MASK.toLong().inv() != 0L) {
+                // A resting height this renderer has no meaning for is a newer or a broken
+                // Host. Resting at some of what was asked would put the sheet at a height
+                // nobody chose, so the sheet keeps the design system's one height.
+                fail(
+                    TableError.UNSUPPORTED_PROPERTY,
+                    "sheet ${node.id} was given resting heights $bits, which sets bits other than " +
+                        "Medium (1) and Large (2); it keeps the design system's height",
+                )
+                node.props.remove(mutation.property)
+                return
+            }
+        }
         if (mutation.property == PropertyKind.TextAlign) {
             val tag = (mutation.value as? PropertyValue.Integer)?.value
             if (tag != null && tag != 0L && tag !in 1L..TextAlign.entries.size.toLong()) {
@@ -991,12 +1399,28 @@ class NodeTable {
             node.props[mutation.property] = mutation.value
         }
         if (node.code != null) feedCode(node, mutation.property, mutation.value)
+        if (mutation.property == PropertyKind.OnBackRequested) {
+            val changed = if (mutation.value is PropertyValue.Integer) backNodes.add(node.id) else backNodes.remove(node.id)
+            if (changed) backRevision++
+        }
+        // A node under an overlay is heard only while the overlay is open.
+        if (mutation.property == PropertyKind.Open && backNodes.isNotEmpty()) backRevision++
         if (mutation.property == PropertyKind.FontFeatureSettings) {
             node.fontFeatures = (mutation.value as? PropertyValue.Bytes)?.value?.let { bytes ->
                 fontFeatureSettings(bytes) { why ->
                     fail(
                         TableError.INVALID_FONT_FEATURES,
                         "font features on node ${node.id}: $why; the text is drawn without them",
+                    )
+                }
+            }
+        }
+        if (mutation.property == PropertyKind.SpanFontFeatures) {
+            node.spanFontFeatures = (mutation.value as? PropertyValue.Bytes)?.value?.let { bytes ->
+                spanFontFeatureSettings(bytes) { why ->
+                    fail(
+                        TableError.INVALID_FONT_FEATURES,
+                        "span font features on node ${node.id}: $why; the text is drawn without span font features",
                     )
                 }
             }
@@ -1042,6 +1466,15 @@ class NodeTable {
             )
             return
         }
+        if (modifier is ProtocolModifier.Backdrop && !backdropIsDrawable(modifier.blurDp, modifier.saturation)) {
+            // Reported and kept: the node still has a surface, and what it is drawn with is
+            // the one part of the modifier that can be honoured, its tint.
+            fail(
+                TableError.INVALID_MODIFIER,
+                "Backdrop modifier on node ${mutation.nodeId} blurs by ${modifier.blurDp} dp at saturation " +
+                    "${modifier.saturation}; both must be numbers of zero or more, so the node is painted with its tint",
+            )
+        }
         while (node.modifiers.size <= mutation.index) {
             node.modifiers.add(ProtocolModifier.Empty)
         }
@@ -1083,6 +1516,11 @@ class NodeTable {
             fail(TableError.UNKNOWN_NODE, "Insert into unknown parent $parentId")
             return
         }
+        // A platform view covers its node, so nothing drawn under it would be seen.
+        if (nodes[parentId]?.widget == WidgetKind.NativeView) {
+            fail(TableError.INVALID_CHILDREN, "Insert of node $nodeId into NativeView $parentId, which takes no children")
+            return
+        }
         // A window is a child of the root and nothing else, and what is drawn in one
         // window cannot be moved into another: a composition is per window and Compose has
         // no way to hand a node from one scene to the next. Both are the Host's
@@ -1120,6 +1558,8 @@ class NodeTable {
         }
         siblings.add(position, nodeId)
         nodes[nodeId]?.parentId = parentId
+        // A node that hears back may have moved into or out of a window, or under an overlay.
+        if (backNodes.isNotEmpty()) backRevision++
     }
 
     private fun remove(nodeId: Int) {
@@ -1143,6 +1583,8 @@ class NodeTable {
             }
         }
         node.scroll?.let(scrolls::forget)
+        if (backNodes.remove(nodeId)) backRevision++
+        if (node.nativeHandle != 0L) nativeHandles.remove(node.nativeHandle)
         if (node.widget == WidgetKind.Window) {
             windowThemes.remove(nodeId)
             fileDialogs.windowRemoved(nodeId)
@@ -1247,18 +1689,44 @@ class NodeTable {
         internal val SCROLL_CONTAINERS: Set<WidgetKind> =
             LAZY_CONTAINERS + setOf(WidgetKind.ScrollColumn, WidgetKind.ScrollRow, WidgetKind.CodeEditor)
 
+        /** The widgets that draw their children only while they are open. */
+        internal val OVERLAYS: Set<WidgetKind> =
+            setOf(WidgetKind.Dialog, WidgetKind.Sheet, WidgetKind.Menu, WidgetKind.Popover)
+
+        /** The widgets that can hear a request to go back: the layout containers and a window. */
+        internal val BACK_LISTENERS: Set<WidgetKind> = setOf(
+            WidgetKind.Column,
+            WidgetKind.Row,
+            WidgetKind.Box,
+            WidgetKind.Card,
+            WidgetKind.Surface,
+            WidgetKind.ScrollColumn,
+            WidgetKind.ScrollRow,
+            WidgetKind.SelectionContainer,
+            WidgetKind.Spacer,
+            WidgetKind.FlowRow,
+            WidgetKind.AbsoluteBox,
+            WidgetKind.Window,
+        )
+
         internal fun supportsProperty(widget: WidgetKind, property: PropertyKind): Boolean =
             when (property) {
                 // The name assistive technology reads can be given to any node.
                 PropertyKind.AccessibleName -> true
+                // The option a combobox points at goes on whichever node declared the
+                // combobox role, and that role can be declared on any node.
+                PropertyKind.ActiveDescendant -> true
 
                 // Colours and size of the selection controls.
-                PropertyKind.TrackColor,
-                PropertyKind.ThumbColor,
-                -> widget == WidgetKind.Switch || widget == WidgetKind.Slider
+                PropertyKind.TrackColor -> widget == WidgetKind.Switch || widget == WidgetKind.Slider || widget == WidgetKind.ProgressIndicator
+                PropertyKind.ThumbColor -> widget == WidgetKind.Switch || widget == WidgetKind.Slider
 
                 PropertyKind.ActiveTrackColor -> widget == WidgetKind.Slider
                 PropertyKind.ThumbSize -> widget == WidgetKind.Slider
+                // The shadow under a switch's thumb and the line around its track.
+                PropertyKind.ThumbElevation,
+                PropertyKind.TrackBorder,
+                -> widget == WidgetKind.Switch
 
                 // A radio button's ring is its container and its dot its check.
                 PropertyKind.ContainerColor,
@@ -1268,6 +1736,13 @@ class NodeTable {
                 PropertyKind.ControlSize -> widget == WidgetKind.Switch ||
                     widget == WidgetKind.Checkbox ||
                     widget == WidgetKind.RadioButton
+
+                // The mixed state and the border colour belong to a Checkbox alone: a radio
+                // button and a switch have no third state, and their outlines are the ring
+                // and the track.
+                PropertyKind.Indeterminate,
+                PropertyKind.OutlineColor,
+                -> widget == WidgetKind.Checkbox
 
                 // A linear layout gathers the radio buttons inside it into one group.
                 PropertyKind.RadioGroup -> widget == WidgetKind.Column || widget == WidgetKind.Row
@@ -1290,6 +1765,15 @@ class NodeTable {
 
                 // The scroll report belongs to the widgets that scroll.
                 PropertyKind.OnScrollChanged -> widget in SCROLL_CONTAINERS
+
+                // A request to go back is heard by the containers a screen is built from,
+                // and by the window they are in.
+                PropertyKind.OnBackRequested -> widget in BACK_LISTENERS
+
+                // Whether a platform view shows, and who hears its focus move.
+                PropertyKind.NativeVisible,
+                PropertyKind.OnNativeViewFocus,
+                -> widget == WidgetKind.NativeView
 
                 // Pointer subscription, cursor and selectability belong to the nodes a
                 // pointer can sit over as a region: the containers, text and the HTML
@@ -1348,6 +1832,9 @@ class NodeTable {
                 // modifiers.
                 PropertyKind.Placeholder -> widget == WidgetKind.TextField
                 PropertyKind.Multiline -> widget == WidgetKind.TextField
+                PropertyKind.PlaceholderColor,
+                PropertyKind.CaretColor,
+                -> widget == WidgetKind.TextField
                 PropertyKind.Enabled -> widget != WidgetKind.Spacer
 
                 // Windowing properties belong to the lazy container alone.
@@ -1401,6 +1888,7 @@ class NodeTable {
                                     // colour instead.
                                     widget == WidgetKind.Tabs ||
                                     widget == WidgetKind.Slider ||
+                                    widget == WidgetKind.ProgressIndicator ||
                                     // A badge's fill. Only its role is read: a badge
                                     // has no literal colour.
                                     widget == WidgetKind.Badge ||
@@ -1429,6 +1917,9 @@ class NodeTable {
                 // at registration and the id is what crosses per frame.
                 PropertyKind.Asset ->
                     widget == WidgetKind.Image || widget == WidgetKind.Icon
+
+                // A picture drawn as an icon, in the icon's colour.
+                PropertyKind.IconAsset -> widget == WidgetKind.Icon
 
                 // The pickers carry a value and the ends of the range it may take, in the
                 // widget's own unit; a slider carries a position between the same two
@@ -1569,10 +2060,14 @@ class NodeTable {
 
                 // OpenType features, such as digits of one width. They pick a form the font
                 // has rather than another font, so text with a role takes them too.
+                // An editor takes them for its text, to turn off the ligatures a coding font
+                // draws by default.
                 PropertyKind.FontFeatureSettings ->
-                    widget == WidgetKind.Text || widget == WidgetKind.TextField
+                    widget == WidgetKind.Text || widget == WidgetKind.TextField ||
+                        widget == WidgetKind.CodeEditor
 
                 PropertyKind.SpanFonts,
+                PropertyKind.SpanFontFeatures,
                 PropertyKind.TabSize,
                 PropertyKind.AbsoluteSize,
                 PropertyKind.SoftWrap,
@@ -1581,9 +2076,11 @@ class NodeTable {
                 // How large an HTML island is drawn. Only the island's root has one.
                 PropertyKind.IslandZoom -> widget == WidgetKind.AbsoluteBox
 
-                // How many a badge counts, or the revision of a programmatic scroll request.
+                // How many a badge counts, how many things a destination holds, or the
+                // revision of a programmatic scroll request.
                 PropertyKind.Count ->
                     widget == WidgetKind.Badge ||
+                        widget == WidgetKind.NavigationItem ||
                         widget == WidgetKind.ScrollColumn ||
                         widget == WidgetKind.ScrollRow
 
@@ -1605,6 +2102,7 @@ class NodeTable {
                 PropertyKind.Decorations,
                 PropertyKind.SyntaxSpans,
                 PropertyKind.TabWidth,
+                PropertyKind.InsertSpaces,
                 PropertyKind.OnEditRejected,
                 PropertyKind.OnHover,
                 PropertyKind.OnSave,
@@ -1621,6 +2119,7 @@ class NodeTable {
                 PropertyKind.GutterMinWidthDp,
                 PropertyKind.GutterPaddingDp,
                 PropertyKind.TextInsetDp,
+                PropertyKind.FoldColumnWidthDp,
                 PropertyKind.CodeEditorColors,
                 PropertyKind.OnCodeMetrics,
                 PropertyKind.OnCodeScrolled,
@@ -1637,6 +2136,9 @@ class NodeTable {
                 PropertyKind.Minimap,
                 PropertyKind.ViewZones,
                 PropertyKind.WordWrap,
+                // Room that scrolls with the text, and a gutter whose columns stay put.
+                PropertyKind.ContentPaddingDp,
+                PropertyKind.FixedGutterColumns,
                 -> widget == WidgetKind.CodeEditor
 
                 PropertyKind.OnCompositionChange ->
@@ -1691,9 +2193,40 @@ class NodeTable {
                 // The tallest a sheet grows. A dialog sizes itself to its content.
                 PropertyKind.MaxHeightFraction -> widget == WidgetKind.Sheet
 
+                // The presentation of a sheet: edge drawer or centered modal, and its max width.
+                PropertyKind.Presentation,
+                PropertyKind.MaxWidth,
+                // Whether a bottom sheet draws its drag handle.
+                PropertyKind.SheetHandle,
+                // The heights a bottom sheet rests at, and whether a pull can close it.
+                PropertyKind.SheetDetents,
+                PropertyKind.SheetDragToDismiss,
+                -> widget == WidgetKind.Sheet
+
+                // Whether a text field rejects edits while keeping focus, selection and copy.
+                PropertyKind.ReadOnly,
+                // Whether it keeps character and paragraph formatting, and the two handlers
+                // that hear the formatting at the selection and the document.
+                PropertyKind.RichText,
+                PropertyKind.OnTextFormat,
+                PropertyKind.OnRichTextChanged,
+                -> widget == WidgetKind.TextField
+
                 // How a picture is laid into its box. An icon takes its design system's
                 // optical size, so only an image has a box to lay it into.
                 PropertyKind.ContentScale -> widget == WidgetKind.Image
+
+                // Whether a bar across the top of a screen draws the design system's
+                // hairline separator underneath.
+                PropertyKind.Separator -> widget == WidgetKind.TopAppBar
+
+                // The text a menu entry shows for the key that does the same thing. Only a
+                // button can be a menu item.
+                PropertyKind.ShortcutLabel -> widget == WidgetKind.Button
+
+                // The mark that makes a node a menu entry: a button is an item, a menu is a
+                // submenu named by its first child.
+                PropertyKind.MenuEntry -> widget == WidgetKind.Button || widget == WidgetKind.Menu
 
                 // A property declared by an extension package belongs to the widget
                 // that package declared it for.

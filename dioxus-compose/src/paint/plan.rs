@@ -17,7 +17,7 @@
 //! same gradient keeps its id from one plan to the next, and a gradient whose stops change
 //! gets a new one, which is one change to the background slot of the node that draws it.
 //!
-//! Images are drawn with the assets an [`ImageResolver`] names for their URLs. A URL it has
+//! Images are drawn with the assets an [`ResourceResolver`] names for their URLs. A URL it has
 //! no asset for, or any URL when there is no resolver, draws no picture and no brush. An
 //! `<img>` with no picture and with alt text draws what Chromium draws for an image it could
 //! not load: a [`PlanKind::BrokenImageIcon`] and its alt text as a [`PlanKind::Text`], in a
@@ -49,13 +49,15 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 use crate::html::NodeId;
-use crate::layout::image::{AssetId, ImageResolver};
+use crate::layout::image::{
+    AssetId, ResourceResolver, begin_plan, current_color_asset, inline_svg_asset,
+};
 use crate::layout::measure::{SpanRun, TextStyle};
 use crate::paint::display_list::{
     AnimatedProperty, Animation, BackgroundImage, BackgroundLayer, CanvasBackground, Corners,
-    DisplayList, GradientStop, ImageFallback, InputKind, MarkerSymbol, Matrix2D, NodeEntry,
-    Outline, Radius, Rect, Rgba, RunMarker, Sides, TextAlign, TextDecoration, TextRun, TileRepeat,
-    Transform2D, bounds_of,
+    DisplayList, GradientStop, ImageFallback, InputKind, MarkerSymbol, NodeEntry, Outline,
+    PlaneMap, Radius, Rect, Rgba, RunMarker, Sides, TextAlign, TextDecoration, TextRun, TileRepeat,
+    Transform2D, Transform3D,
 };
 
 /// How close two lengths must be to count as equal, in CSS pixels.
@@ -84,6 +86,9 @@ pub struct Plan {
     /// True when [`HtmlDom::plan`] reused the plan from the previous layout because
     /// [`HtmlDom::layout`] skipped recomputing an unchanged document.
     pub(crate) unchanged: bool,
+    /// The faces the document declares with `@font-face`, which the bridge builds font
+    /// lists against.
+    pub(crate) fonts: crate::layout::font_face::DeclaredFonts,
 }
 
 impl PartialEq for Plan {
@@ -247,6 +252,9 @@ pub struct PlanNode {
     /// listed. Each plays on the node's own value of the property it names, over the
     /// node's modifiers.
     pub animations: Vec<Animation>,
+    /// The resolved CSS `color` of an element container, used when a `color` animation plays
+    /// on the container so inheriting text children follow it.
+    pub color: Option<Rgba>,
     /// Back to front.
     pub children: Vec<PlanNode>,
 }
@@ -323,7 +331,7 @@ pub struct PlanText {
 pub struct PlanImage {
     /// The URL, as the display list records it.
     pub source: String,
-    /// What the application's [`ImageResolver`] named for the URL.
+    /// What the application's [`ResourceResolver`] named for the URL.
     pub asset: AssetId,
     /// Where the image is drawn, from the node's top-left corner, with `object-fit` and
     /// `object-position` applied. The image is stretched to exactly this rectangle. When it
@@ -381,6 +389,11 @@ pub enum PlanModifier {
     /// node. The node keeps the place and size layout gave it: this moves how it is drawn,
     /// and where a pointer lands on it, and nothing else.
     Transform(Transform2D),
+    /// Draws the node, and everything inside it, through a 4x4 matrix about a point of the
+    /// node, perspective included. Like [`PlanModifier::Transform`] it changes how the node
+    /// is drawn and where a pointer lands on it, and it takes that modifier's slot: a node
+    /// has one or the other.
+    Transform3D(Transform3D),
     /// The width a text run is laid out in. Its height is the renderer's.
     Width(f32),
     /// Applies to the node and everything inside it as one group: the group is composed
@@ -602,11 +615,12 @@ pub fn plan_from_with(list: &DisplayList, colours: &mut dyn ColourResolver) -> P
 pub fn plan_from_images(
     list: &DisplayList,
     colours: &mut dyn ColourResolver,
-    images: Option<&mut dyn ImageResolver>,
+    images: Option<&mut dyn ResourceResolver>,
 ) -> Plan {
     // Reborrowed so all three share the builder's one lifetime: a `&mut dyn` is invariant,
     // so the resolvers' own lifetimes cannot simply be shortened in place.
-    let images = images.map(|images| -> &mut dyn ImageResolver { &mut *images });
+    let images = images.map(|images| -> &mut dyn ResourceResolver { &mut *images });
+    begin_plan();
     Builder::new(list, &mut *colours, images).build()
 }
 
@@ -626,6 +640,8 @@ struct Slot {
     clip: Option<Rect>,
     /// The accumulated opacity of what is placed in it.
     opacity: f32,
+    /// The resolved CSS `color` of an element box, for `color` animations on containers.
+    color: Option<Rgba>,
     /// What the node itself draws, for the overlap test; `None` for containers that draw
     /// nothing.
     drawn: Option<Rect>,
@@ -637,7 +653,7 @@ struct Builder<'a> {
     entries: &'a [NodeEntry],
     canvas: Option<&'a CanvasBackground>,
     colours: &'a mut dyn ColourResolver,
-    images: Option<&'a mut dyn ImageResolver>,
+    images: Option<&'a mut dyn ResourceResolver>,
     brushes: BTreeMap<BrushId, Brush>,
     by_node: HashMap<NodeId, usize>,
     /// Per entry: what it and every box inside it draw.
@@ -660,7 +676,7 @@ impl<'a> Builder<'a> {
     fn new(
         list: &'a DisplayList,
         colours: &'a mut dyn ColourResolver,
-        images: Option<&'a mut dyn ImageResolver>,
+        images: Option<&'a mut dyn ResourceResolver>,
     ) -> Self {
         let entries = &list.entries[..];
         let by_node: HashMap<NodeId, usize> = entries
@@ -675,12 +691,7 @@ impl<'a> Builder<'a> {
             .map(|(index, entry)| {
                 let bounds = drawn_bounds(entry)?;
                 Some(match worlds[index] {
-                    Some(world) => bounds_of(&[
-                        world.apply(bounds.x, bounds.y),
-                        world.apply(bounds.right(), bounds.y),
-                        world.apply(bounds.right(), bounds.bottom()),
-                        world.apply(bounds.x, bounds.bottom()),
-                    ]),
+                    Some(world) => world.bounds(&bounds),
                     None => bounds,
                 })
             })
@@ -713,6 +724,7 @@ impl<'a> Builder<'a> {
             origin: (0.0, 0.0),
             clip: None,
             opacity: 1.0,
+            color: None,
             drawn: None,
             subtree_drawn: None,
         };
@@ -766,6 +778,7 @@ impl<'a> Builder<'a> {
             canvas: self.canvas.map(|canvas| canvas.source),
             revision: 0,
             unchanged: false,
+            fonts: Default::default(),
         }
     }
 
@@ -819,7 +832,7 @@ impl<'a> Builder<'a> {
     fn is_transformed(&self, node: NodeId) -> bool {
         self.by_node
             .get(&node)
-            .is_some_and(|&at| self.entries[at].transform.is_some())
+            .is_some_and(|&at| self.entries[at].is_transformed())
     }
 
     /// Whether anything placed after the end of `container`'s subtree, in tree order,
@@ -920,6 +933,8 @@ impl<'a> Builder<'a> {
         ];
         if let Some(transform) = &entry.transform {
             modifiers.push(PlanModifier::Transform(transform.clone()));
+        } else if let Some(transform) = &entry.transform_3d {
+            modifiers.push(PlanModifier::Transform3D(transform.clone()));
         }
         // The entry's opacity includes every ancestor's; the container already applies
         // the part that belongs to them.
@@ -942,6 +957,10 @@ impl<'a> Builder<'a> {
             modifiers.push(PlanModifier::Clip);
         }
 
+        let node_color = Some(
+            self.colours
+                .resolve(entry.node, ColourUse::Text, entry.color),
+        );
         let node = self.push(
             container,
             Slot {
@@ -957,6 +976,7 @@ impl<'a> Builder<'a> {
                     provided_clip
                 },
                 opacity: entry.opacity,
+                color: node_color,
                 drawn: self.drawn[index],
                 ..Slot::default()
             },
@@ -977,7 +997,7 @@ impl<'a> Builder<'a> {
             // bounds. Beside the box in its container, it is not clipped by the box, and
             // it is drawn after everything inside the box. A transformed box carries it
             // inside, so that it moves with the box.
-            let (target, origin, alpha) = if entry.transform.is_some() {
+            let (target, origin, alpha) = if entry.is_transformed() {
                 (node, (rect.x, rect.y), 1.0)
             } else if provided_opacity > 0.0 {
                 (container, (ox, oy), entry.opacity / provided_opacity)
@@ -1312,16 +1332,24 @@ impl<'a> Builder<'a> {
     }
 
     /// The image of an `<img>`, when the resolver names an asset for it, and its broken-image
-    /// icon and alt text when it names none and the image has alt text to show.
+    /// icon and alt text when it names none and the image has alt text to show. An inline
+    /// `<svg>` is drawn from its own markup, with no resolver.
     fn add_image(&mut self, entry: &NodeEntry, content: usize) {
         let Some(image) = entry.image.as_ref() else {
             return;
         };
-        let Some(asset) = self
-            .images
-            .as_mut()
-            .and_then(|images| images.resolve(&image.source))
-        else {
+        // An SVG the resolver hands over as source is drawn in the element's `color` wherever
+        // it says `currentColor`; any other image is the asset the resolver names.
+        let asset = match image.inline_svg.as_deref() {
+            Some(markup) => Some(inline_svg_asset(markup, image.color)),
+            None => self.images.as_mut().and_then(|images| {
+                images
+                    .svg(&image.source)
+                    .and_then(|svg| current_color_asset(svg, image.color))
+                    .or_else(|| images.resolve(&image.source))
+            }),
+        };
+        let Some(asset) = asset else {
             if let Some(fallback) = image.fallback.as_ref() {
                 self.add_image_fallback(entry.node, image.content_rect, fallback, content);
             }
@@ -1521,9 +1549,10 @@ impl<'a> Builder<'a> {
             .spans
             .iter()
             .map(|span| SpanRun {
-                color: span
-                    .color
-                    .map(|colour| self.colours.resolve(run.owner, ColourUse::Text, colour)),
+                color: span.color.map(|colour| {
+                    self.colours
+                        .resolve(span.owner.unwrap_or(run.owner), ColourUse::Text, colour)
+                }),
                 ..span.clone()
             })
             .collect();
@@ -1644,6 +1673,7 @@ impl<'a> Builder<'a> {
             kind,
             modifiers: source.modifiers.clone(),
             animations: self.animated.get(&source.key).cloned().unwrap_or_default(),
+            color: source.color,
             children,
         }
     }
@@ -1795,14 +1825,14 @@ fn drawn_bounds(entry: &NodeEntry) -> Option<Rect> {
     }
 }
 
-/// For each entry, the matrix that carries a point of the untransformed layout to where it
+/// For each entry, the map that carries a point of the untransformed layout to where it
 /// is drawn: the transforms of the entry and of every box around it, outermost applied
 /// last. `None` for an entry nothing transforms.
 fn world_matrices(
     entries: &[NodeEntry],
     by_node: &HashMap<NodeId, usize>,
-) -> Vec<Option<Matrix2D>> {
-    if entries.iter().all(|entry| entry.transform.is_none()) {
+) -> Vec<Option<PlaneMap>> {
+    if !entries.iter().any(NodeEntry::is_transformed) {
         return vec![None; entries.len()];
     }
     entries
@@ -1821,13 +1851,13 @@ fn world_matrices(
                 chain.push(&entries[at]);
                 parent = entries[at].parent;
             }
-            let mut world = Matrix2D::IDENTITY;
+            let mut world = PlaneMap::IDENTITY;
             let mut any = false;
             // From the outermost box in: each box's own transform applies first to what is
             // inside it, so the outer ones multiply on the left.
             for above in chain.iter().rev() {
-                if let Some(transform) = &above.transform {
-                    world = world.times(&transform.in_document(&above.rect));
+                if let Some(map) = above.drawn_map() {
+                    world = world.times(&map);
                     any = true;
                 }
             }
@@ -1884,7 +1914,9 @@ fn slots(modifiers: &[PlanModifier]) -> Vec<(ModifierSlot, &PlanModifier)> {
             let slot = match modifier {
                 PlanModifier::Offset { .. } => ModifierSlot::Offset,
                 PlanModifier::RequiredSize { .. } => ModifierSlot::RequiredSize,
-                PlanModifier::Transform(_) => ModifierSlot::Transform,
+                PlanModifier::Transform(_) | PlanModifier::Transform3D(_) => {
+                    ModifierSlot::Transform
+                }
                 PlanModifier::Width(_) => ModifierSlot::Width,
                 PlanModifier::Alpha(_) => ModifierSlot::Alpha,
                 PlanModifier::Shape { .. } => ModifierSlot::Shape,

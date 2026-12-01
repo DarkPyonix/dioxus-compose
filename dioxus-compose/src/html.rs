@@ -13,7 +13,7 @@
 //!
 //! Nothing is fetched. An `<img src>` or a CSS `url()` is recorded as written, resolved
 //! against the document's base URL when there is one, and what it draws is up to the
-//! application's [`ImageResolver`]: it names the asset for a URL when the plan is built,
+//! application's [`ResourceResolver`]: it names the asset for a URL when the plan is built,
 //! and may tell layout an image's natural size. Without one, an image draws nothing.
 //!
 //! Text is sized by a [`TextMeasurer`], so the engine that draws the text can also be the
@@ -26,8 +26,13 @@
 //!
 //! CSS `transform` is carried as a 2D matrix about `transform-origin` on the entry
 //! ([`NodeEntry::transform`]) and as a modifier of the plan node ([`PlanModifier::Transform`]);
-//! a pointer is hit-tested against the transformed shape. 3D transforms are left out, and
-//! named in [`DisplayList::skipped_transforms`]. A CSS transition or `@keyframes` animation
+//! a pointer is hit-tested against the transformed shape. A 3D transform is one 4x4 matrix
+//! with its perspective inside it ([`NodeEntry::transform_3d`],
+//! [`PlanModifier::Transform3D`]), with `backface-visibility` beside it, and is hit-tested
+//! the same way. `transform-style: preserve-3d` is drawn flat, and the elements that ask
+//! for it are named in [`DisplayList::flattened_spaces`]. A motion of `transform` that
+//! passes through a 3D transform is played as 4x4 matrices
+//! ([`AnimatedValue::Transform3D`]). A CSS transition or `@keyframes` animation
 //! of `opacity`, `transform` or `background-color` is described for the renderer to play
 //! ([`TransitionStart`], [`NodeEntry::animations`]), and one that changes layout is ticked by
 //! the Host ([`HtmlDom::set_time`], [`HtmlDom::needs_frames`], [`HtmlDom::tick`]).
@@ -77,12 +82,12 @@ mod scroll;
 pub type NodeId = usize;
 
 pub use crate::dom::{
-    AppRegion, ClipboardEventData, Cursor, HtmlConfig, HtmlDom, KeyInput, PointerInput,
-    PointerKind, PointerSubscription, PointerType, ScrollPosition, TransitionEventData,
-    UserSelect, WheelMode, element_by_id,
+    AppRegion, ClipboardEventData, Cursor, DialogElement, HtmlConfig, HtmlDom, KeyInput,
+    PointerInput, PointerKind, PointerSubscription, PointerType, ScrollPosition,
+    TransitionEventData, UserSelect, WheelMode, element_by_id,
 };
 pub use crate::html_widget::{WidgetView, WidgetViewProps};
-pub use crate::layout::image::{AssetId, ImageResolver, ImageSize};
+pub use crate::layout::image::{AssetId, ImageSize, ResourceResolver};
 pub use crate::layout::measure::{
     OverflowWrap, ParleyMeasurer, SpanRun, TextLineHeight, TextMeasureRequest, TextMeasurer,
     TextMetrics, TextStyle, TextWhiteSpace, WhiteSpaceCollapse, WidthConstraint, WordBreak,
@@ -94,11 +99,11 @@ pub use crate::paint::bridge::{
 pub use crate::paint::display_list::{
     AnimatedProperty, AnimatedValue, Animation, BackgroundImage, BackgroundLayer, Border,
     BorderLine, BoxShadow, CanvasBackground, Corners, DisplayList, DisplayListDiff, Easing,
-    FillMode, GradientStop, ImageFallback, InputField, InputKind, Iterations, Keyframe,
-    LinearGradient, MarkerShape, MarkerSymbol, Matrix2D, NodeEntry, ObjectFit, Outline,
-    PlayDirection, RadialGradient, Radius, Rect, ReplacedImage, Rgba, RunMarker, ScrollContainer,
-    Sides, SkippedTransform, StepPosition, TextAlign, TextDecoration, TextRun, TileRepeat,
-    Transform2D, TransformFunction, TransitionStart,
+    FillMode, FlattenedSpace, GradientStop, ImageFallback, InputField, InputKind, Iterations,
+    Keyframe, LinearGradient, MarkerShape, MarkerSymbol, Matrix2D, Matrix3D, NodeEntry, ObjectFit,
+    Outline, PlaneMap, PlayDirection, RadialGradient, Radius, Rect, ReplacedImage, Rgba, RunMarker,
+    ScrollContainer, Sides, SkippedTransform, StepPosition, TextAlign, TextDecoration, TextRun,
+    TileRepeat, Transform2D, Transform3D, TransformFunction, TransformFunction3D, TransitionStart,
 };
 pub use crate::paint::plan::{
     BorderSide, Brush, BrushId, ColourResolver, ColourUse, LiteralColours, ModifierSlot, Plan,
@@ -111,7 +116,7 @@ pub use motion_events::{
     onanimationcancel, ontransitioncancel, ontransitionrun, ontransitionstart, transition,
 };
 pub use runtime::{HtmlRuntime, launch, runtime_for};
-pub(crate) use runtime::{css_extent, page_zoom};
+pub(crate) use runtime::{css_extent, page_zoom, set_frame_time};
 
 /// Adds the user-agent rules this crate relies on for form controls to a document that
 /// did not come from an [`HtmlDom`]: a `<select>` is a box of its own, and its options are
@@ -143,7 +148,7 @@ pub fn layout_document(doc: &mut BaseDocument, measurer: &mut dyn TextMeasurer) 
 pub fn layout_document_with(
     doc: &mut BaseDocument,
     measurer: &mut dyn TextMeasurer,
-    images: Option<&mut dyn ImageResolver>,
+    images: Option<&mut dyn ResourceResolver>,
     base_url: Option<&str>,
 ) -> DisplayList {
     let mut lookup = image::ImageLookup::new(images, base_url);
@@ -152,7 +157,8 @@ pub fn layout_document_with(
     // A bare document has no page behind it to listen.
     layout::set_listening(Default::default());
     let texts = layout::run_layout(doc, measurer);
-    build::build_display_list(doc, &texts, &mut lookup, None)
+    let no_scroll = std::collections::HashMap::new();
+    build::build_display_list(doc, &texts, &mut lookup, None, &no_scroll)
 }
 
 /// What an app needs in scope to write `rsx!` with HTML elements.
@@ -162,9 +168,9 @@ pub fn layout_document_with(
 /// takes one or the other.
 pub mod prelude {
     pub use super::{
-        AssetId, ClipboardEventData, HtmlConfig, HtmlDom, ImageResolver, ImageSize, KeyInput,
-        TransitionEventData, WidgetView, launch, onanimationcancel, ontransitioncancel,
-        ontransitionrun, ontransitionstart, transition,
+        AssetId, ClipboardEventData, DialogElement, HtmlConfig, HtmlDom, ImageSize, KeyInput,
+        ResourceResolver, TransitionEventData, WidgetView, launch, onanimationcancel,
+        ontransitioncancel, ontransitionrun, ontransitionstart, transition,
     };
     pub use crate::hooks::use_zoom;
     pub use compose_rust::{Zoom, ZoomHandle};
