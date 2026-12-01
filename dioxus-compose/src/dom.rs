@@ -664,6 +664,7 @@ impl HtmlDom {
                 .expect("checked `self.current.is_some()` above");
         }
         self.last_layout_now = Some(self.now);
+        let style_span = frame_phase!(StyleResolve);
         let stylesheet_dirty = std::mem::take(&mut self.state.stylesheet_dirty);
         if stylesheet_dirty || viewport_changed {
             self.forget_author_styles();
@@ -737,6 +738,8 @@ impl HtmlDom {
             resolve_styles(&mut self.doc, now + f64::from(scan.horizon + SETTLE_MARGIN));
             self.layout_state.invalidate_all();
         }
+        frame_phase_end!(style_span);
+        let layout_span = frame_phase!(Layout);
         apply_natural_sizes(&mut self.doc, &mut lookup);
         let listening = self
             .state
@@ -791,6 +794,8 @@ impl HtmlDom {
         } else {
             0
         };
+        frame_phase_end!(layout_span);
+        let _list_span = frame_phase!(DisplayList);
         let scroll_offsets: HashMap<NodeId, (f32, f32)> = self
             .scrolls
             .borrow()

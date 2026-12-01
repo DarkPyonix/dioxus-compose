@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+### `frame-phases`: where the Host's frame time goes
+
+A new feature, off by default, times each Host frame phase by phase: the event handler, the
+VirtualDom, style resolution, layout, the display list, the plan, encoding the records,
+closing the batch, `poll_work`, and the time spent waiting in the renderer's measure calls,
+with the measure calls, records and bytes each frame sends. The phases do not overlap, so
+they add up to no more than the whole frame. `dioxus_compose::frame_phases::take()` returns
+per-phase totals, min, max, p50, p90 and p99; `dump()` writes them as JSON to
+`DXC_FRAME_PHASES_OUT` (or standard error), and `DXC_FRAME_PHASES_EVERY=<n>` writes them
+every `n` frames without changing the application. Without the feature the module does not
+exist and nothing is timed.
+
 ### HTML: `@font-face` fonts are registered and drawn
 
 A font declared with `@font-face` in any of the document's stylesheets is registered with the
