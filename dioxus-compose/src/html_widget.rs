@@ -521,7 +521,12 @@ pub(crate) fn refresh(owner: u32, width: f32) -> Vec<NodeId> {
             return Vec::new();
         };
         let mut results = Vec::new();
-        if asker.measure(&mut requests, &mut results).is_err() {
+        let asked = {
+            frame_measure_call!(tokens.len());
+            let _wait = frame_phase!(MeasureWait);
+            asker.measure(&mut requests, &mut results)
+        };
+        if asked.is_err() {
             return Vec::new();
         }
         let mut changed = Vec::new();
