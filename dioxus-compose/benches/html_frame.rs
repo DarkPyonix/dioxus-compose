@@ -11,7 +11,12 @@
 //! 3. `display_list_diff`: `DisplayList::diff_from` the previous frame's list;
 //! 4. `plan`: `plan_from` turns the list into drawing elements;
 //! 5. `plan_diff`: `diff` against the previous frame's plan, which is what crosses to the
-//!    renderer.
+//!    renderer;
+//! 6. `bridge_apply`: `PlanBridge::apply`, which turns the plan into the records the
+//!    renderer gets, asking the document about clicks, keys, semantics and the pointer.
+//!    Only the scenarios built on an `HtmlDom` have a bridge, so only they time it. The
+//!    plan it is handed is the document's own (`HtmlDom::plan`), built outside the timed
+//!    stage and taken out of the total.
 //!
 //! `total` is the frame from start to end, including dropping the previous frame's list
 //! and plan. Each stage is its own Criterion benchmark, timed inside full frames, so the
@@ -59,10 +64,12 @@ use std::time::{Duration, Instant};
 use blitz_dom::{BaseDocument, LocalName, Namespace, QualName};
 use blitz_traits::shell::{ColorScheme, Viewport};
 use criterion::{Criterion, criterion_group, criterion_main};
+use dioxus_compose::Batch;
 use dioxus_compose::html::prelude::*;
 use dioxus_compose::html::{
-    DisplayList, DisplayListDiff, NodeId, Plan, PlanChange, TextLineHeight, TextMeasureRequest,
-    TextMeasurer, TextMetrics, diff, layout_document, plan_from,
+    DisplayList, DisplayListDiff, LiteralColours, NodeId, Plan, PlanBridge, PlanChange,
+    TextLineHeight, TextMeasureRequest, TextMeasurer, TextMetrics, diff, layout_document,
+    plan_from,
 };
 use dioxus_core::ScopeId;
 
@@ -89,6 +96,7 @@ struct FrameTimes {
     display_list_diff: Duration,
     plan: Duration,
     plan_diff: Duration,
+    bridge_apply: Duration,
     total: Duration,
 }
 
@@ -120,7 +128,7 @@ struct Stage {
     time: fn(&FrameTimes) -> Duration,
 }
 
-const STAGE_COUNT: usize = 6;
+const STAGE_COUNT: usize = 7;
 
 const STAGES: [Stage; STAGE_COUNT] = [
     Stage {
@@ -144,6 +152,10 @@ const STAGES: [Stage; STAGE_COUNT] = [
         time: |times| times.plan_diff,
     },
     Stage {
+        name: "bridge_apply",
+        time: |times| times.bridge_apply,
+    },
+    Stage {
         name: "total",
         time: |times| times.total,
     },
@@ -154,7 +166,54 @@ trait Frames {
     /// Whether a frame starts with a change. Without one, `apply` is always zero and is not
     /// benchmarked.
     fn changes_something(&self) -> bool;
+    /// Whether a frame ends in `PlanBridge::apply`. Without a bridge, `bridge_apply` is
+    /// always zero and is not benchmarked.
+    fn applies_bridge(&self) -> bool {
+        false
+    }
     fn frame(&mut self) -> (FrameTimes, Sent);
+}
+
+/// The bridge of a scenario built on an `HtmlDom`, and the batch it writes into.
+struct Bridged {
+    bridge: PlanBridge,
+    batch: Batch,
+}
+
+impl Bridged {
+    /// A bridge that has already sent the document's first plan.
+    fn new(dom: &mut HtmlDom) -> Self {
+        let mut bridged = Self {
+            bridge: PlanBridge::new(),
+            batch: Batch::new(),
+        };
+        bridged.apply(dom);
+        bridged
+    }
+
+    /// Hands the bridge the plan of the document's last layout and returns how long
+    /// `apply` took. Building the plan is not part of it.
+    fn apply(&mut self, dom: &mut HtmlDom) -> Duration {
+        let plan = dom
+            .plan(&mut LiteralColours)
+            .expect("the document was laid out");
+        self.batch.begin();
+        let started = Instant::now();
+        self.bridge
+            .apply(plan, (APP_WIDTH, APP_HEIGHT), &*dom, &mut self.batch);
+        let applied = Instant::now();
+        drop(black_box(self.batch.finish()));
+        applied - started
+    }
+
+    /// Adds the bridge's stage to a frame that `Downstream::finish` timed. What the
+    /// bridge needs that is not its own work (the plan, closing the batch) is left out of
+    /// the total.
+    fn finish_frame(&mut self, dom: &mut HtmlDom, times: &mut FrameTimes) {
+        let applied = self.apply(dom);
+        times.bridge_apply = applied;
+        times.total += applied;
+    }
 }
 
 /// The diff and plan stages, shared by every scenario: everything after the display list.
@@ -420,6 +479,7 @@ impl TextMeasurer for FixedAdvance {
 struct AppFrames {
     dom: HtmlDom,
     downstream: Downstream,
+    bridged: Bridged,
 }
 
 impl AppFrames {
@@ -432,9 +492,11 @@ impl AppFrames {
         };
         let mut dom = HtmlDom::with_config(list_of_rows, config);
         let list = dom.layout(APP_WIDTH, APP_HEIGHT, 1.0).clone();
+        let bridged = Bridged::new(&mut dom);
         Self {
             dom,
             downstream: Downstream::new(list),
+            bridged,
         }
     }
 }
@@ -445,6 +507,10 @@ impl Frames for AppFrames {
     }
 
     fn changes_something(&self) -> bool {
+        true
+    }
+
+    fn applies_bridge(&self) -> bool {
         true
     }
 
@@ -468,6 +534,7 @@ impl Frames for AppFrames {
         };
         let (mut times, sent) = self.downstream.finish(list, started, times);
         times.total -= copied - laid_out;
+        self.bridged.finish_frame(&mut self.dom, &mut times);
         (times, sent)
     }
 }
@@ -514,6 +581,7 @@ fn rows_under_a_meter() -> Element {
 struct TickedFrames {
     dom: HtmlDom,
     downstream: Downstream,
+    bridged: Bridged,
     seconds: f64,
 }
 
@@ -528,9 +596,11 @@ impl TickedFrames {
         let mut dom = HtmlDom::with_config(rows_under_a_meter, config);
         dom.set_time(0.0);
         let list = dom.layout(APP_WIDTH, APP_HEIGHT, 1.0).clone();
+        let bridged = Bridged::new(&mut dom);
         Self {
             dom,
             downstream: Downstream::new(list),
+            bridged,
             seconds: 0.0,
         }
     }
@@ -544,6 +614,9 @@ impl TickedFrames {
         self.seconds += FRAME_SECONDS;
         self.dom.set_time(self.seconds);
         self.dom.layout(APP_WIDTH, APP_HEIGHT, 1.0);
+        // The bridge sees every layout, as the Host's does, so a timed frame never
+        // carries the restart's changes.
+        self.bridged.apply(&mut self.dom);
         assert!(
             self.dom.needs_frames(),
             "a width transition that has just started is ticked by the Host"
@@ -559,6 +632,10 @@ impl Frames for TickedFrames {
     /// The change is the clock, which `layout` is handed: there is no separate `apply`.
     fn changes_something(&self) -> bool {
         false
+    }
+
+    fn applies_bridge(&self) -> bool {
+        true
     }
 
     fn frame(&mut self) -> (FrameTimes, Sent) {
@@ -589,6 +666,7 @@ impl Frames for TickedFrames {
         };
         let (mut times, sent) = self.downstream.finish(list, started, times);
         times.total -= copied - laid_out;
+        self.bridged.finish_frame(&mut self.dom, &mut times);
         (times, sent)
     }
 }
@@ -628,6 +706,9 @@ fn bench_frames(criterion: &mut Criterion, frames: &mut dyn Frames) {
         if stage.name == "apply" && !frames.changes_something() {
             continue;
         }
+        if stage.name == "bridge_apply" && !frames.applies_bridge() {
+            continue;
+        }
         group.bench_function(stage.name, |bencher| {
             bencher.iter_custom(|iterations| {
                 let mut spent = Duration::ZERO;
@@ -652,6 +733,9 @@ fn print_p99(frames: &mut dyn Frames, samples: usize) {
     let mut total = 0;
     for (stage, recorded) in STAGES.iter().zip(&mut by_stage) {
         if stage.name == "apply" && !frames.changes_something() {
+            continue;
+        }
+        if stage.name == "bridge_apply" && !frames.applies_bridge() {
             continue;
         }
         let value = p99(recorded);
