@@ -705,6 +705,12 @@ impl PlanBridge {
         self.apply_diffed(plan, None, viewport, clicks, batch);
     }
 
+    /// The layout revision of the plan this bridge was handed last, `None` before the first.
+    /// A plan made outside an [`HtmlDom`](crate::html::HtmlDom) has revision `0`.
+    pub fn applied_revision(&self) -> Option<u64> {
+        self.previous.as_ref().map(|plan| plan.revision)
+    }
+
     /// [`PlanBridge::apply`] for a frame that has already diffed its plan: `changes` is
     /// [`diff`](crate::paint::plan::diff) of the plan this bridge was handed last and
     /// `plan`, so the bridge does not compare every node of the two plans a second time.

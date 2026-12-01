@@ -106,9 +106,10 @@ pub use crate::paint::display_list::{
     TileRepeat, Transform2D, Transform3D, TransformFunction, TransformFunction3D, TransitionStart,
 };
 pub use crate::paint::plan::{
-    BorderSide, Brush, BrushId, ColourResolver, ColourUse, LiteralColours, ModifierSlot, Plan,
-    PlanChange, PlanDropdown, PlanImage, PlanKey, PlanKind, PlanModifier, PlanNode, PlanText,
-    PlanTextField, diff, plan_from, plan_from_images, plan_from_with,
+    BorderSide, Brush, BrushId, ColourResolver, ColourUse, IncrementalPlan, LiteralColours,
+    ModifierSlot, Plan, PlanChange, PlanDropdown, PlanImage, PlanKey, PlanKind, PlanModifier,
+    PlanNode, PlanStats, PlanText, PlanTextField, diff, plan_from, plan_from_images,
+    plan_from_with,
 };
 pub use blitz_dom::BaseDocument;
 pub use blitz_traits::shell::ColorScheme;

@@ -61,7 +61,7 @@ use crate::paint::display_list::{
 use crate::paint::motion::{
     MotionState, Playing, SETTLE_MARGIN, Scan, rewrite_reduced_motion, transitions,
 };
-use crate::paint::plan::{ColourResolver, Plan, plan_from_images};
+use crate::paint::plan::{ColourResolver, IncrementalPlan, Plan, PlanChange, plan_from_images};
 pub use pointer::{
     AppRegion, Cursor, PointerInput, PointerKind, PointerSubscription, PointerType, UserSelect,
     WheelMode,
@@ -304,8 +304,17 @@ pub struct HtmlDom {
     layout_state: LayoutState,
     /// Incremented each time `layout_at` recomputes the display list.
     layout_revision: u64,
+    /// The layout revision of the list in `previous`.
+    previous_revision: u64,
     /// The `(layout_revision, plan)` cached from the last `HtmlDom::plan` call.
     cached_plan: Option<(u64, Plan)>,
+    /// Plans each list with literal colours from the plan of the list before it.
+    planner: IncrementalPlan,
+    /// The layout revision the planner's plan was made for.
+    planned_revision: Option<u64>,
+    /// The revision of the plan the planner's plan was made from, while its changes from
+    /// that plan have not been taken.
+    planned_from: Option<u64>,
     /// What the last layout may have changed in the answers a [`ClickTargets`] gives
     /// (listeners, clicks, keys, semantics, cursor, user-select). Holds only for a bridge
     /// whose previous plan was made at `layout_revision` `from`.
@@ -435,7 +444,11 @@ impl HtmlDom {
             zoom: 1.0,
             layout_state: LayoutState::default(),
             layout_revision: 0,
+            previous_revision: 0,
             cached_plan: None,
+            planner: IncrementalPlan::new(),
+            planned_revision: None,
+            planned_from: None,
             answers_changed: AnswersChanged::default(),
             focus_requests: Rc::default(),
             dialog_requests: Rc::default(),
@@ -663,6 +676,7 @@ impl HtmlDom {
             && self.current.is_some()
         {
             self.previous = self.current.clone();
+            self.previous_revision = self.layout_revision;
             return self
                 .current
                 .as_ref()
@@ -895,6 +909,7 @@ impl HtmlDom {
         }
         self.report_skipped(&list);
         self.previous = self.current.replace(list);
+        self.previous_revision = self.layout_revision;
         self.answers_changed.from = Some(self.layout_revision);
         self.layout_revision += 1;
         self.send_resizes();
@@ -1020,17 +1035,54 @@ impl HtmlDom {
             .images
             .as_deref_mut()
             .map(|images| images as &mut dyn ResourceResolver);
-        let mut plan = plan_from_images(list, colours, images);
+        let mut plan = if colours.is_literal() {
+            // The planner's last plan is of the list in `previous` exactly when it was made
+            // at that list's revision; then only what changed between the two is planned.
+            let from = self.planned_revision;
+            match (&self.previous, from) {
+                (Some(previous), Some(from)) if from == self.previous_revision => {
+                    let list_diff = list.diff_from(previous);
+                    self.planner.update(list, &list_diff, colours, images);
+                }
+                _ => self.planner.rebuild(list, colours, images),
+            }
+            self.planned_revision = Some(self.layout_revision);
+            self.planned_from = from;
+            self.planner
+                .plan()
+                .expect("the planner was just handed a list")
+                .clone()
+        } else {
+            plan_from_images(list, colours, images)
+        };
         plan.fonts = self.font_faces.families().clone();
         plan.revision = self.layout_revision;
         self.cached_plan = Some((self.layout_revision, plan.clone()));
         Some(plan)
     }
 
+    /// What changed from the plan of layout revision `from` to the plan of revision `to`,
+    /// when the last [`HtmlDom::plan`] with [`LiteralColours`](crate::html::LiteralColours)
+    /// made the one from the other and its changes have not been taken yet: [`diff`] of the
+    /// two plans, made from what the planner placed again rather than by comparing every
+    /// node. `None` otherwise, and the caller diffs the plans itself.
+    ///
+    /// [`diff`]: crate::paint::plan::diff
+    pub fn take_plan_changes(&mut self, from: u64, to: u64) -> Option<Vec<PlanChange>> {
+        if self.planned_from != Some(from) || self.planned_revision != Some(to) {
+            return None;
+        }
+        self.planned_from = None;
+        self.planner.changes()
+    }
+
     /// Replaces the resource resolver; the next layout and plan use it.
     pub fn set_resource_resolver(&mut self, images: Option<Box<dyn ResourceResolver>>) {
         self.images = images;
         self.cached_plan = None;
+        self.planner = IncrementalPlan::new();
+        self.planned_revision = None;
+        self.planned_from = None;
         self.state.dirty = true;
         self.state.tree_dirty = true;
         self.layout_state.invalidate_all();
