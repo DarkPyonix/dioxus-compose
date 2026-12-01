@@ -50,7 +50,7 @@ use crate::layout::image::{ImageLookup, ResourceResolver, UNRESOLVED_BASE, apply
 use crate::layout::measure::TextMeasurer;
 use crate::layout::renderer_measure::RendererMeasurer;
 use crate::layout::{
-    LayoutState, local, resolve_styles, resolve_styles_incremental, run_layout,
+    LayoutState, flush_node_alone, local, resolve_styles, resolve_styles_incremental, run_layout,
     run_layout_incremental,
 };
 use crate::paint::bridge::ClickTargets;
@@ -304,6 +304,9 @@ pub struct HtmlDom {
     layout_state: LayoutState,
     /// Incremented each time `layout_at` recomputes the display list.
     layout_revision: u64,
+    /// What the last layout touched, counted in nodes.
+    #[cfg(feature = "frame-phases")]
+    layout_work: crate::layout::LayoutWork,
     /// The layout revision of the list in `previous`.
     previous_revision: u64,
     /// The `(layout_revision, plan)` cached from the last `HtmlDom::plan` call.
@@ -444,6 +447,8 @@ impl HtmlDom {
             zoom: 1.0,
             layout_state: LayoutState::default(),
             layout_revision: 0,
+            #[cfg(feature = "frame-phases")]
+            layout_work: crate::layout::LayoutWork::default(),
             previous_revision: 0,
             cached_plan: None,
             planner: IncrementalPlan::new(),
@@ -618,6 +623,14 @@ impl HtmlDom {
         self.layout_revision
     }
 
+    /// How many nodes the last call to [`HtmlDom::layout`] or [`HtmlDom::tick`] restyled
+    /// and laid out. Zero for a call that found nothing to do. Only with the
+    /// `frame-phases` feature.
+    #[cfg(feature = "frame-phases")]
+    pub fn last_layout_work(&self) -> crate::frame_phases::LayoutWork {
+        self.layout_work
+    }
+
     /// Marks `node` as having changed its intrinsic style/size (such as an embedded widget
     /// measured by the renderer) so the next [`HtmlDom::layout`] recomputes its box and
     /// ancestors.
@@ -645,6 +658,11 @@ impl HtmlDom {
     }
 
     fn layout_at(&mut self, width: f32, height: f32, scale: f32, ticked: bool) -> &DisplayList {
+        #[cfg(feature = "frame-phases")]
+        {
+            crate::layout::reset_work();
+            self.layout_work = crate::layout::LayoutWork::default();
+        }
         let viewport_changed = self.set_viewport(width, height, scale);
         let dirty = std::mem::take(&mut self.state.dirty);
         let tree_dirty = std::mem::take(&mut self.state.tree_dirty);
@@ -683,6 +701,22 @@ impl HtmlDom {
                 .expect("checked `self.current.is_some()` above");
         }
         self.last_layout_now = Some(self.now);
+        // While the Host ticks a motion, a layout whose one cause is the clock is a tick,
+        // whichever entry point asked for it: the runtime moves the clock with `set_time`
+        // and calls `layout`. A tick knows the motion is still running from the deadline
+        // its start set, and has no need to look a moment ahead to find out, which would
+        // resolve the document twice more.
+        let clock_only = !unsettled
+            && !dirty
+            && !tree_dirty
+            && dirty_nodes.is_empty()
+            && dirty_children_nodes.is_empty()
+            && dirty_style_nodes.is_empty()
+            && !viewport_changed
+            && !pointer_restyle
+            && !self.state.stylesheet_dirty
+            && !self.state.listeners_dirty;
+        let ticked = ticked || (clock_only && self.motion.ticking);
         // Only a layout whose one cause is the clock, or a change to styles that are not
         // inherited on particular elements, leaves the answers of every other element as
         // they were. Anything else (a node, an attribute or a listener added or taken away,
@@ -912,6 +946,10 @@ impl HtmlDom {
         self.previous_revision = self.layout_revision;
         self.answers_changed.from = Some(self.layout_revision);
         self.layout_revision += 1;
+        #[cfg(feature = "frame-phases")]
+        {
+            self.layout_work = crate::layout::work();
+        }
         self.send_resizes();
         self.current
             .as_ref()
@@ -2144,23 +2182,35 @@ impl AnswersChanged {
 }
 
 /// Whether any box that declares a motion of layout changes its style in the next moment.
-/// Resolves the document a thousandth of a second on, which a motion that is running shows
+/// Resolves the styles a thousandth of a second on, which a motion that is running shows
 /// and one that is not does not.
+///
+/// Only stylo's restyle runs, which restyles the elements that animate and nothing else,
+/// and only the boxes that declare a motion have their layout styles brought up to date
+/// to be compared. Running blitz-dom's whole resolve here instead rebuilt every box and
+/// dropped every cached layout in the document, so the layout after it started over.
 fn layout_moves(doc: &mut BaseDocument, scan: &Scan, now: f64) -> bool {
-    let before: Vec<_> = scan
-        .layout_nodes
-        .iter()
-        .map(|&id| doc.get_node(id).map(|node| node.style.clone()))
-        .collect();
-    resolve_styles(doc, now + 0.001);
-    let after: Vec<_> = scan
-        .layout_nodes
-        .iter()
-        .map(|&id| doc.get_node(id).map(|node| node.style.clone()))
-        .collect();
-    // The probe is not the frame: put the document back at the frame's own time.
-    resolve_styles(doc, now);
+    let before = layout_styles(doc, &scan.layout_nodes);
+    doc.resolve_stylist(now + 0.001);
+    let after = layout_styles(doc, &scan.layout_nodes);
+    // The probe is not the frame: put the styles back at the frame's own time.
+    doc.resolve_stylist(now);
+    layout_styles(doc, &scan.layout_nodes);
     before != after
+}
+
+/// The layout style of each of `nodes`, flushed from its computed style first.
+fn layout_styles(
+    doc: &mut BaseDocument,
+    nodes: &[NodeId],
+) -> Vec<Option<taffy::Style<blitz_dom::Atom>>> {
+    nodes
+        .iter()
+        .map(|&id| {
+            flush_node_alone(doc, id);
+            doc.get_node(id).map(|node| node.style.clone())
+        })
+        .collect()
 }
 
 /// `ColorScheme` does not implement `PartialEq`.
