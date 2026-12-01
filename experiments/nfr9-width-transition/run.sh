@@ -271,6 +271,7 @@ printf "$row" "app" "fps" "p50 ms" "p95 ms" "p99 ms" "max ms" "missed" "p99 +" \
     "cpu/frm" "cpu/f +" "ui/frm" "ui/f +" "cpu/s" "cpu/s +" "ui/s" "ui/s +"
 for file in "$base" "$results/compose-turn.json" "$results"/dioxus-*.json; do
     [[ -s "$file" ]] || continue
+    [[ "$file" == *-phases.json ]] && continue
     name="$(basename "$file" .json)"
     p99="$(field "$file" p99_ms)"
     cpu="$(field "$file" process_cpu_ms_per_frame)"
