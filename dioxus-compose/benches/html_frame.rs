@@ -16,7 +16,8 @@
 //!    renderer gets, asking the document about clicks, keys, semantics and the pointer.
 //!    Only the scenarios built on an `HtmlDom` have a bridge, so only they time it. The
 //!    plan it is handed is the document's own (`HtmlDom::plan`), built outside the timed
-//!    stage and taken out of the total.
+//!    stage and taken out of the total, with the frame's `plan_diff`
+//!    (`PlanBridge::apply_with_changes`), so the plans are diffed once a frame.
 //!
 //! `total` is the frame from start to end, including dropping the previous frame's list
 //! and plan. Each stage is its own Criterion benchmark, timed inside full frames, so the
@@ -187,30 +188,45 @@ impl Bridged {
             bridge: PlanBridge::new(),
             batch: Batch::new(),
         };
-        bridged.apply(dom);
+        bridged.apply(dom, None);
         bridged
     }
 
     /// Hands the bridge the plan of the document's last layout and returns how long
-    /// `apply` took. Building the plan is not part of it.
-    fn apply(&mut self, dom: &mut HtmlDom) -> Duration {
+    /// `apply` took. Building the plan is not part of it. With `changes`, the frame's own
+    /// plan diff, the bridge does not diff the plans again.
+    fn apply(&mut self, dom: &mut HtmlDom, changes: Option<Vec<PlanChange>>) -> Duration {
         let plan = dom
             .plan(&mut LiteralColours)
             .expect("the document was laid out");
         self.batch.begin();
+        let viewport = (APP_WIDTH, APP_HEIGHT);
         let started = Instant::now();
-        self.bridge
-            .apply(plan, (APP_WIDTH, APP_HEIGHT), &*dom, &mut self.batch);
+        match changes {
+            Some(changes) => {
+                self.bridge
+                    .apply_with_changes(plan, changes, viewport, &*dom, &mut self.batch)
+            }
+            None => self.bridge.apply(plan, viewport, &*dom, &mut self.batch),
+        }
         let applied = Instant::now();
         drop(black_box(self.batch.finish()));
         applied - started
     }
 
-    /// Adds the bridge's stage to a frame that `Downstream::finish` timed. What the
-    /// bridge needs that is not its own work (the plan, closing the batch) is left out of
-    /// the total.
-    fn finish_frame(&mut self, dom: &mut HtmlDom, times: &mut FrameTimes) {
-        let applied = self.apply(dom);
+    /// Adds the bridge's stage to a frame that `Downstream::finish` timed, handing the
+    /// bridge the diff that frame already made. `Downstream` plans the same display list
+    /// the document does (`plan_from`, literal colours, no images), so its diff is the
+    /// diff of the document's plans. What the bridge needs that is not its own work (the
+    /// plan, closing the batch) is left out of the total.
+    fn finish_frame(
+        &mut self,
+        dom: &mut HtmlDom,
+        downstream: &mut Downstream,
+        times: &mut FrameTimes,
+    ) {
+        let changes = std::mem::take(&mut downstream.changes);
+        let applied = self.apply(dom, Some(changes));
         times.bridge_apply = applied;
         times.total += applied;
     }
@@ -220,12 +236,19 @@ impl Bridged {
 struct Downstream {
     list: DisplayList,
     plan: Plan,
+    /// The last frame's plan diff, which a scenario with a bridge hands to it, so the frame
+    /// diffs its plans once, as the Host does.
+    changes: Vec<PlanChange>,
 }
 
 impl Downstream {
     fn new(list: DisplayList) -> Self {
         let plan = plan_from(&list);
-        Self { list, plan }
+        Self {
+            list,
+            plan,
+            changes: Vec::new(),
+        }
     }
 
     /// Diffs `list` against the previous frame, plans it and diffs the plan. Returns the
@@ -247,7 +270,7 @@ impl Downstream {
 
         let sent = Sent::of(&list, &list_diff, &changes);
         drop(black_box(list_diff));
-        drop(black_box(changes));
+        self.changes = black_box(changes);
         self.list = list;
         self.plan = plan;
         let ended = Instant::now();
@@ -534,7 +557,8 @@ impl Frames for AppFrames {
         };
         let (mut times, sent) = self.downstream.finish(list, started, times);
         times.total -= copied - laid_out;
-        self.bridged.finish_frame(&mut self.dom, &mut times);
+        self.bridged
+            .finish_frame(&mut self.dom, &mut self.downstream, &mut times);
         (times, sent)
     }
 }
@@ -614,9 +638,15 @@ impl TickedFrames {
         self.seconds += FRAME_SECONDS;
         self.dom.set_time(self.seconds);
         self.dom.layout(APP_WIDTH, APP_HEIGHT, 1.0);
-        // The bridge sees every layout, as the Host's does, so a timed frame never
-        // carries the restart's changes.
-        self.bridged.apply(&mut self.dom);
+        // The bridge and the shared stages see every layout, as the Host does, so a timed
+        // frame never carries the restart's changes and both diff from the same plan.
+        self.bridged.apply(&mut self.dom, None);
+        let list = self
+            .dom
+            .display_list()
+            .expect("the restart laid the page out")
+            .clone();
+        self.downstream = Downstream::new(list);
         assert!(
             self.dom.needs_frames(),
             "a width transition that has just started is ticked by the Host"
@@ -666,7 +696,8 @@ impl Frames for TickedFrames {
         };
         let (mut times, sent) = self.downstream.finish(list, started, times);
         times.total -= copied - laid_out;
-        self.bridged.finish_frame(&mut self.dom, &mut times);
+        self.bridged
+            .finish_frame(&mut self.dom, &mut self.downstream, &mut times);
         (times, sent)
     }
 }
