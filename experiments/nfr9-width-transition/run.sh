@@ -214,7 +214,7 @@ NFR9_PACING=renderer NFR9_OUT="$results/compose.json" \
 NFR9_PACING=turn NFR9_OUT="$results/compose-turn.json" \
     run_one "compose (turn pacing)" "$results/compose-turn.json" "$compose_bin" || failed=1
 for mode in $modes; do
-    NFR9_MODE="$mode" NFR9_OUT="$results/dioxus-$mode.json" \
+    NFR9_MODE="$mode" NFR9_OUT="$results/dioxus-$mode.json" NFR9_PHASES_OUT="$results/dioxus-$mode-phases.json" \
         run_one "dioxus-compose ($mode)" "$results/dioxus-$mode.json" "$dioxus_bin" || failed=1
 done
 

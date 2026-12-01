@@ -177,6 +177,7 @@ fn stamp_frame() -> f64 {
         recorder.stamps.push(elapsed.as_nanos() as u64);
         if recorder.stamps.len() == recorder.warmup + 1 {
             recorder.cpu_at_warmup = Some(Cpu::now());
+            dioxus_compose::frame_phases::reset();
         }
         if recorder.stamps.len() >= wanted {
             let cpu_at_end = Cpu::now();
@@ -275,6 +276,17 @@ fn finish(recorder: &Recorder, cpu_at_end: Cpu) -> ! {
             eprintln!("nfr9: wrote {}", path.to_string_lossy());
         }
         None => print!("{json}"),
+    }
+    // The Host's own frame, phase by phase, over the same measured frames.
+    let phases = dioxus_compose::frame_phases::snapshot().to_json();
+    match std::env::var_os("NFR9_PHASES_OUT") {
+        Some(path) => {
+            if let Err(error) = std::fs::write(&path, &phases) {
+                eprintln!("nfr9: could not write {}: {error}", path.to_string_lossy());
+                std::process::exit(1);
+            }
+        }
+        None => eprint!("{phases}"),
     }
     std::process::exit(0);
 }

@@ -17,7 +17,7 @@ name = "nfr9-dioxus"
 path = "src/main.rs"
 
 [dependencies]
-dioxus-compose = { path = "../../../dioxus-compose", features = ["patched-blitz"] }
+dioxus-compose = { path = "../../../dioxus-compose", features = ["patched-blitz", "frame-phases"] }
 dioxus-core = "0.7.10"
 dioxus-hooks = "0.7"
 dioxus-signals = "0.7"
