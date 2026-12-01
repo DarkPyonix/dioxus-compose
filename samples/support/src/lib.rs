@@ -16,8 +16,8 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use dioxus_compose::html::{
-    AssetId, DisplayList, HtmlConfig, HtmlDom, ImageResolver, ImageSize, NodeEntry, NodeId,
-    OverflowWrap, Plan, PlanKey, PlanNode, Rect, TextLineHeight, TextMeasureRequest, TextMeasurer,
+    AssetId, DisplayList, HtmlConfig, HtmlDom, ImageSize, NodeEntry, NodeId, OverflowWrap, Plan,
+    PlanKey, PlanNode, Rect, ResourceResolver, TextLineHeight, TextMeasureRequest, TextMeasurer,
     TextMetrics, TextStyle, TextWhiteSpace, WidthConstraint, WordBreak,
 };
 
@@ -188,10 +188,10 @@ pub fn config(style: &str, measurer: Measurer) -> HtmlConfig {
 pub fn config_with_images(
     style: &str,
     measurer: Measurer,
-    images: impl ImageResolver + 'static,
+    images: impl ResourceResolver + 'static,
 ) -> HtmlConfig {
     HtmlConfig {
-        images: Some(Box::new(images)),
+        resources: Some(Box::new(images)),
         ..config(style, measurer)
     }
 }
@@ -224,7 +224,7 @@ impl Images {
     }
 }
 
-impl ImageResolver for Images {
+impl ResourceResolver for Images {
     fn resolve(&mut self, url: &str) -> Option<AssetId> {
         self.questions.borrow_mut().assets.push(url.to_string());
         self.find(url).map(|(_, _, asset)| *asset)

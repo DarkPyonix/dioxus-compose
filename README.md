@@ -333,7 +333,7 @@ and nothing is queued or copied. Blocking work runs on worker threads that updat
 for a frame.
 
 **JavaScript never runs and nothing is fetched.** A `<script>` element is inert, and an image URL
-draws whatever the app's `ImageResolver` says it should.
+draws whatever the app's `ResourceResolver` says it should.
 
 ---
 
@@ -362,7 +362,7 @@ to bring down on the HTML path.
 ```
 dioxus-compose/
 ├─ dioxus-compose/        # the crate: the Dioxus adapter and the HTML path
-│  ├─ src/html.rs         #   dioxus_compose::html: HtmlDom, HtmlConfig, TextMeasurer, ImageResolver
+│  ├─ src/html.rs         #   dioxus_compose::html: HtmlDom, HtmlConfig, TextMeasurer, ResourceResolver
 │  ├─ src/dom, layout, paint  # blitz-dom document and events, layout pass, display list and plan
 │  ├─ examples/           #   desktop_demo, the widget-path demo
 │  └─ tests/              #   the crate's tests
