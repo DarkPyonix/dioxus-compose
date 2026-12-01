@@ -127,6 +127,86 @@ pub trait ClickTargets {
         let _ = node;
         0
     }
+
+    /// The elements whose answers to the questions above may differ from what they were
+    /// when the plan of layout revision `revision` was made, sorted, when the page can
+    /// tell. The bridge then asks again only about these, and about the nodes the plan
+    /// itself changed, instead of about every node it drew. `None`, the default, means any
+    /// answer may have changed.
+    fn answers_changed_since(&self, revision: u64) -> Option<&[NodeId]> {
+        let _ = revision;
+        None
+    }
+}
+
+/// Which nodes a frame asks the page about again: every node, or only the nodes whose
+/// element the page says may have changed and those whose kind the plan changed.
+#[derive(Clone, Copy)]
+enum Asked<'a> {
+    All,
+    Only {
+        elements: &'a [NodeId],
+        kind_changed: &'a [PlanKey],
+    },
+}
+
+impl<'a> Asked<'a> {
+    /// What to ask about after a plan diff that `moved` nodes (added, took away or
+    /// reordered any) and changed the kinds of `kind_changed`, from the plan of
+    /// `revision`.
+    fn of(
+        clicks: &'a dyn ClickTargets,
+        revision: u64,
+        moved: bool,
+        kind_changed: &'a [PlanKey],
+    ) -> Self {
+        match clicks.answers_changed_since(revision) {
+            Some(elements) if !moved => Asked::Only {
+                elements,
+                kind_changed,
+            },
+            _ => Asked::All,
+        }
+    }
+
+    fn element(&self, node: NodeId) -> bool {
+        match self {
+            Asked::All => true,
+            Asked::Only { elements, .. } => elements.binary_search(&node).is_ok(),
+        }
+    }
+
+    /// Whether the answers for the plan node `node` may have changed.
+    fn node(&self, node: &PlanNode) -> bool {
+        let Asked::Only { kind_changed, .. } = self else {
+            return true;
+        };
+        if kind_changed.contains(&node.key) || node.key.node().is_some_and(|dom| self.element(dom))
+        {
+            return true;
+        }
+        match &node.kind {
+            PlanKind::Text(text) => {
+                self.element(text.owner)
+                    || text
+                        .spans
+                        .iter()
+                        .any(|run| run.owner.is_some_and(|owner| self.element(owner)))
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether the pointer answers for the drawn node `key`, whose element is `dom`, may
+    /// have changed.
+    fn pointer(&self, key: PlanKey, dom: Option<NodeId>) -> bool {
+        match self {
+            Asked::All => true,
+            Asked::Only { kind_changed, .. } => {
+                kind_changed.contains(&key) || dom.is_some_and(|dom| self.element(dom))
+            }
+        }
+    }
 }
 
 /// What an animation event from the renderer is for in the page.
@@ -622,6 +702,32 @@ impl PlanBridge {
         clicks: &dyn ClickTargets,
         batch: &mut Batch,
     ) {
+        self.apply_diffed(plan, None, viewport, clicks, batch);
+    }
+
+    /// [`PlanBridge::apply`] for a frame that has already diffed its plan: `changes` is
+    /// [`diff`](crate::paint::plan::diff) of the plan this bridge was handed last and
+    /// `plan`, so the bridge does not compare every node of the two plans a second time.
+    /// Changes from any other pair of plans leave the renderer out of step with `plan`.
+    pub fn apply_with_changes(
+        &mut self,
+        plan: Plan,
+        changes: Vec<PlanChange>,
+        viewport: (f32, f32),
+        clicks: &dyn ClickTargets,
+        batch: &mut Batch,
+    ) {
+        self.apply_diffed(plan, Some(changes), viewport, clicks, batch);
+    }
+
+    fn apply_diffed(
+        &mut self,
+        plan: Plan,
+        changes: Option<Vec<PlanChange>>,
+        viewport: (f32, f32),
+        clicks: &dyn ClickTargets,
+        batch: &mut Batch,
+    ) {
         if plan.unchanged
             && self
                 .previous
@@ -635,8 +741,16 @@ impl PlanBridge {
             .then(|| std::mem::replace(&mut self.fonts, plan.fonts.clone()));
         self.page_size = (viewport.0, viewport.1.max(page_extent(&plan.root)));
         self.canvas_source = plan.canvas;
-        self.brushes.clone_from(&plan.brushes);
-        let pinned = self.pin(&plan);
+        if self.brushes != plan.brushes {
+            self.brushes.clone_from(&plan.brushes);
+        }
+        // Every node, walked once and shared by everything below that needs the whole
+        // tree.
+        let nodes = plan.nodes();
+        let pinned = self.pin(&nodes, &plan.transitions);
+        // The previous plan's revision, whether the diff moved nodes, and the nodes whose
+        // kind it changed; `None` for the first plan, after which every node is asked about.
+        let mut changes_seen: Option<(u64, bool, Vec<PlanKey>)> = None;
         match self.previous.take() {
             None => {
                 let viewport_node = self.create(batch, WidgetKind::ScrollColumn);
@@ -672,7 +786,7 @@ impl PlanBridge {
                     node_id: page,
                     index: 0,
                 });
-                self.play(batch, &plan, Vec::new(), Vec::new(), clicks);
+                self.play_nodes(batch, &nodes, Vec::new(), Vec::new(), clicks);
                 if self.wraps_island {
                     let island = self.create(batch, WidgetKind::AbsoluteBox);
                     batch.write(Mutation::SetModifier {
@@ -708,7 +822,21 @@ impl PlanBridge {
                 }
             }
             Some(previous) => {
-                self.apply_changes(batch, &previous, &plan, &pinned, clicks);
+                let changes = changes.unwrap_or_else(|| diff(&previous, &plan));
+                let (moved, kind_changed) = self.apply_changes(
+                    batch,
+                    changes,
+                    &previous,
+                    PlanWalk {
+                        root: &plan.root,
+                        nodes: &nodes,
+                    },
+                    &pinned,
+                    clicks,
+                );
+                // New fonts restyle text across the page, so every node is asked again.
+                let moved = moved || old_fonts.is_some();
+                changes_seen = Some((previous.revision, moved, kind_changed));
                 if let Some(old_fonts) = &old_fonts {
                     self.refresh_fonts(batch, old_fonts, clicks);
                 }
@@ -726,7 +854,13 @@ impl PlanBridge {
             }
         }
         self.sync_zoom(viewport, batch);
-        self.sync_pointer(batch, clicks);
+        let asked = match &changes_seen {
+            Some((revision, moved, kind_changed)) => {
+                Asked::of(clicks, *revision, *moved, kind_changed)
+            }
+            None => Asked::All,
+        };
+        self.sync_pointer(batch, clicks, asked);
         self.sync_active_descendants(batch);
         self.previous = Some(plan);
     }
@@ -734,23 +868,36 @@ impl PlanBridge {
     fn apply_changes(
         &mut self,
         batch: &mut Batch,
+        changes: Vec<PlanChange>,
         previous: &Plan,
-        plan: &Plan,
+        walk: PlanWalk<'_>,
         pinned: &[PlanKey],
         clicks: &dyn ClickTargets,
-    ) {
+    ) -> (bool, Vec<PlanKey>) {
+        let PlanWalk { root, nodes } = walk;
         let mut dirty: HashSet<PlanKey> = pinned.iter().copied().collect();
         let mut changed: Vec<(PlanKey, Vec<CssAnimation>)> = Vec::new();
         let mut started: Vec<(PlanKey, CssAnimation)> = Vec::new();
-        for change in diff(previous, plan) {
+        // A node added, taken away or moved can change what the nodes around it answer
+        // (whether a box holds a text field, for one), so then every node is asked again.
+        let mut moved = false;
+        let mut kind_changed: Vec<PlanKey> = Vec::new();
+        for change in changes {
             match change {
-                PlanChange::Removed { key } => self.remove(batch, key),
-                PlanChange::Reordered { parent, order } => self.reorder(batch, parent, &order),
+                PlanChange::Removed { key } => {
+                    moved = true;
+                    self.remove(batch, key);
+                }
+                PlanChange::Reordered { parent, order } => {
+                    moved = true;
+                    self.reorder(batch, parent, &order);
+                }
                 PlanChange::Inserted {
                     parent,
                     index,
                     node,
                 } => {
+                    moved = true;
                     if node.key == parent {
                         // A different root: nothing carries over.
                         self.replace_page(batch, &node, clicks);
@@ -759,7 +906,8 @@ impl PlanBridge {
                     }
                 }
                 PlanChange::KindChanged { key, kind } => {
-                    self.set_kind(batch, key, &kind, false, None, clicks)
+                    kind_changed.push(key);
+                    self.set_kind(batch, key, &kind, false, None, clicks);
                 }
                 PlanChange::ModifierSet { key, .. } | PlanChange::ModifierRemoved { key, .. } => {
                     dirty.insert(key);
@@ -774,10 +922,14 @@ impl PlanBridge {
         }
 
         // A handler added to or taken off a box changes nothing in the plan, and the page's
-        // size follows the window.
-        let nodes = plan.nodes();
+        // size follows the window. Only the nodes the page says may have changed, and the
+        // ones the plan changed, are asked about, when the page can tell.
+        let asked = Asked::of(clicks, previous.revision, moved, &kind_changed);
         let mut span_dirty: Vec<PlanKey> = Vec::new();
-        for node in &nodes {
+        for &node in nodes {
+            if !asked.node(node) {
+                continue;
+            }
             if let Some(placed) = self.nodes.get(&node.key) {
                 if placed.click.map(|(_, target)| target) != click_target(node, clicks)
                     || placed.keys.map(|(_, target)| target) != key_target(node, clicks)
@@ -791,7 +943,7 @@ impl PlanBridge {
             }
         }
         if !span_dirty.is_empty() {
-            for node in &nodes {
+            for &node in nodes {
                 if span_dirty.contains(&node.key)
                     && let PlanKind::Text(text) = &node.kind
                 {
@@ -810,7 +962,7 @@ impl PlanBridge {
         }
 
         if !dirty.is_empty() {
-            for node in &nodes {
+            for &node in nodes {
                 if dirty.contains(&node.key) {
                     self.decorate(batch, node, clicks);
                 }
@@ -821,9 +973,10 @@ impl PlanBridge {
             .values()
             .any(|pins| pins.contains(&AnimatedProperty::Color))
         {
-            self.sync_colors(batch, &plan.root, None);
+            self.sync_colors(batch, root, None);
         }
-        self.play_nodes(batch, &nodes, changed, started, clicks);
+        self.play_nodes(batch, nodes, changed, started, clicks);
+        (moved, kind_changed)
     }
 
     /// Keeps container `Color` properties and inheriting `Text` nodes in sync with any
@@ -875,7 +1028,11 @@ impl PlanBridge {
     }
 
     /// Records the properties the plan animates, and returns the nodes that gained one.
-    fn pin(&mut self, plan: &Plan) -> Vec<PlanKey> {
+    fn pin(
+        &mut self,
+        nodes: &[&PlanNode],
+        transitions: &[(PlanKey, CssAnimation)],
+    ) -> Vec<PlanKey> {
         let mut gained = Vec::new();
         let mut add = |pins: &mut HashMap<PlanKey, Vec<AnimatedProperty>>,
                        key: PlanKey,
@@ -889,7 +1046,7 @@ impl PlanBridge {
             }
         };
         let mut origins: Vec<(PlanKey, (f32, f32))> = Vec::new();
-        for node in plan.nodes() {
+        for node in nodes {
             for animation in &node.animations {
                 add(&mut self.pins, node.key, animation.property);
                 if let Some(origin) = transform_origin(animation) {
@@ -897,7 +1054,7 @@ impl PlanBridge {
                 }
             }
         }
-        for (key, animation) in &plan.transitions {
+        for (key, animation) in transitions {
             add(&mut self.pins, *key, animation.property);
             if let Some(origin) = transform_origin(animation) {
                 origins.push((*key, origin));
@@ -915,18 +1072,6 @@ impl PlanBridge {
     /// Tells the renderer to play what the plan says is playing: the animations that
     /// changed, the nodes new to the renderer that already have some, and the transitions
     /// that began.
-    fn play(
-        &mut self,
-        batch: &mut Batch,
-        plan: &Plan,
-        changed: Vec<(PlanKey, Vec<CssAnimation>)>,
-        started: Vec<(PlanKey, CssAnimation)>,
-        clicks: &dyn ClickTargets,
-    ) {
-        let nodes = plan.nodes();
-        self.play_nodes(batch, &nodes, changed, started, clicks);
-    }
-
     fn play_nodes(
         &mut self,
         batch: &mut Batch,
@@ -941,11 +1086,16 @@ impl PlanBridge {
         {
             return;
         }
-        let sizes: HashMap<PlanKey, (f32, f32)> = nodes
-            .iter()
-            .map(|node| (node.key, node_size(node).unwrap_or((0.0, 0.0))))
-            .collect();
-        let size_of = |key: &PlanKey| sizes.get(key).copied().unwrap_or((0.0, 0.0));
+        // Looked up for the few nodes whose animations changed or began, rather than
+        // measured for every node of the page.
+        let size_of = |key: &PlanKey| {
+            nodes
+                .iter()
+                .rev()
+                .find(|node| node.key == *key)
+                .and_then(|node| node_size(node))
+                .unwrap_or((0.0, 0.0))
+        };
         let mut done: HashSet<PlanKey> = HashSet::new();
         for (key, animations) in changed {
             self.sync_animations(batch, key, &animations, size_of(&key), clicks);
@@ -1395,10 +1545,27 @@ impl PlanBridge {
     /// subscription, the cursor and the user-select. Checked for every node after each
     /// layout, since a listener or a `:hover` rule can change them while the plan node
     /// stays as it was. The page's top box carries the document root's subscription.
-    fn sync_pointer(&mut self, batch: &mut Batch, clicks: &dyn ClickTargets) {
+    ///
+    /// With `asked` narrowed, a node whose pointer input was sent before is skipped unless
+    /// its element is among those the page says may have changed.
+    fn sync_pointer(&mut self, batch: &mut Batch, clicks: &dyn ClickTargets, asked: Asked<'_>) {
         let root = clicks.pointer_root();
         let keys: Vec<PlanKey> = self.nodes.keys().copied().collect();
         for key in keys {
+            if let Asked::Only { .. } = asked {
+                let dom = match key {
+                    PlanKey::Page => root,
+                    PlanKey::Node(dom) => Some(dom),
+                    _ => continue,
+                };
+                let sent = self
+                    .nodes
+                    .get(&key)
+                    .is_some_and(|placed| placed.pointer.is_some());
+                if sent && !asked.pointer(key, dom) {
+                    continue;
+                }
+            }
             let (dom, kinds, cursor, user_select) = match key {
                 PlanKey::Page => match root {
                     Some(root) => (root, clicks.pointer_kinds(root), 0, 0),
@@ -2935,4 +3102,318 @@ fn positions(start: f32, size: f32, from: f32, to: f32, repeat: TileRepeat) -> V
         }
     }
     out
+}
+
+/// The new plan's root and its nodes in tree order, walked once per apply and shared by
+/// the steps that need them.
+#[derive(Clone, Copy)]
+struct PlanWalk<'a> {
+    root: &'a PlanNode,
+    nodes: &'a [&'a PlanNode],
+}
+
+#[cfg(test)]
+mod scaling_tests {
+    //! How much a frame asks the page, against how big the page is. A frame whose plan
+    //! changes one bar has to cost the same above 30 untouched rows as above 3000.
+
+    use std::cell::Cell;
+
+    use ::dioxus_core::ScopeId;
+    use compose_rust::Batch;
+
+    use super::{ClickTargets, PlanBridge};
+    use crate::dom::NodeSemantics;
+    use crate::html::prelude::*;
+    use crate::html::{
+        HtmlConfig, HtmlDom, LiteralColours, NodeId, TextLineHeight, TextMeasureRequest,
+        TextMeasurer, TextMetrics,
+    };
+
+    thread_local! {
+        static ROWS: Cell<usize> = const { Cell::new(0) };
+        static BAR_WIDTH: Cell<usize> = const { Cell::new(100) };
+        static BAR_IS_WIDE: Cell<bool> = const { Cell::new(false) };
+    }
+
+    const VIEWPORT: (f32, f32) = (400.0, 800.0);
+
+    const CSS: &str = "html, body { margin: 0; padding: 0; }
+#bar { height: 20px; background-color: rgb(200, 0, 0); transition: width 1s linear; width: 100px; }
+#bar.wide { width: 300px; }";
+
+    /// A bar whose width the app writes inline, above `ROWS` rows nothing changes.
+    fn written_bar() -> Element {
+        let width = BAR_WIDTH.with(Cell::get);
+        let rows = ROWS.with(Cell::get);
+        rsx! {
+            div { style: "height: 20px; width: {width}px; background-color: rgb(200, 0, 0)" }
+            div { style: "display: flex; flex-direction: column; width: 400px",
+                for index in 0..rows {
+                    div {
+                        key: "{index}",
+                        style: "height: 20px; padding: 0px 8px; background-color: rgb(30, 30, 30)",
+                        "Row {index}"
+                    }
+                }
+            }
+        }
+    }
+
+    /// A bar whose width a CSS transition moves, above `ROWS` rows nothing changes.
+    fn transitioned_bar() -> Element {
+        let class = if BAR_IS_WIDE.with(Cell::get) {
+            "wide"
+        } else {
+            ""
+        };
+        let rows = ROWS.with(Cell::get);
+        rsx! {
+            div { id: "bar", class: class }
+            div { style: "display: flex; flex-direction: column; width: 400px",
+                for index in 0..rows {
+                    div {
+                        key: "{index}",
+                        style: "height: 20px; padding: 0px 8px; background-color: rgb(30, 30, 30)",
+                        "Row {index}"
+                    }
+                }
+            }
+        }
+    }
+
+    /// Half an em per character on one line. Allocates nothing.
+    struct FixedAdvance;
+
+    impl TextMeasurer for FixedAdvance {
+        fn measure(&mut self, request: &TextMeasureRequest<'_>) -> TextMetrics {
+            let size = request.style.font_size;
+            let line = match request.style.line_height {
+                TextLineHeight::Px(px) => px,
+                TextLineHeight::Normal => size * 1.2,
+            };
+            TextMetrics {
+                width: request.text.chars().count() as f32 * size * 0.5,
+                height: line,
+                first_baseline: line * 0.8,
+                line_count: 1,
+            }
+        }
+    }
+
+    /// The page's answers, counted. `narrow` passes on what the page says changed; without
+    /// it every answer may have changed, as for a page that cannot tell.
+    struct Counting<'a> {
+        dom: &'a HtmlDom,
+        narrow: bool,
+        asked: Cell<usize>,
+    }
+
+    impl Counting<'_> {
+        fn ask(&self) {
+            self.asked.set(self.asked.get() + 1);
+        }
+    }
+
+    impl ClickTargets for Counting<'_> {
+        fn takes_clicks(&self, node: NodeId) -> bool {
+            self.ask();
+            ClickTargets::takes_clicks(self.dom, node)
+        }
+
+        fn run_target(&self, owner: NodeId, container: NodeId) -> Option<NodeId> {
+            self.ask();
+            ClickTargets::run_target(self.dom, owner, container)
+        }
+
+        fn takes_keys(&self, node: NodeId) -> bool {
+            self.ask();
+            ClickTargets::takes_keys(self.dom, node)
+        }
+
+        fn listens(&self, node: NodeId, event: &str) -> bool {
+            self.ask();
+            ClickTargets::listens(self.dom, node, event)
+        }
+
+        fn pointer_kinds(&self, node: NodeId) -> u32 {
+            self.ask();
+            ClickTargets::pointer_kinds(self.dom, node)
+        }
+
+        fn pointer_root(&self) -> Option<NodeId> {
+            ClickTargets::pointer_root(self.dom)
+        }
+
+        fn pointer_cursor(&self, node: NodeId) -> u32 {
+            self.ask();
+            ClickTargets::pointer_cursor(self.dom, node)
+        }
+
+        fn pointer_user_select(&self, node: NodeId) -> u32 {
+            self.ask();
+            ClickTargets::pointer_user_select(self.dom, node)
+        }
+
+        fn node_semantics(&self, node: NodeId, takes_clicks: bool) -> Option<NodeSemantics> {
+            self.ask();
+            ClickTargets::node_semantics(self.dom, node, takes_clicks)
+        }
+
+        fn pointer_app_region(&self, node: NodeId) -> u8 {
+            self.ask();
+            ClickTargets::pointer_app_region(self.dom, node)
+        }
+
+        fn answers_changed_since(&self, revision: u64) -> Option<&[NodeId]> {
+            if self.narrow {
+                ClickTargets::answers_changed_since(self.dom, revision)
+            } else {
+                None
+            }
+        }
+    }
+
+    #[derive(Clone, Copy, PartialEq, Debug)]
+    enum Motion {
+        /// The app writes the bar's `width` into its `style` each frame.
+        Written,
+        /// A CSS transition moves the bar's `width`, and the Host ticks the page.
+        Ticked,
+    }
+
+    /// One bridge fed the frames of `motion` above `rows` rows. Returns, for each frame
+    /// after the first, how many questions apply asked the page and the bytes it wrote.
+    ///
+    /// With `prediffed`, each frame diffs its plans itself and hands the diff to
+    /// [`PlanBridge::apply_with_changes`], as a Host that already diffed them does.
+    fn frames(motion: Motion, rows: usize, narrow: bool, prediffed: bool) -> Vec<(usize, Vec<u8>)> {
+        ROWS.with(|cell| cell.set(rows));
+        BAR_WIDTH.with(|cell| cell.set(100));
+        BAR_IS_WIDE.with(|cell| cell.set(false));
+        let (app, stylesheet): (fn() -> Element, &str) = match motion {
+            Motion::Written => (written_bar, "html, body { margin: 0; padding: 0; }"),
+            Motion::Ticked => (transitioned_bar, CSS),
+        };
+        let mut dom = HtmlDom::with_config(
+            app,
+            HtmlConfig {
+                stylesheets: vec![stylesheet.to_string()],
+                measurer: Some(Box::new(FixedAdvance)),
+                ..HtmlConfig::default()
+            },
+        );
+        let mut bridge = PlanBridge::new();
+        let mut seconds = 0.0;
+        dom.set_time(seconds);
+        let mut out = Vec::new();
+        let mut previous: Option<crate::paint::plan::Plan> = None;
+        for frame in 0..4 {
+            seconds += 1.0 / 60.0;
+            match (motion, frame) {
+                (_, 0) => {
+                    dom.layout(VIEWPORT.0, VIEWPORT.1, 1.0);
+                }
+                (Motion::Written, _) => {
+                    BAR_WIDTH.with(|cell| cell.set(100 + frame * 10));
+                    dom.virtual_dom_mut().mark_dirty(ScopeId::APP);
+                    dom.render();
+                    dom.layout(VIEWPORT.0, VIEWPORT.1, 1.0);
+                }
+                (Motion::Ticked, 1) => {
+                    BAR_IS_WIDE.with(|cell| cell.set(true));
+                    dom.virtual_dom_mut().mark_dirty(ScopeId::APP);
+                    dom.render();
+                    dom.set_time(seconds);
+                    dom.layout(VIEWPORT.0, VIEWPORT.1, 1.0);
+                    assert!(dom.needs_frames(), "the bar's width transition is ticked");
+                }
+                (Motion::Ticked, _) => {
+                    dom.tick(seconds, VIEWPORT.0, VIEWPORT.1, 1.0);
+                }
+            }
+            let plan = dom
+                .plan(&mut LiteralColours)
+                .expect("the page was laid out");
+            let counting = Counting {
+                dom: &dom,
+                narrow,
+                asked: Cell::new(0),
+            };
+            let mut batch = Batch::new();
+            batch.begin();
+            match previous.replace(plan.clone()) {
+                Some(before) if prediffed => {
+                    let changes = crate::paint::plan::diff(&before, &plan);
+                    bridge.apply_with_changes(plan, changes, VIEWPORT, &counting, &mut batch);
+                }
+                _ => bridge.apply(plan, VIEWPORT, &counting, &mut batch),
+            }
+            let bytes = batch.finish().expect("the batch closes").to_vec();
+            if frame > 0 {
+                out.push((counting.asked.get(), bytes));
+            }
+        }
+        out
+    }
+
+    fn assert_scales_with_the_changes(motion: Motion) {
+        let small = frames(motion, 30, true, false);
+        let large = frames(motion, 3000, true, false);
+        // The last frame is one where only the bar's width moved.
+        let (small_asked, _) = small.last().expect("frames ran");
+        let (large_asked, _) = large.last().expect("frames ran");
+        assert!(
+            large_asked <= small_asked,
+            "{motion:?}: a frame that moves one bar asked the page {small_asked} questions \
+             above 30 rows and {large_asked} above 3000; the rows did not change, so the \
+             questions should not grow with them"
+        );
+    }
+
+    #[test]
+    fn nfr9_bridge_apply_scales_with_the_changes_not_the_page() {
+        assert_scales_with_the_changes(Motion::Written);
+    }
+
+    #[test]
+    fn nfr9_ticked_bridge_apply_scales_with_the_changes_not_the_page() {
+        assert_scales_with_the_changes(Motion::Ticked);
+    }
+
+    #[test]
+    fn nfr9_narrowed_bridge_apply_writes_what_asking_everything_writes() {
+        for motion in [Motion::Written, Motion::Ticked] {
+            let narrowed = frames(motion, 30, true, false);
+            let full = frames(motion, 30, false, false);
+            for (frame, ((_, narrowed), (_, full))) in narrowed.iter().zip(&full).enumerate() {
+                assert_eq!(
+                    narrowed,
+                    full,
+                    "{motion:?}: frame {} wrote different records when the bridge asked only \
+                     about what changed",
+                    frame + 1
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn nfr9_bridge_apply_with_the_frames_diff_writes_what_apply_writes() {
+        for motion in [Motion::Written, Motion::Ticked] {
+            let prediffed = frames(motion, 30, true, true);
+            let diffed_inside = frames(motion, 30, true, false);
+            for (frame, ((_, prediffed), (_, inside))) in
+                prediffed.iter().zip(&diffed_inside).enumerate()
+            {
+                assert_eq!(
+                    prediffed,
+                    inside,
+                    "{motion:?}: frame {} wrote different records when the bridge was handed \
+                     the frame's plan diff instead of diffing the plans itself",
+                    frame + 1
+                );
+            }
+        }
+    }
 }
