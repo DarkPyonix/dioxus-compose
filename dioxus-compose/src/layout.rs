@@ -165,6 +165,71 @@ pub(crate) fn resolve_calc_value(calc_ptr: *const (), basis: f32) -> f32 {
     calc.resolve(Length::new(basis)).px()
 }
 
+/// How much of the document one layout touched: a count of nodes, not of time, so a test
+/// can tell work that follows a change from work that follows the size of the page. Only
+/// with the `frame-phases` feature; without it nothing is counted.
+#[cfg(feature = "frame-phases")]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LayoutWork {
+    /// Nodes whose styles were resolved again or flushed to the layout tree. A resolve of
+    /// the whole document counts every node in it.
+    pub styled: usize,
+    /// Nodes Taffy laid out without a cached answer, counted once for each time.
+    pub laid_out: usize,
+}
+
+#[cfg(feature = "frame-phases")]
+thread_local! {
+    static WORK: std::cell::Cell<LayoutWork> = const {
+        std::cell::Cell::new(LayoutWork { styled: 0, laid_out: 0 })
+    };
+}
+
+/// Starts counting a layout's work from nothing.
+#[cfg(feature = "frame-phases")]
+pub(crate) fn reset_work() {
+    WORK.with(|work| work.set(LayoutWork::default()));
+}
+
+/// The work counted since [`reset_work`].
+#[cfg(feature = "frame-phases")]
+pub(crate) fn work() -> LayoutWork {
+    WORK.with(std::cell::Cell::get)
+}
+
+/// Counts `nodes` restyled. The count is only taken with the `frame-phases` feature, and
+/// `nodes` is only computed then.
+macro_rules! note_styled {
+    ($nodes:expr) => {
+        #[cfg(feature = "frame-phases")]
+        {
+            let nodes: usize = $nodes;
+            WORK.with(|work| {
+                let mut counted = work.get();
+                counted.styled += nodes;
+                work.set(counted);
+            });
+        }
+    };
+}
+
+#[cfg(feature = "frame-phases")]
+fn note_laid_out() {
+    WORK.with(|work| {
+        let mut counted = work.get();
+        counted.laid_out += 1;
+        work.set(counted);
+    });
+}
+
+#[cfg(feature = "frame-phases")]
+fn nodes_in_document(doc: &BaseDocument) -> usize {
+    doc.tree()
+        .iter()
+        .filter(|(_, node)| node.flags.is_in_document())
+        .count()
+}
+
 /// State kept between incremental layout passes on an [`HtmlDom`](crate::html::HtmlDom).
 #[derive(Default)]
 pub(crate) struct LayoutState {
@@ -216,6 +281,7 @@ impl LayoutState {
 /// transition or animation starts at the time of the resolve that first sees it, and a
 /// document resolved at 0 every time never moves past its first values.
 pub(crate) fn resolve_styles(doc: &mut BaseDocument, now: f64) {
+    note_styled!(nodes_in_document(doc));
     doc.resolve_stylist(now);
     doc.resolve_layout_children();
     doc.resolve_deferred_tasks();
@@ -395,6 +461,12 @@ pub(crate) fn resolve_styles_incremental(
             state.text_styles.insert(id, ts);
         }
     }
+
+    note_styled!(if need_box_rebuild {
+        nodes_in_document(doc)
+    } else {
+        computed_changed_nodes.len()
+    });
 
     let mut saved_caches: HashMap<usize, Cache> = HashMap::new();
     if state.initialized {
@@ -652,6 +724,22 @@ struct ParkedBoxSubtree {
     inline_layout: Option<Box<TextLayout>>,
     layout_children: Option<Vec<usize>>,
     paint_children: Option<Vec<usize>>,
+}
+
+/// Flushes the computed style of `id` alone to its Taffy style, leaving its children's as
+/// they are.
+pub(crate) fn flush_node_alone(doc: &mut BaseDocument, id: usize) {
+    if doc.get_node(id).is_none() {
+        return;
+    }
+    note_styled!(1);
+    let children = doc
+        .get_node(id)
+        .and_then(|n| n.layout_children.borrow_mut().take());
+    doc.flush_styles_to_layout(id);
+    if let Some(node) = doc.get_node(id) {
+        *node.layout_children.borrow_mut() = children;
+    }
 }
 
 /// Flushes computed styles to Taffy styles for `changed_nodes` without recursing into
@@ -3033,6 +3121,8 @@ impl LayoutPartialTree for MeasuredTree<'_> {
 
     fn compute_child_layout(&mut self, node_id: NodeId, inputs: LayoutInput) -> LayoutOutput {
         compute_cached_layout(self, node_id, inputs, |tree, node_id, inputs| {
+            #[cfg(feature = "frame-phases")]
+            note_laid_out();
             let id = usize::from(node_id);
             let output = match tree.route(id) {
                 Route::Hidden => LayoutOutput::HIDDEN,

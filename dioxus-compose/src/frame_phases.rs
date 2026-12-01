@@ -38,6 +38,9 @@
 use std::cell::RefCell;
 use std::time::Instant;
 
+/// How many nodes a layout restyled and laid out, read with `HtmlDom::last_layout_work`.
+pub use crate::layout::LayoutWork;
+
 /// A part of the Host's frame.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[repr(usize)]
