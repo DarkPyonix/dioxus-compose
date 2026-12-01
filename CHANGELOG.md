@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+### HTML: a frame that restyles a few boxes builds a few entries
+
+When only styles changed since the last layout, the display list takes every entry whose
+node and the nodes around it kept their styles, and whose box sits where it was, from the
+list before, and builds only the others. Images, form controls, scroll containers, the root
+element and `<body>` are always built. The list and its diff are the ones a build from
+nothing gives. The page's runtime lends the bridge the plan where the document keeps it
+instead of copying the whole plan twice a frame. With the `frame-phases` feature,
+`HtmlDom::display_list_stats` (`frame_phases::DisplayListStats`) and `HtmlDom::plan_stats`
+say what the last build and plan did, the counters `entries_built` and `plan_nodes_placed`
+count them per frame, and `set_incremental_paint` on `HtmlDom` and `HtmlRuntime` builds
+every list and plan from nothing, for comparing the two.
+
 ### HTML: a small change makes a small plan
 
 `IncrementalPlan` makes each plan from the previous one and the display list diff, placing

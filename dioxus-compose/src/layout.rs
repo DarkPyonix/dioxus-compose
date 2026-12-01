@@ -246,6 +246,14 @@ pub(crate) struct LayoutState {
     pub(crate) display_modes: HashMap<usize, StyloDisplay>,
     pub(crate) positions: HashMap<usize, Position>,
     pub(crate) viewport: Option<(u32, u32, u32)>,
+    /// The nodes whose computed values the last [`resolve_styles_incremental`] found
+    /// changed, compared value by value rather than by the identity of the values.
+    pub(crate) restyled: Vec<usize>,
+    /// Those of `restyled` whose text style, colour or text decoration changed: the ones
+    /// whose change can reach the text the boxes inside them draw without restyling them.
+    pub(crate) text_restyled: Vec<usize>,
+    /// Whether the last [`resolve_styles_incremental`] built the layout boxes again.
+    pub(crate) boxes_rebuilt: bool,
 }
 
 impl LayoutState {
@@ -399,6 +407,7 @@ pub(crate) fn resolve_styles_incremental(
     let mut box_style_changed_nodes = HashSet::new();
     let mut text_style_changed_nodes = HashSet::new();
     let mut computed_changed_nodes = Vec::new();
+    let mut restyled = Vec::new();
 
     for (id, node) in doc.tree().iter() {
         if !node.flags.is_in_document() {
@@ -422,6 +431,17 @@ pub(crate) fn resolve_styles_incremental(
                 .is_some_and(|kept| style::servo_arc::Arc::ptr_eq(kept, &held))
         {
             continue;
+        }
+        // Stylo hands out new computed values for elements a change did not reach (a class
+        // change can restyle much of the document to the values it had), so whether the
+        // values themselves changed is decided by comparing them.
+        let values_changed = !state.initialized
+            || state
+                .computed_ptrs
+                .get(&id)
+                .is_none_or(|kept| !same_computed_values(kept, &held));
+        if values_changed {
+            restyled.push(id);
         }
         state.computed_ptrs.insert(id, held);
         computed_changed_nodes.push(id);
@@ -713,8 +733,39 @@ pub(crate) fn resolve_styles_incremental(
     for &id in &invalidated {
         state.texts.texts.remove(&id);
     }
+    state.restyled = restyled;
+    state.text_restyled = text_style_changed_nodes.iter().copied().collect();
+    state.boxes_rebuilt = need_box_rebuild;
     state.initialized = true;
     invalidated
+}
+
+/// Whether two computed styles hold the same values, style struct by style struct. Every
+/// struct this style engine computes is compared, so no property can change unseen.
+fn same_computed_values(
+    a: &style::properties::ComputedValues,
+    b: &style::properties::ComputedValues,
+) -> bool {
+    a.get_background() == b.get_background()
+        && a.get_border() == b.get_border()
+        && a.get_box() == b.get_box()
+        && a.get_column() == b.get_column()
+        && a.get_counters() == b.get_counters()
+        && a.get_effects() == b.get_effects()
+        && a.get_font() == b.get_font()
+        && a.get_inherited_box() == b.get_inherited_box()
+        && a.get_inherited_table() == b.get_inherited_table()
+        && a.get_inherited_text() == b.get_inherited_text()
+        && a.get_inherited_ui() == b.get_inherited_ui()
+        && a.get_list() == b.get_list()
+        && a.get_margin() == b.get_margin()
+        && a.get_outline() == b.get_outline()
+        && a.get_padding() == b.get_padding()
+        && a.get_position() == b.get_position()
+        && a.get_svg() == b.get_svg()
+        && a.get_table() == b.get_table()
+        && a.get_text() == b.get_text()
+        && a.get_ui() == b.get_ui()
 }
 
 struct ParkedBoxSubtree {

@@ -349,6 +349,13 @@ impl HtmlRuntime {
         &self.dom
     }
 
+    /// Builds every display list and plan from nothing when `on` is false. See
+    /// [`HtmlDom::set_incremental_paint`]. Only with the `frame-phases` feature.
+    #[cfg(feature = "frame-phases")]
+    pub fn set_incremental_paint(&mut self, on: bool) {
+        self.dom.set_incremental_paint(on);
+    }
+
     /// The viewport the page is laid out in, in CSS pixels: the area the window draws it in.
     ///
     /// Two reports say how large that is. The island box's own is exact: the box fills the
@@ -402,20 +409,14 @@ impl HtmlRuntime {
         for place in crate::html_widget::refresh(self.owner, viewport.0) {
             self.dom.mark_node_style_dirty(place);
         }
-        if let Some(plan) = self.plan_at(viewport) {
-            let _span = frame_phase!(BridgeApply);
-            match self.plan_changes(&plan) {
-                Some(changes) => self.bridge.apply_with_changes(
-                    plan,
-                    changes,
-                    viewport,
-                    &self.dom,
-                    &mut self.batch,
-                ),
-                None => self
-                    .bridge
-                    .apply(plan, viewport, &self.dom, &mut self.batch),
-            }
+        if let Some(unchanged) = self.plan_at(viewport) {
+            Self::apply_plan(
+                &mut self.dom,
+                &mut self.bridge,
+                unchanged,
+                viewport,
+                &mut self.batch,
+            );
         }
         self.scroll
             .write(&mut self.dom, &self.bridge, &mut self.batch);
@@ -441,15 +442,33 @@ impl HtmlRuntime {
         );
     }
 
-    /// What changed from the plan the bridge drew last to `plan`, when the document made the
-    /// one from the other, so the bridge does not compare the two plans again.
-    fn plan_changes(&mut self, plan: &crate::html::Plan) -> Option<Vec<crate::html::PlanChange>> {
-        let from = self.bridge.applied_revision()?;
-        self.dom.take_plan_changes(from, plan.revision)
+    /// Writes into `batch` what turns the renderer's tree into the plan the document made
+    /// last. The bridge reads the plan where the document keeps it, and is told what changed
+    /// from the plan it drew last when the document made the one from the other, so it
+    /// compares no plans itself.
+    fn apply_plan(
+        dom: &mut HtmlDom,
+        bridge: &mut PlanBridge,
+        unchanged: bool,
+        viewport: (f32, f32),
+        batch: &mut Batch,
+    ) {
+        let _span = frame_phase!(BridgeApply);
+        let revision = dom.layout_revision();
+        let changes = bridge
+            .applied_revision()
+            .and_then(|from| dom.take_plan_changes(from, revision));
+        let dom = &*dom;
+        let Some(plan) = dom.last_plan() else {
+            return;
+        };
+        bridge.apply_lent(plan, unchanged, changes, viewport, dom, batch);
     }
 
-    /// Lays the document out in `viewport`, in dp, and returns what to draw.
-    fn plan_at(&mut self, viewport: (f32, f32)) -> Option<crate::html::Plan> {
+    /// Lays the document out in `viewport`, in dp, and plans what to draw. `Some(true)` when
+    /// the plan is the one drawn last, `Some(false)` for a new one, `None` when there is
+    /// nothing to write.
+    fn plan_at(&mut self, viewport: (f32, f32)) -> Option<bool> {
         // A media query that asks for the scheme is answered with the theme's, so a page
         // switched to dark with the rest of the application is restyled with it.
         let scheme = match compose_rust::theme::current_theme().color_scheme {
@@ -493,6 +512,11 @@ impl HtmlRuntime {
         self.dom.set_zoom(zoom);
         self.bridge.set_zoom(zoom);
         self.dom.layout(viewport.0, viewport.1, zoom);
+        #[cfg(feature = "frame-phases")]
+        crate::frame_phases::count(
+            crate::frame_phases::Counter::EntriesBuilt,
+            self.dom.display_list_stats().entries_built,
+        );
         let rev_key = (
             self.dom.layout_revision(),
             viewport.0.to_bits(),
@@ -504,7 +528,15 @@ impl HtmlRuntime {
         }
         self.applied_revision = Some(rev_key);
         let _span = frame_phase!(Plan);
-        self.dom.plan(&mut LiteralColours)
+        let unchanged = self.dom.make_plan(&mut LiteralColours);
+        #[cfg(feature = "frame-phases")]
+        if unchanged == Some(false) {
+            crate::frame_phases::count(
+                crate::frame_phases::Counter::PlanNodesPlaced,
+                self.dom.plan_stats().slots_placed,
+            );
+        }
+        unchanged
     }
 
     /// Runs the page's pending work when `run_dom` says so, lays it out in `viewport` and
@@ -534,14 +566,8 @@ impl HtmlRuntime {
         for place in crate::html_widget::refresh(self.owner, viewport.0) {
             self.dom.mark_node_style_dirty(place);
         }
-        if let Some(plan) = self.plan_at(viewport) {
-            let _span = frame_phase!(BridgeApply);
-            match self.plan_changes(&plan) {
-                Some(changes) => self
-                    .bridge
-                    .apply_with_changes(plan, changes, viewport, &self.dom, batch),
-                None => self.bridge.apply(plan, viewport, &self.dom, batch),
-            }
+        if let Some(unchanged) = self.plan_at(viewport) {
+            Self::apply_plan(&mut self.dom, &mut self.bridge, unchanged, viewport, batch);
         }
         self.scroll.write(&mut self.dom, &self.bridge, batch);
         Self::sync_focus(
