@@ -51,6 +51,11 @@ mock=(--features dioxus-compose/mock-renderer,dioxus-compose/patched-blitz)
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets "${mock[@]}" -- -D warnings
 cargo test --workspace "${mock[@]}"
+# The frame phase timers are behind an opt-in feature that nothing above turns on, so they
+# are linted and tested with it on here.
+phases=(--features mock-renderer,patched-blitz,frame-phases)
+cargo clippy -p dioxus-compose --all-targets "${phases[@]}" -- -D warnings
+cargo test -p dioxus-compose "${phases[@]}" --lib --test nfr9_frame_phases frame_phases
 # A headless or documentation build, with neither renderer feature. It has to compile, and
 # the tests that assert it does not quietly pretend to have a renderer only exist in it.
 cargo test -p dioxus-compose --no-default-features
