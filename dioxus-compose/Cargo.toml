@@ -38,6 +38,11 @@ native-renderer = ["compose-rust/native-renderer"]
 # not have that API: a consumer of the published crate gets blitz-dom as published. The
 # workspace's checks turn it on after scripts/apply-patches.sh has built the patched copy.
 patched-blitz = []
+# Times the Host's frame phases (VirtualDom, style, layout, display list, plan, records,
+# batch close) and the measure calls the renderer answers inside a frame, and exposes the
+# figures as `dioxus_compose::frame_phases`. Off by default: without it the module does not
+# exist and the timers compile to nothing. For breaking a frame-time measurement down.
+frame-phases = []
 
 [dependencies]
 # The boundary, the protocol, the schema and the renderer it links. Pinned to one tag,

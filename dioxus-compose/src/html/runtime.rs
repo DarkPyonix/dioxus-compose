@@ -403,6 +403,7 @@ impl HtmlRuntime {
             self.dom.mark_node_style_dirty(place);
         }
         if let Some(plan) = self.plan_at(viewport) {
+            let _span = frame_phase!(BridgeApply);
             self.bridge
                 .apply(plan, viewport, &self.dom, &mut self.batch);
         }
@@ -485,6 +486,7 @@ impl HtmlRuntime {
             return None;
         }
         self.applied_revision = Some(rev_key);
+        let _span = frame_phase!(Plan);
         self.dom.plan(&mut LiteralColours)
     }
 
@@ -503,7 +505,10 @@ impl HtmlRuntime {
             self.clock.advance(&mut self.dom, frame_time());
             self.deliver_moments();
             self.deliver_pastes();
-            self.dom.render();
+            {
+                let _span = frame_phase!(VirtualDom);
+                self.dom.render();
+            }
             self.prune_removed_nodes();
         }
         let first = self.bridge.root_node().is_none();
@@ -513,6 +518,7 @@ impl HtmlRuntime {
             self.dom.mark_node_style_dirty(place);
         }
         if let Some(plan) = self.plan_at(viewport) {
+            let _span = frame_phase!(BridgeApply);
             self.bridge.apply(plan, viewport, &self.dom, batch);
         }
         self.scroll.write(&mut self.dom, &self.bridge, batch);
@@ -744,42 +750,9 @@ impl HtmlRuntime {
     }
 }
 
-impl Runtime for HtmlRuntime {
-    fn batch(&self) -> &Batch {
-        &self.batch
-    }
-
-    fn batch_mut(&mut self) -> &mut Batch {
-        &mut self.batch
-    }
-
-    /// The island box is the one node a whole-screen page asks to have measured, so its
-    /// size reaches [`compose_rust::window::node_size`] and the page is laid out again.
-    fn size_token(&self, node_id: u32) -> Option<u32> {
-        let subscription = self.island_size.as_ref()?;
-        (self.bridge.island_node() == Some(node_id)).then_some(subscription.token())
-    }
-
-    fn rebuild(&mut self) {
-        self.draw();
-        self.deliver_host_moments();
-    }
-
-    fn render(&mut self, frame_time_nanos: Option<u64>) {
-        let _owner = crate::html_widget::OwnerScope::enter(self.owner);
-        set_frame_time(frame_time_nanos);
-        self.clock.advance(&mut self.dom, frame_time_nanos);
-        self.deliver_moments();
-        self.deliver_pastes();
-        self.dom.render();
-        self.prune_removed_nodes();
-        self.draw();
-        self.deliver_host_moments();
-        self.clock.settle(&self.dom);
-        set_frame_time(None);
-    }
-
-    fn handle_event(&mut self, event: &HostEvent<'_>) -> Result<i64, ProtocolError> {
+impl HtmlRuntime {
+    /// What `Runtime::handle_event` does, apart from timing it.
+    fn dispatch_event(&mut self, event: &HostEvent<'_>) -> Result<i64, ProtocolError> {
         // A widget answers for itself and does not consume a click, so the renderer offers
         // it to the clickable box around the widget, which arrives here as an ordinary
         // click on the page.
@@ -1007,8 +980,63 @@ impl Runtime for HtmlRuntime {
         }
         Ok(0)
     }
+}
+
+impl Runtime for HtmlRuntime {
+    fn batch(&self) -> &Batch {
+        &self.batch
+    }
+
+    fn batch_mut(&mut self) -> &mut Batch {
+        &mut self.batch
+    }
+
+    /// The island box is the one node a whole-screen page asks to have measured, so its
+    /// size reaches [`compose_rust::window::node_size`] and the page is laid out again.
+    fn size_token(&self, node_id: u32) -> Option<u32> {
+        let subscription = self.island_size.as_ref()?;
+        (self.bridge.island_node() == Some(node_id)).then_some(subscription.token())
+    }
+
+    fn rebuild(&mut self) {
+        self.draw();
+        self.deliver_host_moments();
+    }
+
+    fn render(&mut self, frame_time_nanos: Option<u64>) {
+        let _call = frame_call!(Render);
+        let _owner = crate::html_widget::OwnerScope::enter(self.owner);
+        set_frame_time(frame_time_nanos);
+        self.clock.advance(&mut self.dom, frame_time_nanos);
+        self.deliver_moments();
+        self.deliver_pastes();
+        {
+            let _span = frame_phase!(VirtualDom);
+            self.dom.render();
+        }
+        self.prune_removed_nodes();
+        self.draw();
+        self.deliver_host_moments();
+        self.clock.settle(&self.dom);
+        set_frame_time(None);
+    }
+
+    fn handle_event(&mut self, event: &HostEvent<'_>) -> Result<i64, ProtocolError> {
+        let _call = frame_call!(Event);
+        let result = {
+            let _span = frame_phase!(EventHandler);
+            self.dispatch_event(event)
+        };
+        frame_event_failed!(result);
+        result
+    }
 
     fn poll_work(&mut self, context: &mut Context<'_>) -> Poll<()> {
+        let _call = frame_call!(Poll);
+        // The Host closes the batch after this call, and this is the last place the frame
+        // can see it.
+        frame_probe_batch!(&mut self.batch);
+        let _span = frame_phase!(PollWork);
         // A pointer that moved `:hover` or `:active` changed no signal, but the page has to
         // be restyled, so it asks for a frame as a handler's write does.
         let restyled = self.dom.take_pointer_restyle();

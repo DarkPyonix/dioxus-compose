@@ -395,7 +395,12 @@ impl TextMeasurer for RendererMeasurer {
                 constraint,
             );
         }
-        match asker.measure(&mut self.requests, &mut self.results) {
+        let asked = {
+            frame_measure_call!(questions.len());
+            let _wait = frame_phase!(MeasureWait);
+            asker.measure(&mut self.requests, &mut self.results)
+        };
+        match asked {
             Ok(()) => {}
             // The renderer has not composed its first frame, so it has nothing to measure
             // with yet. The questions are kept: the layout that used the stand-in answers
