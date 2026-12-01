@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+### HTML: a small change makes a small plan
+
+`IncrementalPlan` makes each plan from the previous one and the display list diff, placing
+again only the entries whose plan nodes can have changed, and lists the changes from what it
+placed instead of comparing the two plans. The plan and the changes are the ones
+`plan_from` and `diff` give. When it cannot show that the rest of the plan stands (entries
+added, removed, reordered or moved to another parent, a box moving to another container, a
+transform appearing or going, the canvas background, a colour resolver other than
+`LiteralColours`, or a change reaching more than about a quarter of the page), it plans from
+scratch and `PlanStats::rebuilt` says why. `HtmlDom::plan` uses it with literal colours, and
+the page hands its changes to `PlanBridge::apply_with_changes` (`HtmlDom::take_plan_changes`,
+`PlanBridge::applied_revision`). `ColourResolver::is_literal` says whether a resolver keeps
+every colour as it is.
+
 ### `frame-phases`: where the Host's frame time goes
 
 A new feature, off by default, times each Host frame phase by phase: the event handler, the

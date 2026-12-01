@@ -9,9 +9,13 @@
 //!    places every box and text, and the display list is built (`layout_document`, or
 //!    `HtmlDom::layout`);
 //! 3. `display_list_diff`: `DisplayList::diff_from` the previous frame's list;
-//! 4. `plan`: `plan_from` turns the list into drawing elements;
-//! 5. `plan_diff`: `diff` against the previous frame's plan, which is what crosses to the
-//!    renderer;
+//! 4. `plan`: `IncrementalPlan::update` turns the list into drawing elements, from the
+//!    previous frame's plan and the display list diff: it places again only the entries
+//!    whose plan nodes can have changed, and plans from scratch when it cannot show the
+//!    rest stands (see `PlanStats::rebuilt`);
+//! 5. `plan_diff`: `IncrementalPlan::changes`, what changed from the previous frame's plan,
+//!    which is what crosses to the renderer: `diff` of the two plans, listed from the nodes
+//!    the update made again, or `diff` itself after a rebuild;
 //! 6. `bridge_apply`: `PlanBridge::apply`, which turns the plan into the records the
 //!    renderer gets, asking the document about clicks, keys, semantics and the pointer.
 //!    Only the scenarios built on an `HtmlDom` have a bridge, so only they time it. The
@@ -68,9 +72,8 @@ use criterion::{Criterion, criterion_group, criterion_main};
 use dioxus_compose::Batch;
 use dioxus_compose::html::prelude::*;
 use dioxus_compose::html::{
-    DisplayList, DisplayListDiff, LiteralColours, NodeId, Plan, PlanBridge, PlanChange,
-    TextLineHeight, TextMeasureRequest, TextMeasurer, TextMetrics, diff, layout_document,
-    plan_from,
+    DisplayList, DisplayListDiff, IncrementalPlan, LiteralColours, NodeId, PlanBridge, PlanChange,
+    TextLineHeight, TextMeasureRequest, TextMeasurer, TextMetrics, layout_document,
 };
 use dioxus_core::ScopeId;
 
@@ -110,6 +113,8 @@ struct Sent {
     entries_removed: usize,
     order_changed: bool,
     plan_changes: usize,
+    /// Why the frame's plan was built from scratch, `None` when it was updated in place.
+    rebuilt: Option<&'static str>,
 }
 
 impl Sent {
@@ -120,6 +125,7 @@ impl Sent {
             entries_removed: list_diff.removed.len(),
             order_changed: list_diff.order.is_some(),
             plan_changes: changes.len(),
+            rebuilt: None,
         }
     }
 }
@@ -216,7 +222,7 @@ impl Bridged {
 
     /// Adds the bridge's stage to a frame that `Downstream::finish` timed, handing the
     /// bridge the diff that frame already made. `Downstream` plans the same display list
-    /// the document does (`plan_from`, literal colours, no images), so its diff is the
+    /// the document does (literal colours, no images), so its diff is the
     /// diff of the document's plans. What the bridge needs that is not its own work (the
     /// plan, closing the batch) is left out of the total.
     fn finish_frame(
@@ -235,7 +241,8 @@ impl Bridged {
 /// The diff and plan stages, shared by every scenario: everything after the display list.
 struct Downstream {
     list: DisplayList,
-    plan: Plan,
+    /// The previous frame's plan, and what it needs to make the next from it.
+    planner: IncrementalPlan,
     /// The last frame's plan diff, which a scenario with a bridge hands to it, so the frame
     /// diffs its plans once, as the Host does.
     changes: Vec<PlanChange>,
@@ -243,10 +250,11 @@ struct Downstream {
 
 impl Downstream {
     fn new(list: DisplayList) -> Self {
-        let plan = plan_from(&list);
+        let mut planner = IncrementalPlan::new();
+        planner.rebuild(&list, &mut LiteralColours, None);
         Self {
             list,
-            plan,
+            planner,
             changes: Vec::new(),
         }
     }
@@ -263,16 +271,20 @@ impl Downstream {
         let at = Instant::now();
         let list_diff = list.diff_from(&self.list);
         let diffed = Instant::now();
-        let plan = plan_from(&list);
+        self.planner
+            .update(&list, &list_diff, &mut LiteralColours, None);
         let planned = Instant::now();
-        let changes = diff(&self.plan, &plan);
+        let changes = self
+            .planner
+            .changes()
+            .expect("the planner had the previous frame's plan");
         let plan_diffed = Instant::now();
 
-        let sent = Sent::of(&list, &list_diff, &changes);
+        let mut sent = Sent::of(&list, &list_diff, &changes);
+        sent.rebuilt = self.planner.stats().rebuilt;
         drop(black_box(list_diff));
         self.changes = black_box(changes);
         self.list = list;
-        self.plan = plan;
         let ended = Instant::now();
 
         times.display_list_diff = diffed - at;
@@ -716,13 +728,17 @@ fn report_sent(frames: &mut dyn Frames) {
     let (_, sent) = frames.frame();
     eprintln!(
         "html_frame {}: one frame sends {} of {} display list entries, {} removed, \
-         order changed: {}, {} plan changes",
+         order changed: {}, {} plan changes, plan {}",
         frames.name(),
         sent.entries_changed,
         sent.entries,
         sent.entries_removed,
         sent.order_changed,
-        sent.plan_changes
+        sent.plan_changes,
+        sent.rebuilt
+            .map_or("updated in place".to_string(), |why| format!(
+                "rebuilt: {why}"
+            ))
     );
 }
 

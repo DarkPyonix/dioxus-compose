@@ -404,8 +404,18 @@ impl HtmlRuntime {
         }
         if let Some(plan) = self.plan_at(viewport) {
             let _span = frame_phase!(BridgeApply);
-            self.bridge
-                .apply(plan, viewport, &self.dom, &mut self.batch);
+            match self.plan_changes(&plan) {
+                Some(changes) => self.bridge.apply_with_changes(
+                    plan,
+                    changes,
+                    viewport,
+                    &self.dom,
+                    &mut self.batch,
+                ),
+                None => self
+                    .bridge
+                    .apply(plan, viewport, &self.dom, &mut self.batch),
+            }
         }
         self.scroll
             .write(&mut self.dom, &self.bridge, &mut self.batch);
@@ -429,6 +439,13 @@ impl HtmlRuntime {
             &|node| bridge.node_id(PlanKey::Node(node)),
             &mut self.batch,
         );
+    }
+
+    /// What changed from the plan the bridge drew last to `plan`, when the document made the
+    /// one from the other, so the bridge does not compare the two plans again.
+    fn plan_changes(&mut self, plan: &crate::html::Plan) -> Option<Vec<crate::html::PlanChange>> {
+        let from = self.bridge.applied_revision()?;
+        self.dom.take_plan_changes(from, plan.revision)
     }
 
     /// Lays the document out in `viewport`, in dp, and returns what to draw.
@@ -519,7 +536,12 @@ impl HtmlRuntime {
         }
         if let Some(plan) = self.plan_at(viewport) {
             let _span = frame_phase!(BridgeApply);
-            self.bridge.apply(plan, viewport, &self.dom, batch);
+            match self.plan_changes(&plan) {
+                Some(changes) => self
+                    .bridge
+                    .apply_with_changes(plan, changes, viewport, &self.dom, batch),
+                None => self.bridge.apply(plan, viewport, &self.dom, batch),
+            }
         }
         self.scroll.write(&mut self.dom, &self.bridge, batch);
         Self::sync_focus(

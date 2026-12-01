@@ -427,3 +427,28 @@ pub(crate) fn apply_natural_sizes(doc: &mut BaseDocument, lookup: &mut ImageLook
         }
     }
 }
+
+/// Says whether the tinted or inline SVG registration `id` is drawn in the plan being made,
+/// for a plan updated in place rather than built: such a plan draws the registrations of
+/// the boxes it does not place again without asking for them, and must count them as drawn
+/// so that they are not let go, and must count one no box draws any more as not drawn so
+/// that it is, as a plan built from scratch would. Any other id is left alone.
+pub(crate) fn mark_drawn(id: AssetId, drawn: bool) {
+    TINTED.with_borrow_mut(|tinted| {
+        let plan = tinted.plan;
+        let drawn_in = if drawn { plan } else { plan.saturating_sub(1) };
+        for source in tinted.sources.values_mut() {
+            if let Some(tint) = source.tints.iter_mut().find(|tint| tint.id == id.0) {
+                tint.drawn_in = drawn_in;
+                return;
+            }
+        }
+        if let Some(picture) = tinted
+            .inline
+            .values_mut()
+            .find(|picture| picture.id == id.0)
+        {
+            picture.drawn_in = drawn_in;
+        }
+    })
+}
