@@ -56,7 +56,7 @@ cargo test --workspace "${mock[@]}"
 phases=(--features mock-renderer,patched-blitz,frame-phases)
 cargo clippy -p dioxus-compose --all-targets "${phases[@]}" -- -D warnings
 cargo test -p dioxus-compose "${phases[@]}" --lib --test nfr9_frame_phases frame_phases
-cargo test -p dioxus-compose "${phases[@]}" --test nfr9_css_transition_scope
+cargo test -p dioxus-compose "${phases[@]}" --test nfr9_css_transition_scope --test nfr9_window_paint
 # A headless or documentation build, with neither renderer feature. It has to compile, and
 # the tests that assert it does not quietly pretend to have a renderer only exist in it.
 cargo test -p dioxus-compose --no-default-features

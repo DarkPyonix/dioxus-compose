@@ -7,7 +7,7 @@
 //! decorations from its computed style.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use blitz_dom::node::SpecialElementData;
 use blitz_dom::{BaseDocument, Node, NodeData};
@@ -27,16 +27,20 @@ use crate::layout::{
 };
 use crate::paint::display_list::{
     AnimatedProperty, AnimatedValue, Animation, Border, BorderLine, BoxShadow, CanvasBackground,
-    Corners, DisplayList, FlattenedSpace, ImageFallback, InputField, InputKind, MarkerShape,
-    MeasuredAlt, MeasuredMarker, MeasuredTexts, NodeEntry, Outline, PlayDirection, Radius, Rect,
-    Rgba, RunMarker, ScrollContainer, Sides, SkippedTransform, TextAlign, TextDecoration, TextRun,
-    Transform2D, Transform3D, TransformFunction3D,
+    Corners, DisplayList, DisplayListDiff, FlattenedSpace, ImageFallback, InputField, InputKind,
+    MarkerShape, MeasuredAlt, MeasuredMarker, MeasuredTexts, NodeEntry, Outline, PlayDirection,
+    Radius, Rect, Rgba, RunMarker, ScrollContainer, Sides, SkippedTransform, TextAlign,
+    TextDecoration, TextRun, Transform2D, Transform3D, TransformFunction3D,
 };
 use crate::paint::motion::{AnimationRequest, Playback};
 use crate::paint::transform::{self, Moved, Perspective};
 
 /// What the first walk settles for one box.
+#[derive(PartialEq)]
 struct Placed {
+    /// The box as layout left it, which the entry reads its padding, border and content
+    /// boxes from.
+    layout: taffy::Layout,
     rect: Rect,
     /// Clip imposed by ancestors.
     clip: Option<Rect>,
@@ -87,6 +91,50 @@ struct Ambient {
     perspective: Option<Perspective>,
 }
 
+/// Where each box of a built list was placed, kept so the next build can tell which boxes
+/// are where they were.
+#[derive(Default)]
+pub(crate) struct Placements(HashMap<NodeId, Placed>);
+
+/// The list a build may take entries from instead of building them again: the list built
+/// last, the placements made for it, and the nodes whose entries can have changed since for
+/// a reason their placement does not show. Those are the nodes whose style changed, and the
+/// ancestors and descendants of each: a box's text runs read the styles of the inline
+/// elements inside it, and its text decoration those of the elements around it.
+pub(crate) struct Prior<'p> {
+    pub(crate) list: DisplayList,
+    pub(crate) placements: Placements,
+    pub(crate) touched: &'p HashSet<NodeId>,
+}
+
+/// A display list, what it was built from, and what can have changed from the prior list.
+pub(crate) struct Built {
+    pub(crate) list: DisplayList,
+    pub(crate) placements: Placements,
+    pub(crate) prior: PriorChanges,
+    /// How many entries were built rather than taken from the prior list.
+    pub(crate) entries_built: usize,
+}
+
+/// What a build knows of how its list differs from the prior one.
+pub(crate) enum PriorChanges {
+    /// The build was given no prior list.
+    Nothing,
+    /// The prior list, given back whole because nothing could be taken from it.
+    Whole(DisplayList),
+    /// Entries were taken from the prior list; [`TakenChanges::diff`] says what changed.
+    Taken(TakenChanges),
+}
+
+/// The entries a build made where it could have taken them from the prior list, with the
+/// prior entry of each, and the prior list's order and canvas: everything
+/// [`DisplayList::diff_from`] the prior list needs, once the list is finished.
+pub(crate) struct TakenChanges {
+    order: Vec<NodeId>,
+    canvas: Option<CanvasBackground>,
+    built: Vec<(usize, Option<NodeEntry>)>,
+}
+
 /// Reads a laid-out document into a display list. `playback` says which motions a renderer
 /// plays: with it, a box's `@keyframes` animations are listed on its entry and its
 /// transform is kept as one; without it the document is drawn as it is resolved.
@@ -99,6 +147,39 @@ pub(crate) fn build_display_list<'a>(
     playback: Option<&'a mut dyn Playback>,
     scroll_offsets: &'a HashMap<NodeId, (f32, f32)>,
 ) -> DisplayList {
+    build_display_list_from(doc, texts, images, playback, scroll_offsets, None).list
+}
+
+/// The entries of the prior list, each taken out when the new list uses it.
+struct Taken<'p> {
+    entries: Vec<Option<NodeEntry>>,
+    index: HashMap<NodeId, usize>,
+    order: Vec<NodeId>,
+    canvas: Option<CanvasBackground>,
+    placements: Placements,
+    touched: &'p HashSet<NodeId>,
+}
+
+/// [`build_display_list`], taking from `prior` every entry that cannot have changed since
+/// it was built, and saying what changed from it.
+///
+/// An entry is taken when its node's style and the styles around it are as they were, its
+/// box was placed exactly as before, and nothing it is drawn with lives outside the style
+/// and the layout: images (which arrive whenever the resolver has them), form controls
+/// (whose state the user changes), scroll containers (whose content size is measured from
+/// the boxes inside), and the root element and `<body>` (which the canvas background is
+/// taken off). Every other entry is built, so the list is the one a build from nothing
+/// makes. The caller decides whether a prior can be used at all: never with `playback`,
+/// whose motions are described anew each frame, nor after anything other than styles
+/// changed (the tree, attributes, stylesheets, the viewport, hover).
+pub(crate) fn build_display_list_from<'a>(
+    doc: &'a BaseDocument,
+    texts: &'a MeasuredTexts,
+    images: &'a mut ImageLookup<'_>,
+    playback: Option<&'a mut dyn Playback>,
+    scroll_offsets: &'a HashMap<NodeId, (f32, f32)>,
+    prior: Option<Prior<'_>>,
+) -> Built {
     let mut painter = Painter {
         doc,
         texts,
@@ -128,9 +209,61 @@ pub(crate) fn build_display_list<'a>(
     if painter.placed.contains_key(&root) {
         painter.paint_context(root);
     }
+    // A prior list whose nodes are not each listed once cannot be told apart by node, so
+    // nothing is taken from it and it is compared whole at the end.
+    let (mut taken, whole) = match prior {
+        None => (None, None),
+        Some(prior) => {
+            let order = prior.list.order();
+            let index: HashMap<NodeId, usize> = order
+                .iter()
+                .enumerate()
+                .map(|(index, &node)| (node, index))
+                .collect();
+            if index.len() == order.len() {
+                let DisplayList {
+                    canvas, entries, ..
+                } = prior.list;
+                let taken = Taken {
+                    entries: entries.into_iter().map(Some).collect(),
+                    index,
+                    order,
+                    canvas,
+                    placements: prior.placements,
+                    touched: prior.touched,
+                };
+                (Some(taken), None)
+            } else {
+                (None, Some(prior.list))
+            }
+        }
+    };
     let mut entries = Vec::new();
     let mut index_of = HashMap::new();
+    // The entries built here, by their index in the new list, with the prior entry of
+    // their node: only these can differ from the prior list.
+    let mut built: Vec<(usize, Option<NodeEntry>)> = Vec::new();
+    let mut entries_built = 0;
     for &id in &painter.order {
+        if let Some(taken) = taken.as_mut() {
+            if let Some(entry) = painter.take_unchanged(id, taken) {
+                index_of.insert(id, entries.len());
+                entries.push(entry);
+                continue;
+            }
+            entries_built += 1;
+            if let Some(entry) = painter.entry(id) {
+                let before = taken
+                    .index
+                    .get(&entry.node)
+                    .and_then(|&index| taken.entries[index].take());
+                built.push((entries.len(), before));
+                index_of.insert(id, entries.len());
+                entries.push(entry);
+            }
+            continue;
+        }
+        entries_built += 1;
         if let Some(entry) = painter.entry(id) {
             index_of.insert(id, entries.len());
             entries.push(entry);
@@ -149,12 +282,57 @@ pub(crate) fn build_display_list<'a>(
         }
     }
     let canvas = painter.canvas_background(&mut entries, &index_of);
-    DisplayList {
+    let list = DisplayList {
         canvas,
         entries,
         transitions: Vec::new(),
-        skipped_transforms: painter.skipped,
-        flattened_spaces: painter.flattened,
+        skipped_transforms: std::mem::take(&mut painter.skipped),
+        flattened_spaces: std::mem::take(&mut painter.flattened),
+    };
+    let prior = match (taken, whole) {
+        (Some(taken), _) => PriorChanges::Taken(TakenChanges {
+            order: taken.order,
+            canvas: taken.canvas,
+            built,
+        }),
+        (None, Some(whole)) => PriorChanges::Whole(whole),
+        (None, None) => PriorChanges::Nothing,
+    };
+    Built {
+        list,
+        placements: Placements(std::mem::take(&mut painter.placed)),
+        prior,
+        entries_built,
+    }
+}
+
+impl TakenChanges {
+    /// [`DisplayList::diff_from`] the prior list, for `list` as the build made it and as the
+    /// caller then finished it, changing only entries the build made: every other entry was
+    /// taken from the prior list as it was.
+    pub(crate) fn diff(self, list: &DisplayList) -> DisplayListDiff {
+        let changed = self
+            .built
+            .into_iter()
+            .filter(|(index, before)| before.as_ref() != Some(&list.entries[*index]))
+            .map(|(index, _)| list.entries[index].clone())
+            .collect();
+        let order = list.order();
+        let present: HashSet<NodeId> = order.iter().copied().collect();
+        let removed = self
+            .order
+            .iter()
+            .copied()
+            .filter(|node| !present.contains(node))
+            .collect();
+        let order = (order != self.order).then_some(order);
+        DisplayListDiff {
+            changed,
+            removed,
+            order,
+            transitions: list.transitions.clone(),
+            canvas: (list.canvas != self.canvas).then(|| list.canvas.clone()),
+        }
     }
 }
 
@@ -556,6 +734,7 @@ impl Painter<'_, '_> {
         self.placed.insert(
             id,
             Placed {
+                layout: *layout,
                 rect,
                 clip: ambient.clip,
                 opacity,
@@ -737,6 +916,47 @@ impl Painter<'_, '_> {
                 }
             }
         }
+    }
+
+    /// The prior entry of `id`, taken out of `taken`, when it cannot differ from the entry
+    /// [`Painter::entry`] would build now. See [`build_display_list_from`].
+    fn take_unchanged(&self, id: NodeId, taken: &mut Taken<'_>) -> Option<NodeEntry> {
+        if taken.touched.contains(&id) {
+            return None;
+        }
+        let placed = self.placed.get(&id)?;
+        if taken.placements.0.get(&id) != Some(placed) {
+            return None;
+        }
+        let node = self.doc.get_node(id)?;
+        let NodeData::Element(element) = &node.data else {
+            return None;
+        };
+        if id == self.doc.root_element().id
+            || !matches!(element.special_data, SpecialElementData::None)
+            || matches!(
+                &*element.name.local,
+                "html" | "body" | "img" | "svg" | "input" | "textarea" | "select"
+            )
+        {
+            return None;
+        }
+        if node
+            .primary_styles()
+            .is_some_and(|style| background::has_background_image(&style))
+        {
+            return None;
+        }
+        let &index = taken.index.get(&id)?;
+        let before = taken.entries[index].as_ref()?;
+        if before.scroll.is_some()
+            || before.image.is_some()
+            || before.input.is_some()
+            || !before.backgrounds.is_empty()
+        {
+            return None;
+        }
+        taken.entries[index].take()
     }
 
     fn entry(&self, id: NodeId) -> Option<NodeEntry> {

@@ -432,7 +432,8 @@ pub struct PlanBridge {
     viewport_sent: Option<(f32, f32)>,
     nodes: HashMap<PlanKey, Placed>,
     handlers: HashMap<u64, BridgeHandler>,
-    previous: Option<Plan>,
+    /// The plan applied last, or only its revision when it was lent rather than handed over.
+    previous: Option<Applied>,
     /// The size the page is given: the window's width, and the larger of the window's
     /// height and the page's content.
     page_size: (f32, f32),
@@ -708,7 +709,31 @@ impl PlanBridge {
     /// The layout revision of the plan this bridge was handed last, `None` before the first.
     /// A plan made outside an [`HtmlDom`](crate::html::HtmlDom) has revision `0`.
     pub fn applied_revision(&self) -> Option<u64> {
-        self.previous.as_ref().map(|plan| plan.revision)
+        self.previous.as_ref().map(|applied| applied.revision)
+    }
+
+    /// [`PlanBridge::apply_with_changes`] for a plan the caller keeps: the bridge reads it
+    /// and keeps only its revision, so the plan is not copied. `unchanged` says the plan is
+    /// the one applied last, and then only the viewport is brought up to date.
+    ///
+    /// A later [`PlanBridge::apply`] without changes has no plan of this one's to compare
+    /// against, and draws the page it is given anew.
+    pub(crate) fn apply_lent(
+        &mut self,
+        plan: &Plan,
+        unchanged: bool,
+        changes: Option<Vec<PlanChange>>,
+        viewport: (f32, f32),
+        clicks: &dyn ClickTargets,
+        batch: &mut Batch,
+    ) {
+        self.apply_from(
+            Incoming::Lent(plan, unchanged),
+            changes,
+            viewport,
+            clicks,
+            batch,
+        );
     }
 
     /// [`PlanBridge::apply`] for a frame that has already diffed its plan: `changes` is
@@ -734,7 +759,28 @@ impl PlanBridge {
         clicks: &dyn ClickTargets,
         batch: &mut Batch,
     ) {
-        if plan.unchanged
+        self.apply_from(
+            Incoming::Owned(Box::new(plan)),
+            changes,
+            viewport,
+            clicks,
+            batch,
+        );
+    }
+
+    fn apply_from(
+        &mut self,
+        incoming: Incoming<'_>,
+        changes: Option<Vec<PlanChange>>,
+        viewport: (f32, f32),
+        clicks: &dyn ClickTargets,
+        batch: &mut Batch,
+    ) {
+        let (plan, unchanged) = match &incoming {
+            Incoming::Owned(plan) => (&**plan, plan.unchanged),
+            Incoming::Lent(plan, unchanged) => (*plan, *unchanged),
+        };
+        if unchanged
             && self
                 .previous
                 .as_ref()
@@ -747,6 +793,14 @@ impl PlanBridge {
             .then(|| std::mem::replace(&mut self.fonts, plan.fonts.clone()));
         self.page_size = (viewport.0, viewport.1.max(page_extent(&plan.root)));
         self.canvas_source = plan.canvas;
+        // Brushes the plan no longer uses. compose-rust keeps a registration for the life
+        // of the process and sends it once, so only the bridge's own record of them goes.
+        let gone: HashSet<BrushId> = self
+            .brushes
+            .keys()
+            .filter(|id| !plan.brushes.contains_key(id))
+            .copied()
+            .collect();
         if self.brushes != plan.brushes {
             self.brushes.clone_from(&plan.brushes);
         }
@@ -828,32 +882,37 @@ impl PlanBridge {
                 }
             }
             Some(previous) => {
-                let changes = changes.unwrap_or_else(|| diff(&previous, &plan));
-                let (moved, kind_changed) = self.apply_changes(
-                    batch,
-                    changes,
-                    &previous,
-                    PlanWalk {
-                        root: &plan.root,
-                        nodes: &nodes,
-                    },
-                    &pinned,
-                    clicks,
-                );
+                let changes = match (changes, &previous.plan) {
+                    (Some(changes), _) => Some(changes),
+                    (None, Some(before)) => Some(diff(before, plan)),
+                    (None, None) => None,
+                };
+                let (moved, kind_changed) = match changes {
+                    Some(changes) => self.apply_changes(
+                        batch,
+                        changes,
+                        previous.revision,
+                        PlanWalk {
+                            root: &plan.root,
+                            nodes: &nodes,
+                        },
+                        &pinned,
+                        clicks,
+                    ),
+                    // The plan before was lent and is gone, so there is nothing to compare
+                    // with: the page is drawn anew.
+                    None => {
+                        self.replace_page(batch, &plan.root, clicks);
+                        self.play_nodes(batch, &nodes, Vec::new(), Vec::new(), clicks);
+                        (true, Vec::new())
+                    }
+                };
                 // New fonts restyle text across the page, so every node is asked again.
                 let moved = moved || old_fonts.is_some();
                 changes_seen = Some((previous.revision, moved, kind_changed));
                 if let Some(old_fonts) = &old_fonts {
                     self.refresh_fonts(batch, old_fonts, clicks);
                 }
-                // Brushes the plan no longer uses. compose-rust keeps a registration for
-                // the life of the process and sends it once, so only the bridge's own
-                // record of them goes.
-                let gone: HashSet<BrushId> = previous
-                    .brushes_not_in(&plan)
-                    .into_iter()
-                    .map(|(id, _)| id)
-                    .collect();
                 if !gone.is_empty() {
                     self.paints.retain(|(id, _, _), _| !gone.contains(id));
                 }
@@ -868,14 +927,21 @@ impl PlanBridge {
         };
         self.sync_pointer(batch, clicks, asked);
         self.sync_active_descendants(batch);
-        self.previous = Some(plan);
+        let revision = plan.revision;
+        self.previous = Some(Applied {
+            revision,
+            plan: match incoming {
+                Incoming::Owned(plan) => Some(*plan),
+                Incoming::Lent(..) => None,
+            },
+        });
     }
 
     fn apply_changes(
         &mut self,
         batch: &mut Batch,
         changes: Vec<PlanChange>,
-        previous: &Plan,
+        previous_revision: u64,
         walk: PlanWalk<'_>,
         pinned: &[PlanKey],
         clicks: &dyn ClickTargets,
@@ -930,7 +996,7 @@ impl PlanBridge {
         // A handler added to or taken off a box changes nothing in the plan, and the page's
         // size follows the window. Only the nodes the page says may have changed, and the
         // ones the plan changed, are asked about, when the page can tell.
-        let asked = Asked::of(clicks, previous.revision, moved, &kind_changed);
+        let asked = Asked::of(clicks, previous_revision, moved, &kind_changed);
         let mut span_dirty: Vec<PlanKey> = Vec::new();
         for &node in nodes {
             if !asked.node(node) {
@@ -3108,6 +3174,20 @@ fn positions(start: f32, size: f32, from: f32, to: f32, repeat: TileRepeat) -> V
         }
     }
     out
+}
+
+/// A plan handed to the bridge, or lent to it for one apply.
+enum Incoming<'p> {
+    Owned(Box<Plan>),
+    /// The plan, and whether it is the one applied last.
+    Lent(&'p Plan, bool),
+}
+
+/// What the bridge keeps of the plan it applied last: its revision, and the plan itself
+/// when it was handed over rather than lent.
+struct Applied {
+    revision: u64,
+    plan: Option<Plan>,
 }
 
 /// The new plan's root and its nodes in tree order, walked once per apply and shared by
