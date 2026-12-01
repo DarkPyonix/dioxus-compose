@@ -702,6 +702,12 @@ impl IncrementalPlan {
         self.plan.as_ref()
     }
 
+    /// The plan of the list given last, to change what the planner does not keep track of
+    /// (its revision and fonts).
+    pub(crate) fn plan_mut(&mut self) -> Option<&mut Plan> {
+        self.plan.as_mut()
+    }
+
     /// What making the last plan took.
     pub fn stats(&self) -> PlanStats {
         self.stats

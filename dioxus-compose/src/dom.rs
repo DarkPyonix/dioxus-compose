@@ -15,7 +15,7 @@ mod writer;
 
 use std::any::Any;
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::pin::{Pin, pin};
 use std::rc::Rc;
@@ -54,13 +54,15 @@ use crate::layout::{
     run_layout_incremental,
 };
 use crate::paint::bridge::ClickTargets;
-use crate::paint::build::build_display_list;
+use crate::paint::build::{Placements, Prior, PriorChanges, build_display_list_from};
 use crate::paint::display_list::{
     AnimatedProperty, DisplayList, DisplayListDiff, FlattenedSpace, InputKind, Rect, Sides,
 };
 use crate::paint::motion::{
     MotionState, Playing, SETTLE_MARGIN, Scan, rewrite_reduced_motion, transitions,
 };
+#[cfg(feature = "frame-phases")]
+use crate::paint::plan::PlanStats;
 use crate::paint::plan::{ColourResolver, IncrementalPlan, Plan, PlanChange, plan_from_images};
 pub use pointer::{
     AppRegion, Cursor, PointerInput, PointerKind, PointerSubscription, PointerType, UserSelect,
@@ -170,6 +172,66 @@ pub(crate) fn rewrite_env(css: &str, insets: Option<Sides<f32>>, titlebar: Optio
     }
     out.push_str(&css[at..]);
     out
+}
+
+/// What changed from the display list of the layout before to the current one: known once
+/// it is first asked for, from the list it replaced, unless the build already knew.
+enum ListChange {
+    Known(DisplayListDiff),
+    /// The list the current one replaced, `None` when there was none.
+    Since(Option<DisplayList>),
+}
+
+/// What the last display list build did, counted in entries. Reached as
+/// `dioxus_compose::frame_phases::DisplayListStats`, with the `frame-phases` feature.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DisplayListStats {
+    /// The entries in the list.
+    pub entries: usize,
+    /// The entries built, rather than taken unchanged from the list before. Zero for a
+    /// layout that found nothing to do.
+    pub entries_built: usize,
+}
+
+/// The nodes whose display list entries can have changed because the styles in
+/// `restyled` changed: those nodes and their ancestors (a box's text runs read the styles
+/// of the inline elements inside it), and the descendants of the nodes in `text_restyled`
+/// (text decoration reaches the text inside a box without restyling it). A change to an
+/// inherited property restyles the descendants it reaches, so they are in `restyled`
+/// themselves; a node restyled to the same text style passes nothing down.
+fn touched_nodes(
+    doc: &BaseDocument,
+    restyled: &[NodeId],
+    text_restyled: &[NodeId],
+) -> HashSet<NodeId> {
+    let mut touched = HashSet::new();
+    let mut below: Vec<NodeId> = Vec::new();
+    for &id in restyled {
+        let mut current = Some(id);
+        while let Some(at) = current {
+            if !touched.insert(at) && at != id {
+                break;
+            }
+            current = doc
+                .get_node(at)
+                .and_then(|node| node.layout_parent.get().or(node.parent));
+        }
+    }
+    below.extend_from_slice(text_restyled);
+    let mut seen = HashSet::new();
+    while let Some(id) = below.pop() {
+        if !seen.insert(id) {
+            continue;
+        }
+        touched.insert(id);
+        if let Some(node) = doc.get_node(id) {
+            below.extend(node.children.iter().copied());
+            if let Some(children) = node.layout_children.borrow().as_ref() {
+                below.extend(children.iter().copied());
+            }
+        }
+    }
+    touched
 }
 
 /// Draws checkboxes and radio buttons the way their `appearance` says, which the style
@@ -284,7 +346,17 @@ pub struct HtmlDom {
     base_url: String,
     color_scheme: ColorScheme,
     current: Option<DisplayList>,
-    previous: Option<DisplayList>,
+    /// What changed from the list of `previous_revision` to `current`.
+    change: ListChange,
+    /// Where the build of `current` placed each box, for the next build to take the entries
+    /// of unchanged boxes from `current`.
+    placements: Placements,
+    /// What the build of `current` did, read only with the `frame-phases` feature.
+    #[cfg_attr(not(feature = "frame-phases"), allow(dead_code))]
+    list_stats: DisplayListStats,
+    /// Whether a build takes unchanged entries from the list before. Off, every list is
+    /// built and planned from nothing, which a test compares the other way against.
+    incremental_paint: bool,
     /// The time CSS transitions and animations are resolved at, in seconds.
     now: f64,
     /// The `now` value at the most recent layout pass.
@@ -307,10 +379,11 @@ pub struct HtmlDom {
     /// What the last layout touched, counted in nodes.
     #[cfg(feature = "frame-phases")]
     layout_work: crate::layout::LayoutWork,
-    /// The layout revision of the list in `previous`.
+    /// The layout revision of the list `current` replaced.
     previous_revision: u64,
-    /// The `(layout_revision, plan)` cached from the last `HtmlDom::plan` call.
-    cached_plan: Option<(u64, Plan)>,
+    /// The layout revision of the last plan made, and that plan when the planner does not
+    /// hold it (it was made with colours that are not literal).
+    last_plan: Option<(u64, Option<Plan>)>,
     /// Plans each list with literal colours from the plan of the list before it.
     planner: IncrementalPlan,
     /// The layout revision the planner's plan was made for.
@@ -436,7 +509,10 @@ impl HtmlDom {
             base_url,
             color_scheme: config.color_scheme,
             current: None,
-            previous: None,
+            change: ListChange::Since(None),
+            placements: Placements::default(),
+            list_stats: DisplayListStats::default(),
+            incremental_paint: true,
             now: 0.0,
             last_layout_now: None,
             motion: MotionState::default(),
@@ -450,7 +526,7 @@ impl HtmlDom {
             #[cfg(feature = "frame-phases")]
             layout_work: crate::layout::LayoutWork::default(),
             previous_revision: 0,
-            cached_plan: None,
+            last_plan: None,
             planner: IncrementalPlan::new(),
             planned_revision: None,
             planned_from: None,
@@ -693,12 +769,22 @@ impl HtmlDom {
             && !self.motion.ticking
             && self.current.is_some()
         {
-            self.previous = self.current.clone();
-            self.previous_revision = self.layout_revision;
-            return self
+            let current = self
                 .current
                 .as_ref()
                 .expect("checked `self.current.is_some()` above");
+            // The list before is the current one, so nothing changed but the transitions,
+            // which a diff always lists.
+            self.change = ListChange::Known(DisplayListDiff {
+                transitions: current.transitions.clone(),
+                ..DisplayListDiff::default()
+            });
+            self.list_stats = DisplayListStats {
+                entries: current.entries.len(),
+                entries_built: 0,
+            };
+            self.previous_revision = self.layout_revision;
+            return current;
         }
         self.last_layout_now = Some(self.now);
         // While the Host ticks a motion, a layout whose one cause is the clock is a tick,
@@ -743,6 +829,17 @@ impl HtmlDom {
         }
         let style_span = frame_phase!(StyleResolve);
         let stylesheet_dirty = std::mem::take(&mut self.state.stylesheet_dirty);
+        // Only styles changed, on particular nodes: the boxes are the ones of the last
+        // build, and an entry whose node and the nodes around it kept their styles, and
+        // whose box sits where it did, can be taken from the last list.
+        let mut styles_only = !unsettled
+            && !tree_dirty
+            && dirty_nodes.is_empty()
+            && dirty_children_nodes.is_empty()
+            && !viewport_changed
+            && !pointer_restyle
+            && !stylesheet_dirty
+            && self.layout_state.initialized;
         if stylesheet_dirty || viewport_changed {
             self.forget_author_styles();
         } else if tree_dirty || pointer_restyle {
@@ -787,7 +884,9 @@ impl HtmlDom {
             &non_inherited_style_nodes,
             &mut self.layout_state,
         );
+        styles_only = styles_only && !self.layout_state.boxes_rebuilt;
         let scan = self.motion.scan(&self.doc, now);
+        styles_only = styles_only && scan.catch_up == 0;
         for _ in 0..scan.catch_up {
             resolve_styles(&mut self.doc, now);
             self.layout_state.invalidate_all();
@@ -880,8 +979,24 @@ impl HtmlDom {
             .iter()
             .map(|(&id, pos)| (id, (pos.x as f32, pos.y as f32)))
             .collect();
+        // Motions a renderer plays are described anew on every build, so a build that
+        // describes them takes nothing from the list before.
+        let reuse = styles_only
+            && !described
+            && was_initialized
+            && self.incremental_paint
+            && self.current.is_some();
+        let touched = if reuse {
+            touched_nodes(
+                &self.doc,
+                &self.layout_state.restyled,
+                &self.layout_state.text_restyled,
+            )
+        } else {
+            HashSet::new()
+        };
         let texts = &self.layout_state.texts;
-        let list = if described {
+        let (list, change, placements, entries_built) = if described {
             self.motion.begin_frame();
             let mut playing = Playing {
                 scan: &scan,
@@ -889,30 +1004,73 @@ impl HtmlDom {
                 prior: self.current.as_ref(),
                 now,
             };
-            let mut list = build_display_list(
+            let built = build_display_list_from(
                 &self.doc,
                 texts,
                 &mut lookup,
                 Some(&mut playing),
                 &scroll_offsets,
+                None,
             );
+            let mut list = built.list;
             // After the last use of `playing`, which holds the motion state mutably.
             apply_appearance(&mut list, |node| self.appearance_is_none(node));
             if animating {
                 list.transitions = transitions(&scan, self.current.as_ref(), &list);
             }
             self.motion.end_frame();
-            list
+            let change = ListChange::Since(self.current.take());
+            (list, change, built.placements, built.entries_built)
         } else {
-            let mut list = build_display_list(&self.doc, texts, &mut lookup, None, &scroll_offsets);
+            let (prior, before) = match self.current.take() {
+                Some(list) if reuse => (
+                    Some(Prior {
+                        list,
+                        placements: std::mem::take(&mut self.placements),
+                        touched: &touched,
+                    }),
+                    None,
+                ),
+                before => (None, before),
+            };
+            let built = build_display_list_from(
+                &self.doc,
+                texts,
+                &mut lookup,
+                None,
+                &scroll_offsets,
+                prior,
+            );
+            let mut list = built.list;
             apply_appearance(&mut list, |node| self.appearance_is_none(node));
-            list
+            let change = match built.prior {
+                PriorChanges::Taken(taken) => ListChange::Known(taken.diff(&list)),
+                PriorChanges::Whole(whole) => ListChange::Since(Some(whole)),
+                PriorChanges::Nothing => ListChange::Since(before),
+            };
+            (list, change, built.placements, built.entries_built)
+        };
+        self.placements = placements;
+        self.list_stats = DisplayListStats {
+            entries: list.entries.len(),
+            entries_built,
         };
         {
             let mut rects = self.mounted_rects.borrow_mut();
-            rects.clear();
-            for entry in &list.entries {
-                rects.insert(entry.node, entry.rect);
+            match &change {
+                // The same nodes in the same order: only the entries that changed can
+                // have moved.
+                ListChange::Known(diff) if diff.order.is_none() && diff.removed.is_empty() => {
+                    for entry in &diff.changed {
+                        rects.insert(entry.node, entry.rect);
+                    }
+                }
+                _ => {
+                    rects.clear();
+                    for entry in &list.entries {
+                        rects.insert(entry.node, entry.rect);
+                    }
+                }
             }
         }
         {
@@ -942,7 +1100,8 @@ impl HtmlDom {
             reported.retain(|node, _| laid_out.contains_key(node));
         }
         self.report_skipped(&list);
-        self.previous = self.current.replace(list);
+        self.current = Some(list);
+        self.change = change;
         self.previous_revision = self.layout_revision;
         self.answers_changed.from = Some(self.layout_revision);
         self.layout_revision += 1;
@@ -1040,14 +1199,27 @@ impl HtmlDom {
         self.diff_from_previous()
     }
 
-    fn diff_from_previous(&self) -> DisplayListDiff {
-        let current = self
-            .current
-            .as_ref()
-            .expect("layout stores the display list it returns");
-        match &self.previous {
-            Some(previous) => current.diff_from(previous),
-            None => current.diff_from(&DisplayList::default()),
+    fn diff_from_previous(&mut self) -> DisplayListDiff {
+        self.list_change().clone()
+    }
+
+    /// What changed from the list of `previous_revision` to the current one, worked out
+    /// now if the build did not already know.
+    fn list_change(&mut self) -> &DisplayListDiff {
+        if let ListChange::Since(before) = &mut self.change {
+            let current = self
+                .current
+                .as_ref()
+                .expect("layout stores the display list it returns");
+            let diff = match before.take() {
+                Some(before) => current.diff_from(&before),
+                None => current.diff_from(&DisplayList::default()),
+            };
+            self.change = ListChange::Known(diff);
+        }
+        match &self.change {
+            ListChange::Known(diff) => diff,
+            ListChange::Since(_) => unreachable!("worked out on the lines above"),
         }
     }
 
@@ -1056,47 +1228,109 @@ impl HtmlDom {
         self.current.as_ref()
     }
 
+    /// What building the display list of the last [`HtmlDom::layout`] did. Only with the
+    /// `frame-phases` feature.
+    #[cfg(feature = "frame-phases")]
+    pub fn display_list_stats(&self) -> DisplayListStats {
+        self.list_stats
+    }
+
+    /// What making the last plan with [`LiteralColours`](crate::html::LiteralColours) did.
+    /// Only with the `frame-phases` feature.
+    #[cfg(feature = "frame-phases")]
+    pub fn plan_stats(&self) -> PlanStats {
+        self.planner.stats()
+    }
+
+    /// Builds every display list and plan from nothing when `on` is false, rather than from
+    /// the ones before. The output is the same either way; a test compares the two. Only
+    /// with the `frame-phases` feature.
+    #[cfg(feature = "frame-phases")]
+    pub fn set_incremental_paint(&mut self, on: bool) {
+        self.incremental_paint = on;
+    }
+
     /// The plan for the last [`HtmlDom::layout`], with colours expressed through
     /// `colours` and images drawn with the assets the configured
     /// [`ResourceResolver`] names. `None` before the first layout.
     pub fn plan(&mut self, colours: &mut dyn ColourResolver) -> Option<Plan> {
-        let list = self.current.as_ref()?;
-        if let Some((rev, cached)) = &self.cached_plan
-            && *rev == self.layout_revision
-        {
-            let mut plan = cached.clone();
+        let reused = self.make_plan(colours)?;
+        let mut plan = self
+            .last_plan()
+            .expect("a plan was just made for the last layout")
+            .clone();
+        if reused {
             plan.transitions.clear();
             plan.unchanged = true;
-            return Some(plan);
         }
-        let images = self
-            .images
-            .as_deref_mut()
-            .map(|images| images as &mut dyn ResourceResolver);
-        let mut plan = if colours.is_literal() {
-            // The planner's last plan is of the list in `previous` exactly when it was made
-            // at that list's revision; then only what changed between the two is planned.
+        Some(plan)
+    }
+
+    /// Makes the plan for the last layout and keeps it, for [`HtmlDom::last_plan`] to lend.
+    /// `Some(true)` when the last layout found nothing to change and the plan before is
+    /// still the one; `None` before the first layout.
+    pub(crate) fn make_plan(&mut self, colours: &mut dyn ColourResolver) -> Option<bool> {
+        self.current.as_ref()?;
+        if self
+            .last_plan
+            .as_ref()
+            .is_some_and(|(revision, _)| *revision == self.layout_revision)
+        {
+            return Some(true);
+        }
+        let plan = if colours.is_literal() {
+            // The planner's last plan is of the list of `previous_revision` exactly when it
+            // was made at that revision; then only what changed between the two is planned.
             let from = self.planned_revision;
-            match (&self.previous, from) {
-                (Some(previous), Some(from)) if from == self.previous_revision => {
-                    let list_diff = list.diff_from(previous);
-                    self.planner.update(list, &list_diff, colours, images);
+            if from == Some(self.previous_revision) && self.incremental_paint {
+                self.list_change();
+            }
+            let list = self.current.as_ref().expect("checked above");
+            let images = self
+                .images
+                .as_deref_mut()
+                .map(|images| images as &mut dyn ResourceResolver);
+            match (&self.change, from) {
+                (ListChange::Known(list_diff), Some(from))
+                    if from == self.previous_revision && self.incremental_paint =>
+                {
+                    self.planner.update(list, list_diff, colours, images);
                 }
                 _ => self.planner.rebuild(list, colours, images),
             }
             self.planned_revision = Some(self.layout_revision);
             self.planned_from = from;
-            self.planner
-                .plan()
-                .expect("the planner was just handed a list")
-                .clone()
+            let plan = self
+                .planner
+                .plan_mut()
+                .expect("the planner was just handed a list");
+            if plan.fonts != *self.font_faces.families() {
+                plan.fonts = self.font_faces.families().clone();
+            }
+            plan.revision = self.layout_revision;
+            None
         } else {
-            plan_from_images(list, colours, images)
+            let list = self.current.as_ref().expect("checked above");
+            let images = self
+                .images
+                .as_deref_mut()
+                .map(|images| images as &mut dyn ResourceResolver);
+            let mut plan = plan_from_images(list, colours, images);
+            plan.fonts = self.font_faces.families().clone();
+            plan.revision = self.layout_revision;
+            Some(plan)
         };
-        plan.fonts = self.font_faces.families().clone();
-        plan.revision = self.layout_revision;
-        self.cached_plan = Some((self.layout_revision, plan.clone()));
-        Some(plan)
+        self.last_plan = Some((self.layout_revision, plan));
+        Some(false)
+    }
+
+    /// The plan made last for this document, by [`HtmlDom::plan`] or by the runtime that
+    /// draws it, read where the document keeps it. `None` before the first.
+    pub(crate) fn last_plan(&self) -> Option<&Plan> {
+        match self.last_plan.as_ref()? {
+            (_, Some(plan)) => Some(plan),
+            (_, None) => self.planner.plan(),
+        }
     }
 
     /// What changed from the plan of layout revision `from` to the plan of revision `to`,
@@ -1117,7 +1351,7 @@ impl HtmlDom {
     /// Replaces the resource resolver; the next layout and plan use it.
     pub fn set_resource_resolver(&mut self, images: Option<Box<dyn ResourceResolver>>) {
         self.images = images;
-        self.cached_plan = None;
+        self.last_plan = None;
         self.planner = IncrementalPlan::new();
         self.planned_revision = None;
         self.planned_from = None;

@@ -41,6 +41,9 @@ use std::time::Instant;
 /// How many nodes a layout restyled and laid out, read with `HtmlDom::last_layout_work`.
 pub use crate::layout::LayoutWork;
 
+/// How many display list entries a layout built, read with `HtmlDom::display_list_stats`.
+pub use crate::dom::DisplayListStats;
+
 /// A part of the Host's frame.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[repr(usize)]
@@ -135,6 +138,10 @@ pub enum Counter {
     BatchRecords,
     /// Bytes in the batch handed to the renderer.
     BatchBytes,
+    /// Display list entries built, rather than taken unchanged from the list before.
+    EntriesBuilt,
+    /// Plan nodes made, rather than kept from the plan before.
+    PlanNodesPlaced,
 }
 
 impl Counter {
@@ -144,6 +151,8 @@ impl Counter {
         Counter::MeasuredItems,
         Counter::BatchRecords,
         Counter::BatchBytes,
+        Counter::EntriesBuilt,
+        Counter::PlanNodesPlaced,
     ];
 
     /// The name in the JSON.
@@ -153,12 +162,14 @@ impl Counter {
             Counter::MeasuredItems => "measured_items",
             Counter::BatchRecords => "batch_records",
             Counter::BatchBytes => "batch_bytes",
+            Counter::EntriesBuilt => "entries_built",
+            Counter::PlanNodesPlaced => "plan_nodes_placed",
         }
     }
 }
 
 const PHASES: usize = 11;
-const COUNTERS: usize = 4;
+const COUNTERS: usize = 6;
 /// Values below this have a bucket each; above it, eight buckets per power of two, so a
 /// percentile is within 12.5% of the true value.
 const LINEAR: usize = 16;
@@ -662,6 +673,15 @@ pub(crate) fn measure_call(items: usize) {
         if state.frame.is_some() {
             state.counts[Counter::MeasureCalls as usize] += 1;
             state.counts[Counter::MeasuredItems as usize] += items as u64;
+        }
+    });
+}
+
+/// Adds `value` to `counter` in the frame that is open, if one is.
+pub(crate) fn count(counter: Counter, value: usize) {
+    let _ = with_state(|state| {
+        if state.frame.is_some() {
+            state.counts[counter as usize] += value as u64;
         }
     });
 }
