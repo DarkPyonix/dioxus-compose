@@ -306,6 +306,10 @@ pub struct HtmlDom {
     layout_revision: u64,
     /// The `(layout_revision, plan)` cached from the last `HtmlDom::plan` call.
     cached_plan: Option<(u64, Plan)>,
+    /// What the last layout may have changed in the answers a [`ClickTargets`] gives
+    /// (listeners, clicks, keys, semantics, cursor, user-select). Holds only for a bridge
+    /// whose previous plan was made at `layout_revision` `from`.
+    answers_changed: AnswersChanged,
     /// Focus requests queued from `MountedData::set_focus`.
     focus_requests: Rc<RefCell<Vec<(NodeId, bool)>>>,
     /// `showModal()` (true) and `close()` (false) calls queued from [`DialogElement`].
@@ -432,6 +436,7 @@ impl HtmlDom {
             layout_state: LayoutState::default(),
             layout_revision: 0,
             cached_plan: None,
+            answers_changed: AnswersChanged::default(),
             focus_requests: Rc::default(),
             dialog_requests: Rc::default(),
             modal_dialogs: std::collections::HashSet::new(),
@@ -664,6 +669,30 @@ impl HtmlDom {
                 .expect("checked `self.current.is_some()` above");
         }
         self.last_layout_now = Some(self.now);
+        // Only a layout whose one cause is the clock, or a change to styles that are not
+        // inherited on particular elements, leaves the answers of every other element as
+        // they were. Anything else (a node, an attribute or a listener added or taken away,
+        // a stylesheet, the viewport, hover, a style that inherits) may change any of them.
+        let narrow = !unsettled
+            && self.layout_state.initialized
+            && !tree_dirty
+            && dirty_nodes.is_empty()
+            && dirty_children_nodes.is_empty()
+            && !viewport_changed
+            && !pointer_restyle
+            && !self.state.stylesheet_dirty
+            && !self.state.listeners_dirty
+            && (!dirty || !dirty_style_nodes.is_empty())
+            && dirty_style_nodes
+                .iter()
+                .all(|node| non_inherited_style_nodes.contains(node));
+        self.answers_changed.from = None;
+        self.answers_changed.narrow = narrow;
+        self.answers_changed.nodes.clear();
+        if narrow {
+            self.answers_changed
+                .collect(&self.doc, dirty_style_nodes.iter().copied());
+        }
         let style_span = frame_phase!(StyleResolve);
         let stylesheet_dirty = std::mem::take(&mut self.state.stylesheet_dirty);
         if stylesheet_dirty || viewport_changed {
@@ -866,6 +895,7 @@ impl HtmlDom {
         }
         self.report_skipped(&list);
         self.previous = self.current.replace(list);
+        self.answers_changed.from = Some(self.layout_revision);
         self.layout_revision += 1;
         self.send_resizes();
         self.current
@@ -1981,6 +2011,11 @@ impl ClickTargets for HtmlDom {
         HtmlDom::node_semantics(self, node, takes_clicks)
     }
 
+    fn answers_changed_since(&self, revision: u64) -> Option<&[NodeId]> {
+        let changed = &self.answers_changed;
+        (changed.narrow && changed.from == Some(revision)).then_some(changed.nodes.as_slice())
+    }
+
     fn pointer_app_region(&self, node: NodeId) -> u8 {
         match self.app_region(node) {
             AppRegion::Auto => 0,
@@ -2005,6 +2040,54 @@ impl ClickTargets for HtmlDom {
             current = self.doc.get_node(id).and_then(|node| node.parent);
         }
         None
+    }
+}
+
+/// The elements whose clicks, keys, semantics, cursor or user-select the last layout may
+/// have changed, for a bridge that would otherwise ask about every element it drew.
+#[derive(Default)]
+struct AnswersChanged {
+    /// The revision of the layout before the last one: the answers below are what changed
+    /// since a plan made then. `None` while a layout is under way.
+    from: Option<u64>,
+    /// Whether `nodes` is the whole of it. When `false`, anything may have changed.
+    narrow: bool,
+    /// The elements whose own styles changed and everything inside them, sorted. What is
+    /// inside is there because `user-select` and `cursor` are read through the ancestors.
+    nodes: Vec<NodeId>,
+}
+
+impl AnswersChanged {
+    /// Puts `roots` and every node inside them, in the document and in the layout tree,
+    /// into `nodes`, sorted and without repeats. The list is its own work queue, so a
+    /// frame reuses its capacity and allocates nothing once it has grown.
+    ///
+    /// Gives up, and says anything may have changed, if the walk reaches more nodes than
+    /// the document holds, which only a cycle in the tree would make it do.
+    fn collect(&mut self, doc: &BaseDocument, roots: impl Iterator<Item = NodeId>) {
+        self.nodes.extend(roots);
+        let limit = doc.tree().len() * 2 + 16;
+        let mut at = 0;
+        while at < self.nodes.len() {
+            if self.nodes.len() > limit {
+                self.narrow = false;
+                self.nodes.clear();
+                return;
+            }
+            if let Some(node) = doc.get_node(self.nodes[at]) {
+                self.nodes.extend_from_slice(&node.children);
+                if let Some(children) = node.layout_children.borrow().as_deref() {
+                    for &child in children {
+                        if !node.children.contains(&child) {
+                            self.nodes.push(child);
+                        }
+                    }
+                }
+            }
+            at += 1;
+        }
+        self.nodes.sort_unstable();
+        self.nodes.dedup();
     }
 }
 
