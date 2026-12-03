@@ -983,12 +983,13 @@ Renderer가 AOT 컴파일된 바이너리이므로 Host가 그리기 코드를 �
 | 3 | `RoundRect` | x, y, w, h, radius, stroke_width |
 | 4 | `Circle` | cx, cy, radius, stroke_width |
 | 5 | `Arc` | cx, cy, radius, start_deg, sweep_deg, stroke_width |
-| 6 | `PolylineRef` | points 에셋 id(FR-16), stroke_width |
-| 7 | `TextAt` | 문자열 (offset, length), x, y, `TypeRole` |
+| 6 | 예약(물러난 `PolylineRef`) | 쓰지 않습니다. 점 에셋 종류가 없어 그린 적이 없고, 같은 선은 `Path`(태그 8)가 그립니다. 받으면 `ProtocolError`입니다 |
+| 7 | `TextAt` | 문자열 (offset, length), x, y, `TypeRole`, `alignment`(compose-rust FR-17.5) |
+| 8 | `Path` | compose-rust FR-17.4의 레코드. 낱말 대신 경로 데이터의 오프셋과 개수, `stroke_width`, `style` |
 
 - `paint`는 FR-13.1의 `Paint`를 그대로 씁니다. 따라서 **`ColorRole`을 보낼 수 있고, 그러면 디자인 시스템이 색을 정합니다.** Canvas라고 해서 FR-14 바깥으로 나가지 않습니다.
-- 점이 많은 경로는 레코드에 넣지 않고 FR-16 에셋으로 등록한 뒤 id로 참조합니다(`PolylineRef`). 그래서 명령 레코드가 고정 길이를 유지합니다.
-- 그라데이션, 셰이더, 이미지 브러시, 임의 베지어 경로는 넣지 않습니다. 13.7의 제외 사유가 그대로 적용됩니다.
+- 점이 많은 경로는 레코드에 넣지 않고 목록의 데이터 영역에 두고 오프셋으로 가리킵니다(compose-rust FR-17.4). 그래서 명령 레코드가 고정 길이를 유지합니다. 에셋으로 등록하지 않는 것은 등록된 바이트가 프로세스가 끝날 때까지 남아, 매 틱 바뀌는 데이터가 메모리를 계속 키우기 때문입니다.
+- 셰이더와 이미지 브러시는 넣지 않습니다. 13.7의 제외 사유가 그대로 적용됩니다. 그라데이션은 등록된 브러시(`Paint::Asset`)로 그리고, 직선, 2차, 3차 곡선의 경로는 `Path`(태그 8)로 그립니다(소유자 U1 결정 2026-12-04, compose-rust #308). dioxus-compose는 `DrawList`를 그대로 `Canvas`에 넘기고, 경로를 짓는 `Path`, `Stroke`, `PathFillType`을 다시 내보냅니다. `Path`는 `std::path::Path`와 겹치지 않게 prelude에 넣지 않고 크레이트 루트에만 둡니다.
 - 명령 목록이 바뀌지 않은 프레임은 명령을 다시 보내지 않습니다. 목록은 노드 속성이고, 변경 없으면 Mutation이 없습니다.
 
 #### 17.2.1 명령 목록을 나르는 속성
@@ -997,7 +998,7 @@ Renderer가 AOT 컴파일된 바이너리이므로 Host가 그리기 코드를 �
 - 명령 레코드는 36바이트 고정입니다(`tag`와 `length`가 각 2바이트, `paint`가 8바이트, `a`-`f`가 각 4바이트). `length`는 항상 36이고, 길이를 읽는 쪽이 모르는 태그를 건너뛸 수 있게 자리를 지킵니다.
 - `a`-`f`는 32비트 낱말 6개입니다. 기하 값은 `f32`로, 에셋 id와 문자열 오프셋과 역할 태그는 `u32`로 읽습니다.
 - 속성 값 종류에 `Bytes`를 더합니다. 레이아웃은 문자열과 같은 `(offset: u32, length: u32)`이고, 바이트도 같은 방식으로 레코드 영역 뒤에 놓입니다(PR-4 그대로). UTF-8 검사만 하지 않습니다.
-- 값은 명령 배열 다음에 `TextAt`의 문자열들이 이어붙은 덩어리 하나입니다. `TextAt`의 `(offset, length)`는 **그 덩어리의 시작 기준** 바이트 오프셋이라, 명령 목록은 배치 안에서 자기 자신만으로 해석됩니다.
+- 값은 명령 배열 다음에 `Path`의 경로 데이터와 `TextAt`의 문자열들이 이어붙은 덩어리 하나입니다. `TextAt`의 `(offset, length)`는 **그 덩어리의 시작 기준** 바이트 오프셋이라, 명령 목록은 배치 안에서 자기 자신만으로 해석됩니다.
 
 #### 17.3 수용 기준
 
