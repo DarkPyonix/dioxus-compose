@@ -140,6 +140,10 @@ pub use compose_rust::schema::{HorizontalAlignment, VerticalAlignment};
 // inserted as itself and not read as a tab stop.
 pub use compose_rust::code::escape_snippet_text;
 pub use compose_rust::ui::SemanticsState;
+// A Canvas path and how it is stroked and filled. compose-rust keeps them in `drawing`, and a
+// chart written in `rsx!` builds its `DrawList` from them. `Path` stays out of the prelude
+// because it would clash with `std::path::Path` in a file that globs both.
+pub use compose_rust::drawing::{Path, PathFillType, Stroke};
 pub use dioxus_core_macro::{Props, component, rsx};
 pub use elements::window;
 pub use elements::*;
@@ -324,17 +328,17 @@ pub mod prelude {
         FloatingAction, HoverHandle, HtmlView, Icon, IconRole, Image, Key, KeyEvent, LaunchBuilder,
         LazyColumn, LazyGrid, LazyRow, LinearProgressIndicator, ListDetail, LoopMode, MaterialRole,
         Menu, Message, MessageDuration, Modifier, MotionRole, Navigation, NavigationItem, Paint,
-        Palette, PointerEvent, PointerKind, PointerKinds, PointerType, ProgressIndicator, Props,
-        RadioButton, RangeRequest, Row, Scaffold, ScrollColumn, ScrollRow, SelectionContainer,
-        Separator, ShadowLayer, ShapeRole, Sheet, Slider, SpaceRole, Spacer, SplitPane, Stop,
-        Surface, Switch, Table, Tabs, Text, TextAlign, TextField, TextOverflow, Theme, TileMode,
-        TimePicker, TitleBar, Tooltip, TopAppBar, TypeRole, UserSelect, WheelDeltaMode,
-        WindowDragEvent, WindowDragOver, WindowDragOverKind, WindowDragPhase, WindowEvent,
-        WindowFrame, WindowHandle, WindowHeightClass, WindowMode, WindowRequest, WindowSafeArea,
-        WindowSize, WindowSizeClass, Zoom, ZoomHandle, asset, brush, component, current_window,
-        launch, rsx, show_message, use_application_reopen, use_design_system, use_hover,
-        use_node_size, use_theme, use_window_requested, use_window_safe_area, use_window_size,
-        use_zoom,
+        Palette, PathFillType, PointerEvent, PointerKind, PointerKinds, PointerType,
+        ProgressIndicator, Props, RadioButton, RangeRequest, Row, Scaffold, ScrollColumn,
+        ScrollRow, SelectionContainer, Separator, ShadowLayer, ShapeRole, Sheet, Slider, SpaceRole,
+        Spacer, SplitPane, Stop, Stroke, Surface, Switch, Table, Tabs, Text, TextAlign, TextField,
+        TextOverflow, Theme, TileMode, TimePicker, TitleBar, Tooltip, TopAppBar, TypeRole,
+        UserSelect, WheelDeltaMode, WindowDragEvent, WindowDragOver, WindowDragOverKind,
+        WindowDragPhase, WindowEvent, WindowFrame, WindowHandle, WindowHeightClass, WindowMode,
+        WindowRequest, WindowSafeArea, WindowSize, WindowSizeClass, Zoom, ZoomHandle, asset, brush,
+        component, current_window, launch, rsx, show_message, use_application_reopen,
+        use_design_system, use_hover, use_node_size, use_theme, use_window_requested,
+        use_window_safe_area, use_window_size, use_zoom,
     };
     // Under its own name, and the one thing in this list that could shadow something a
     // reader already has: an application that draws its own `Window` component would find
