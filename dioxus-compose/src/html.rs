@@ -83,7 +83,7 @@ pub type NodeId = usize;
 
 pub use crate::dom::{
     AppRegion, ClipboardEventData, Cursor, DialogElement, HtmlConfig, HtmlDom, KeyInput,
-    PointerInput, PointerKind, PointerSubscription, PointerType, ScrollPosition,
+    PointerInput, PointerKind, PointerSubscription, PointerType, ScrollPosition, TextInputPhase,
     TransitionEventData, UserSelect, WheelMode, element_by_id,
 };
 pub use crate::html_widget::{WidgetView, WidgetViewProps};

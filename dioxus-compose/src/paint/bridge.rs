@@ -77,6 +77,14 @@ pub trait ClickTargets {
         false
     }
 
+    /// Whether the renderer should run an input method on the box drawn for `node` while
+    /// it has the focus, and report what it composes and commits there. A page that says
+    /// nothing takes no text input there.
+    fn takes_text_input(&self, node: NodeId) -> bool {
+        let _ = node;
+        false
+    }
+
     /// Whether the page listens for the DOM event `event` (`transitionend`, `animationend`
     /// and the like) at `node` or at an element around it, where the event bubbles to. A
     /// page that says nothing hears nothing, and then no animation of the node asks the
@@ -282,6 +290,9 @@ pub enum BridgeEvent {
     FieldKeyUp,
     /// An IME composition changed in an `<input>` or `<textarea>`.
     CompositionChange,
+    /// The input method running on a focusable box that takes text input started,
+    /// changed or ended a composition, or committed text without one.
+    TextInput,
     /// The user ticked or cleared a checkbox, or picked a radio button.
     Toggle,
     /// The user picked an option of a `<select>`.
@@ -385,6 +396,12 @@ struct Placed {
     keys: Option<(u64, NodeId)>,
     /// The key-up handler of a box whose element listens for keys, and that element.
     key_up: Option<(u64, NodeId)>,
+    /// The text-input handler of a box whose element takes text input, and that element.
+    /// The handler is what marks the box to the renderer.
+    text_input: Option<(u64, NodeId)>,
+    /// Whether the renderer was told the box takes text input, and so runs an input
+    /// method on it while it has the focus.
+    text_input_marked: bool,
     /// The pointer subscription as sent: the handler, the DOM node, the kinds taken, the
     /// cursor and the user-select values.
     pointer: Option<PointerSent>,
@@ -584,6 +601,15 @@ impl PlanBridge {
     /// The handler a renderer event names, if the bridge gave it out.
     pub fn handler(&self, handler_id: u64) -> Option<BridgeHandler> {
         self.handlers.get(&handler_id).copied()
+    }
+
+    /// Whether the renderer runs an input method on the box of the element `node` while
+    /// it has the focus, so that a key pressed there which the page leaves alone goes on
+    /// to the input method instead of being answered as used.
+    pub fn runs_input_method(&self, node: NodeId) -> bool {
+        self.nodes
+            .get(&PlanKey::Node(node))
+            .is_some_and(|placed| placed.text_input_marked)
     }
 
     /// The scroll node every page is placed in, once a plan has been applied. A caller that
@@ -1005,6 +1031,8 @@ impl PlanBridge {
             if let Some(placed) = self.nodes.get(&node.key) {
                 if placed.click.map(|(_, target)| target) != click_target(node, clicks)
                     || placed.keys.map(|(_, target)| target) != key_target(node, clicks)
+                    || placed.text_input.map(|(_, target)| target)
+                        != text_input_target(node, clicks)
                     || semantics_changed(placed, node, clicks)
                 {
                     dirty.insert(node.key);
@@ -1419,6 +1447,8 @@ impl PlanBridge {
                 span_clicks: Vec::new(),
                 keys: None,
                 key_up: None,
+                text_input: None,
+                text_input_marked: false,
                 pointer: None,
                 shown: String::new(),
                 active_descendant: None,
@@ -2318,6 +2348,32 @@ impl PlanBridge {
             });
         }
 
+        let text_input = text_input_target(node, clicks);
+        if placed.text_input.map(|(_, target)| target) != text_input {
+            if let Some((handler_id, _)) = placed.text_input.take() {
+                placed.handlers.retain(|handler| *handler != handler_id);
+                self.handlers.remove(&handler_id);
+            }
+            let mut handler = None;
+            if let Some(target) = text_input {
+                let handler_id = self.next_handler_id;
+                self.next_handler_id += 1;
+                placed.handlers.push(handler_id);
+                placed.text_input = Some((handler_id, target));
+                self.handlers.insert(
+                    handler_id,
+                    BridgeHandler {
+                        node_id: placed.id,
+                        node: target,
+                        event: BridgeEvent::TextInput,
+                    },
+                );
+                handler = Some(handler_id);
+            }
+            placed.text_input_marked =
+                write_text_input_mark(batch, placed.id, handler) && handler.is_some();
+        }
+
         let mut modifiers = wire_modifiers(node, &pins, pin_origin);
         if key == PlanKey::Page {
             modifiers.insert(
@@ -2615,6 +2671,31 @@ fn key_target(node: &PlanNode, clicks: &dyn ClickTargets) -> Option<NodeId> {
         PlanKey::Node(dom) if !draws_text_field(node, dom) => clicks.takes_keys(dom).then_some(dom),
         _ => None,
     }
+}
+
+/// The DOM node the input method running on the box of a plan node reports to, if the
+/// page takes text input there. As with keys, only an element's own box, never the box
+/// around a text field, which runs an input method of its own.
+fn text_input_target(node: &PlanNode, clicks: &dyn ClickTargets) -> Option<NodeId> {
+    match node.key {
+        PlanKey::Node(dom) if !draws_text_field(node, dom) => {
+            clicks.takes_text_input(dom).then_some(dom)
+        }
+        _ => None,
+    }
+}
+
+/// Tells the renderer that the box `node_id` takes text input, reported to `handler`, or,
+/// with `None`, that it no longer does. Called only when that changes, so an unchanged
+/// frame writes nothing. Returns whether the renderer was told.
+///
+/// The pinned renderer has no property for it yet, so nothing is written, the box stays
+/// without an input method, and its keys stay with the page as they always have. Once it
+/// has one, this writes `PropertyKind::OnTextInput` with the handler id, or
+/// `PropertyValue::None`, and returns `true`.
+fn write_text_input_mark(batch: &mut Batch, node_id: u32, handler: Option<u64>) -> bool {
+    let _ = (batch, node_id, handler);
+    false
 }
 
 /// Whether the text field of the element `dom` is inside `node`.
@@ -3317,6 +3398,11 @@ mod scaling_tests {
             ClickTargets::takes_keys(self.dom, node)
         }
 
+        fn takes_text_input(&self, node: NodeId) -> bool {
+            self.ask();
+            ClickTargets::takes_text_input(self.dom, node)
+        }
+
         fn listens(&self, node: NodeId, event: &str) -> bool {
             self.ask();
             ClickTargets::listens(self.dom, node, event)
@@ -3501,5 +3587,102 @@ mod scaling_tests {
                 );
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod text_input_tests {
+    //! The mark that tells the renderer a focusable box takes text input: given once,
+    //! kept while the page says the same, taken back when it stops.
+
+    use std::cell::Cell;
+
+    use ::dioxus_core::ScopeId;
+    use compose_rust::Batch;
+
+    use super::{BridgeEvent, PlanBridge};
+    use crate::html::prelude::*;
+    use crate::html::{HtmlDom, LiteralColours, NodeId};
+    use crate::paint::plan::PlanKey;
+
+    thread_local! {
+        static LISTENS: Cell<bool> = const { Cell::new(true) };
+    }
+
+    const VIEWPORT: (f32, f32) = (400.0, 300.0);
+
+    fn page() -> Element {
+        if LISTENS.with(Cell::get) {
+            rsx! {
+                div {
+                    id: "terminal",
+                    tabindex: "0",
+                    style: "width: 200px; height: 40px; background-color: rgb(0, 0, 0)",
+                    oncompositionupdate: move |_| {},
+                }
+            }
+        } else {
+            rsx! {
+                div {
+                    id: "terminal",
+                    tabindex: "0",
+                    style: "width: 200px; height: 40px; background-color: rgb(0, 0, 0)",
+                }
+            }
+        }
+    }
+
+    fn frame(dom: &mut HtmlDom, bridge: &mut PlanBridge) {
+        dom.layout(VIEWPORT.0, VIEWPORT.1, 1.0);
+        let plan = dom
+            .plan(&mut LiteralColours)
+            .expect("the page was laid out");
+        let mut batch = Batch::new();
+        batch.begin();
+        bridge.apply(plan, VIEWPORT, &*dom, &mut batch);
+        batch.finish().expect("the batch closes");
+    }
+
+    /// The text-input handler the box of `node` was given, if any.
+    fn mark(bridge: &PlanBridge, node: NodeId) -> Option<u64> {
+        let (handler_id, target) = bridge.nodes.get(&PlanKey::Node(node))?.text_input?;
+        assert_eq!(target, node, "the mark reports to the box's own element");
+        Some(handler_id)
+    }
+
+    #[test]
+    fn fr34_5_text_input_mark_is_kept_across_frames_and_follows_the_listener() {
+        LISTENS.with(|listens| listens.set(true));
+        let mut dom = HtmlDom::new(page);
+        let mut bridge = PlanBridge::new();
+        frame(&mut dom, &mut bridge);
+        let terminal = dom.element_by_id("terminal").expect("the box is there");
+        let handler_id = mark(&bridge, terminal).expect("the box is marked");
+        let handler = bridge.handler(handler_id).expect("the mark is a handler");
+        assert_eq!(handler.event, BridgeEvent::TextInput);
+        assert_eq!(handler.node, terminal);
+        assert!(
+            !bridge.runs_input_method(terminal),
+            "a renderer that was not told runs no input method on the box"
+        );
+
+        // A frame in which the page says the same keeps the mark it gave.
+        dom.virtual_dom_mut().mark_dirty(ScopeId::APP);
+        dom.render();
+        frame(&mut dom, &mut bridge);
+        assert_eq!(mark(&bridge, terminal), Some(handler_id));
+
+        LISTENS.with(|listens| listens.set(false));
+        dom.virtual_dom_mut().mark_dirty(ScopeId::APP);
+        dom.render();
+        frame(&mut dom, &mut bridge);
+        let terminal = dom.element_by_id("terminal").expect("the box is there");
+        assert_eq!(mark(&bridge, terminal), None, "no listener, no mark");
+        assert_eq!(
+            bridge.handler(handler_id),
+            None,
+            "the handler the mark named is gone"
+        );
+        LISTENS.with(|listens| listens.set(true));
     }
 }
