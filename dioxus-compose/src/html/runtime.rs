@@ -50,7 +50,8 @@ use dioxus_core::{Element, ScopeId};
 use dioxus_html::{Code, Key, Location, Modifiers};
 
 use crate::dom::{
-    HtmlConfig, HtmlDom, KeyInput, PointerInput, PointerKind, PointerType, WheelMode,
+    HtmlConfig, HtmlDom, KeyInput, PointerInput, PointerKind, PointerType, TextInputPhase,
+    WheelMode,
 };
 use crate::html::scroll::{Report, ScrollSync};
 use crate::html::{ColorScheme, NodeId, PlanKey, Rect};
@@ -855,7 +856,8 @@ impl HtmlRuntime {
                 },
             ) => {
                 let modifiers = wire_modifiers(*shift_key, *ctrl_key, *alt_key, *meta_key);
-                let is_composing = self.composing.contains_key(&node);
+                let is_composing =
+                    self.composing.contains_key(&node) || self.dom.text_input_composing().is_some();
                 let input = wire_key_input(*key, modifiers, *repeat, *code, text, is_composing);
                 let dom_code = input.code;
                 let from_field = kind == BridgeEvent::FieldKeyDown;
@@ -895,8 +897,11 @@ impl HtmlRuntime {
                 // In a field, a key nobody prevented goes on to the field: Enter submits
                 // or starts a line. From a box, the key has been offered to the element
                 // and, by bubbling, to every element around it, so the boxes around this
-                // one must not offer it again.
-                return Ok(i64::from(prevented || !from_field));
+                // one must not offer it again. A box the renderer runs an input method on
+                // is like a field: a key nobody prevented goes on to the input method,
+                // and one the page prevented does not, so no character arrives twice.
+                let goes_on = from_field || self.bridge.runs_input_method(node);
+                return Ok(i64::from(prevented || !goes_on));
             }
             (
                 kind @ (BridgeEvent::KeyUp | BridgeEvent::FieldKeyUp),
@@ -912,7 +917,8 @@ impl HtmlRuntime {
                 },
             ) => {
                 let modifiers = wire_modifiers(*shift_key, *ctrl_key, *alt_key, *meta_key);
-                let is_composing = self.composing.contains_key(&node);
+                let is_composing =
+                    self.composing.contains_key(&node) || self.dom.text_input_composing().is_some();
                 let input = wire_key_input(*key, modifiers, *repeat, *code, text, is_composing);
                 let from_field = kind == BridgeEvent::FieldKeyUp;
                 let prevented = self.dom.key_up_input(Some(node), &input);
@@ -1013,6 +1019,15 @@ impl HtmlRuntime {
                     let data = self.composed_text(node, &base);
                     self.dom.composition_end(node, &data);
                 }
+            }
+            (BridgeEvent::TextInput, payload) => {
+                let Some((phase, text)) = text_input_report(payload) else {
+                    return Err(ProtocolError::InvalidValueKind(0));
+                };
+                let Some(phase) = TextInputPhase::from_wire(phase) else {
+                    return Err(ProtocolError::InvalidValueKind(0));
+                };
+                self.dom.text_input(node, phase, text);
             }
             (BridgeEvent::Toggle, EventPayload::ValueChanged(value)) => {
                 self.dom.check(node, *value != 0.0);
@@ -1166,6 +1181,17 @@ fn wire_modifiers(shift_key: bool, ctrl_key: bool, alt_key: bool, meta_key: bool
     modifiers.set(Modifiers::ALT, alt_key);
     modifiers.set(Modifiers::META, meta_key);
     modifiers
+}
+
+/// The phase number and the text of a report from the input method running on a focusable
+/// box: 0 a composition started, 1 the composing string changed, 2 it was committed or
+/// cancelled, 3 text was committed without a composition. `None` for any other payload.
+///
+/// The pinned renderer sends no such report yet, since it runs no input method on a box,
+/// so every payload is `None`. Once it does, this reads `EventPayload::TextInput`.
+fn text_input_report<'a>(payload: &EventPayload<'a>) -> Option<(u32, &'a str)> {
+    let _ = payload;
+    None
 }
 
 /// Converts a wire key event payload into a DOM [`KeyInput`], resolving the W3C `Code`

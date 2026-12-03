@@ -426,6 +426,11 @@ pub struct HtmlDom {
     /// Nodes dropped from `blitz-dom` in the most recent `render` pass, for the runtime to
     /// clear its own per-node state.
     last_removed: Vec<NodeId>,
+    /// The focusable box an input method is composing in, between the renderer's report
+    /// that a composition started there and its report that it ended. Only that a
+    /// composition is open is kept: the composed text belongs to the renderer and passes
+    /// through to the page's handlers without being stored.
+    text_input_composing: Option<NodeId>,
 }
 
 /// How many frames in a row a page whose text could not be measured yet is laid out
@@ -544,6 +549,7 @@ impl HtmlDom {
             safe_area_insets: config.safe_area_insets,
             titlebar_area: config.titlebar_area,
             last_removed: Vec::new(),
+            text_input_composing: None,
         };
         if let Some(window) = window {
             dom.vdom.provide_root_context(window);
@@ -573,6 +579,14 @@ impl HtmlDom {
                 .borrow_mut()
                 .retain(|(id, _)| !removed.contains(id));
             self.modal_dialogs.retain(|id| !removed.contains(id));
+            // A composition never outlives its box, so a slab id reused for a new node does
+            // not start out composing.
+            if self
+                .text_input_composing
+                .is_some_and(|node| removed.contains(&node))
+            {
+                self.text_input_composing = None;
+            }
             self.scrolls
                 .borrow_mut()
                 .reported
@@ -1563,6 +1577,9 @@ impl HtmlDom {
     /// or Meta and no handler prevents the default, advances keyboard focus to the next (or
     /// previous with Shift) focusable element in document order.
     ///
+    /// While an input method is composing in a focusable box (see
+    /// [`HtmlDom::text_input`]), the key carries `is_composing` whatever `input` says.
+    ///
     /// Escape while a drag is on cancels the drag and goes no further, as in a browser.
     pub fn key_down_input(&mut self, node: Option<NodeId>, input: &KeyInput) -> bool {
         if input.key == Key::Escape && self.cancel_drag() {
@@ -1571,24 +1588,25 @@ impl HtmlDom {
         let target = node
             .or_else(|| self.doc.get_focussed_node_id())
             .unwrap_or(self.root);
+        let is_composing = input.is_composing || self.text_input_composing.is_some();
         let data = KeyEventData {
             key: input.key.clone(),
             code: input.code,
             location: input.location,
             modifiers: input.modifiers,
             repeat: input.repeat,
-            is_composing: input.is_composing,
+            is_composing,
         };
         if self.send_key(target, "keydown", &data) {
             return true;
         }
         let produces_character =
-            !input.is_composing && matches!(data.key, Key::Enter | Key::Character(_));
+            !is_composing && matches!(data.key, Key::Enter | Key::Character(_));
         if produces_character && self.send_key(target, "keypress", &data) {
             return true;
         }
         if input.key == Key::Tab
-            && !input.is_composing
+            && !is_composing
             && !input
                 .modifiers
                 .intersects(Modifiers::CONTROL | Modifiers::ALT | Modifiers::META)
@@ -1610,7 +1628,8 @@ impl HtmlDom {
     }
 
     /// Delivers a `keyup` carrying full [`KeyInput`] metadata to `node`, or to the currently
-    /// focused element (falling back to the `<html>` root) when `node` is `None`.
+    /// focused element (falling back to the `<html>` root) when `node` is `None`. Like
+    /// `keydown`, it carries `is_composing` while a focusable box is composing.
     pub fn key_up_input(&mut self, node: Option<NodeId>, input: &KeyInput) -> bool {
         let target = node
             .or_else(|| self.doc.get_focussed_node_id())
@@ -1621,7 +1640,7 @@ impl HtmlDom {
             location: input.location,
             modifiers: input.modifiers,
             repeat: input.repeat,
-            is_composing: input.is_composing,
+            is_composing: input.is_composing || self.text_input_composing.is_some(),
         };
         self.send_key(target, "keyup", &data)
     }
@@ -1647,6 +1666,112 @@ impl HtmlDom {
             data: text.to_string(),
         };
         self.send(element, name, Box::new(data), true);
+        Some(target)
+    }
+
+    /// Whether the renderer should run an input method on the box drawn for `node` while
+    /// it has the focus: `node` is focusable (it has a `tabindex` attribute, whatever its
+    /// value, `-1` included), is not a field that runs its own input method (`<input>`,
+    /// `<textarea>`, `<select>`), and listens for `compositionstart`, `compositionupdate`
+    /// or `compositionend` itself.
+    ///
+    /// A browser composes only in editable elements. A page that listens for composition
+    /// on a focusable box asks for it there, the way a terminal or a canvas editor does,
+    /// while the text stays the renderer's. `contenteditable` is not the signal: it says
+    /// the document owns and edits the text.
+    pub fn takes_text_input(&self, node: NodeId) -> bool {
+        let Some(element) = self.doc.get_node(node) else {
+            return false;
+        };
+        if !matches!(element.data, NodeData::Element(_))
+            || matches!(form::tag(element), Some("input" | "textarea" | "select"))
+            || element.attr(local("tabindex")).is_none()
+        {
+            return false;
+        }
+        self.state.listeners(node).iter().any(|name| {
+            matches!(
+                *name,
+                "compositionstart" | "compositionupdate" | "compositionend"
+            )
+        })
+    }
+
+    /// What a renderer calls when the input method running on the focusable box `node`
+    /// (see [`HtmlDom::takes_text_input`]) reports something. The events bubble from
+    /// `node` the way Dioxus bubbles:
+    ///
+    /// - [`TextInputPhase::Start`]: `compositionstart` with no text. A browser's carries
+    ///   the selection the composition replaces, and a box has none.
+    /// - [`TextInputPhase::Update`]: `compositionupdate` with `text`, the string being
+    ///   composed now. An update with no composition open opens one first, so the page
+    ///   always hears `compositionstart` before it.
+    /// - [`TextInputPhase::End`]: `compositionend` with `text`, the string committed, or
+    ///   empty when the composition was cancelled.
+    /// - [`TextInputPhase::Commit`]: text the input method committed without composing,
+    ///   as `input` whose `value()` is `text`.
+    ///
+    /// From `Start` to `End`, keys carry `is_composing`. The composition also ends, for
+    /// keys, when `node` loses the focus or leaves the document; the `compositionend` the
+    /// renderer reports then still reaches the page. Nothing of `text` is kept.
+    ///
+    /// A node that does not take text input hears nothing, and any composition open in it
+    /// is closed. Returns the node whose handler received the event.
+    pub fn text_input(
+        &mut self,
+        node: NodeId,
+        phase: TextInputPhase,
+        text: &str,
+    ) -> Option<NodeId> {
+        if !self.takes_text_input(node) {
+            if self.text_input_composing == Some(node) {
+                self.text_input_composing = None;
+            }
+            return None;
+        }
+        match phase {
+            TextInputPhase::Start => {
+                self.text_input_composing = Some(node);
+                self.composition_start(node, "")
+            }
+            TextInputPhase::Update => {
+                let started = if self.text_input_composing == Some(node) {
+                    None
+                } else {
+                    self.text_input_composing = Some(node);
+                    self.composition_start(node, "")
+                };
+                self.composition_update(node, text).or(started)
+            }
+            TextInputPhase::End => {
+                if self.text_input_composing == Some(node) {
+                    self.text_input_composing = None;
+                }
+                self.composition_end(node, text)
+            }
+            TextInputPhase::Commit => self.send_committed_text(node, text),
+        }
+    }
+
+    /// The focusable box an input method is composing in now, if any: from the report
+    /// that a composition started there until the one that it ended, the box losing the
+    /// focus, or the box leaving the document.
+    pub fn text_input_composing(&self) -> Option<NodeId> {
+        self.text_input_composing
+    }
+
+    /// Delivers `input` whose value is `text` to the nearest handler at or around `node`,
+    /// keeping nothing: a box holds no value of its own the way a field does.
+    fn send_committed_text(&mut self, node: NodeId, text: &str) -> Option<NodeId> {
+        let (target, element) = self.listener_target(node, "input")?;
+        let values = form::form_owner(&self.doc, node)
+            .map(|owner| form::form_values(&self.doc, self.state.committed_values(), owner, None))
+            .unwrap_or_default();
+        let data = form::FormEventData {
+            value: text.to_owned(),
+            values,
+        };
+        self.send(element, "input", Box::new(data), true);
         Some(target)
     }
 
@@ -1896,6 +2021,7 @@ impl HtmlDom {
         }
         if let Some(prev) = previous {
             if self.doc.get_node(prev).is_some() {
+                self.end_text_input_in(prev);
                 self.state.mark_style_dirty(prev);
                 self.send_focus(prev, "blur", "focusout");
             } else {
@@ -1915,11 +2041,21 @@ impl HtmlDom {
     /// before this, from [`HtmlDom::change`].
     /// A node that is not the focused one leaves the focus where it is.
     pub fn blur(&mut self, node: NodeId) {
+        self.end_text_input_in(node);
         if self.doc.get_focussed_node_id() == Some(node) && self.doc.get_node(node).is_some() {
             self.doc.clear_focus();
             self.state.mark_style_dirty(node);
         }
         self.send_focus(node, "blur", "focusout");
+    }
+
+    /// Closes the composition open in `node`, which is losing the focus, so the keys that
+    /// follow are not composing. The input method's own end is still delivered when the
+    /// renderer reports it.
+    fn end_text_input_in(&mut self, node: NodeId) {
+        if self.text_input_composing == Some(node) {
+            self.text_input_composing = None;
+        }
     }
 
     /// Whether a key pressed in or under `node` is for the page: `node` has a `keydown`,
@@ -2315,6 +2451,10 @@ impl ClickTargets for HtmlDom {
         HtmlDom::takes_keys(self, node)
     }
 
+    fn takes_text_input(&self, node: NodeId) -> bool {
+        HtmlDom::takes_text_input(self, node)
+    }
+
     fn listens(&self, node: NodeId, event: &str) -> bool {
         self.listener_target(node, event).is_some()
     }
@@ -2559,6 +2699,34 @@ impl KeyInput {
             modifiers,
             repeat: false,
             is_composing: false,
+        }
+    }
+}
+
+/// What the input method running on a focusable box reported, for
+/// [`HtmlDom::text_input`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TextInputPhase {
+    /// A composition started.
+    Start,
+    /// The string being composed changed.
+    Update,
+    /// The composition was committed, or cancelled.
+    End,
+    /// Text was committed without a composition.
+    Commit,
+}
+
+impl TextInputPhase {
+    /// The phase a renderer's report carries as a number: 0 start, 1 update, 2 end,
+    /// 3 commit without a composition. `None` for any other number.
+    pub fn from_wire(phase: u32) -> Option<Self> {
+        match phase {
+            0 => Some(Self::Start),
+            1 => Some(Self::Update),
+            2 => Some(Self::End),
+            3 => Some(Self::Commit),
+            _ => None,
         }
     }
 }
