@@ -3,7 +3,7 @@
 
 use std::cell::RefCell;
 
-use dioxus_compose::code::{SYNTAX_SPAN_LEN, SelectionChange};
+use dioxus_compose::code::SYNTAX_SPAN_LEN;
 use dioxus_compose::prelude::*;
 use dioxus_compose::protocol::{HostEvent, Mutation, PropertyValue, decode_batch, encode_event};
 use dioxus_compose::schema::RevealAlign;
@@ -194,15 +194,7 @@ fn send_for_result(
     payload: EventPayload<'_>,
 ) -> (Vec<Record>, i64) {
     let mut wire = Vec::new();
-    encode_event(
-        &HostEvent {
-            node_id: node,
-            handler_id: handler,
-            payload,
-        },
-        &mut wire,
-    )
-    .unwrap();
+    encode_event(&HostEvent::new(node, handler, payload), &mut wire).unwrap();
     let (batch, result) = host.dispatch_event(&wire).unwrap();
     (records(batch), result)
 }
@@ -762,6 +754,53 @@ fn fr38_an_editor_that_names_none_of_its_look_sends_none_of_it() {
     }
 }
 
+/// The OpenType features an editor names go out as `FontFeatureSettings`, in the same
+/// 8-byte records `Text` sends, so `liga` 0 and `calt` 0 reach the Renderer as written.
+#[test]
+fn fr38_code_editor_font_feature_settings_reach_the_wire() {
+    fn unligated() -> Element {
+        rsx! {
+            CodeEditor {
+                text: "a -> b",
+                font_feature_settings: [(b"liga", 0), (b"calt", 0)],
+            }
+        }
+    }
+    let mut host = Host::new(unligated);
+    let batch = records(host.rebuild().unwrap());
+    let editor = node_of(&batch, WidgetKind::CodeEditor);
+    assert_eq!(
+        prop_of(&batch, editor, PropertyKind::FontFeatureSettings),
+        Some(Value::Bytes(b"liga\0\0\0\0calt\0\0\0\0".to_vec()))
+    );
+}
+
+/// An editor that names no features, or an empty list of them, sends no
+/// `FontFeatureSettings`, so the design system's features stand.
+#[test]
+fn fr38_code_editor_empty_font_features_send_nothing() {
+    fn unnamed() -> Element {
+        rsx! {
+            CodeEditor { text: "x" }
+        }
+    }
+    fn emptied() -> Element {
+        rsx! {
+            CodeEditor { text: "x", font_feature_settings: Vec::<([u8; 4], u32)>::new() }
+        }
+    }
+    for app in [unnamed as fn() -> Element, emptied] {
+        let mut host = Host::new(app);
+        let batch = records(host.rebuild().unwrap());
+        let editor = node_of(&batch, WidgetKind::CodeEditor);
+        assert_eq!(
+            prop_of(&batch, editor, PropertyKind::FontFeatureSettings),
+            None,
+            "an editor with no features sent some"
+        );
+    }
+}
+
 /// The row height and the scroll offset arrive as compose-rust's own `CodeMetrics` and
 /// `CodeScroll`, in physical pixels, unrounded.
 #[test]
@@ -1184,10 +1223,10 @@ fn fr38_on_code_pointer_delivers_the_text_position_and_returns_consumption() {
 
     let mut wire = Vec::new();
     encode_event(
-        &HostEvent {
-            node_id: editor,
-            handler_id: handler,
-            payload: EventPayload::Pointer {
+        &HostEvent::new(
+            editor,
+            handler,
+            EventPayload::Pointer {
                 kind: PointerKind::Down,
                 pointer_id: 1,
                 pointer_type: PointerType::Mouse,
@@ -1202,7 +1241,7 @@ fn fr38_on_code_pointer_delivers_the_text_position_and_returns_consumption() {
                 delta_mode: WheelDeltaMode::Pixel,
                 timestamp_nanos: 0,
             },
-        },
+        ),
         &mut wire,
     )
     .unwrap();
@@ -1344,11 +1383,11 @@ fn press(host: &mut Host, first: &[Record], nth: usize) -> Vec<u8> {
     let button = buttons[nth];
     let mut wire = Vec::new();
     encode_event(
-        &HostEvent {
-            node_id: button,
-            handler_id: handler_of(first, button, PropertyKind::OnClick),
-            payload: EventPayload::Clicked,
-        },
+        &HostEvent::new(
+            button,
+            handler_of(first, button, PropertyKind::OnClick),
+            EventPayload::Clicked,
+        ),
         &mut wire,
     )
     .unwrap();
@@ -1499,14 +1538,14 @@ fn fr38_every_selection_reaches_on_selections_change_through_the_selection_liste
     let other = handler_of(&first, editor, PropertyKind::OnEditGroupResult);
     let mut wire = Vec::new();
     encode_event(
-        &HostEvent {
-            node_id: editor,
-            handler_id: other,
-            payload: EventPayload::SelectionsChanged {
+        &HostEvent::new(
+            editor,
+            other,
+            EventPayload::SelectionsChanged {
                 version: 4,
                 selections: &bytes,
             },
-        },
+        ),
         &mut wire,
     )
     .unwrap();
@@ -1574,4 +1613,51 @@ fn fr38_minimap_view_zones_and_word_wrap_arrive_and_are_withdrawn() {
             "{property:?}"
         );
     }
+}
+
+fn unattached_advanced_app() -> Element {
+    let handle = CodeEditorHandle::new();
+    rsx! {
+        Column {
+            Button {
+                text: "Trigger",
+                on_click: move |_| {
+                    handle.edit_group(1, 0, [(CodeRange::of(0, 0, 0, 0), "foo")]);
+                    handle.set_selections(0, [(Position::new(0, 0), Position::new(0, 1))]);
+                    handle.insert_snippet(0, CodeRange::of(0, 0, 0, 0), "bar");
+                },
+            }
+        }
+    }
+}
+
+/// A handle no editor carries drops grouped edits, selections and snippets before the boundary.
+#[test]
+fn fr38_grouped_edits_selections_and_snippets_for_unattached_handle_are_dropped() {
+    let mut host = Host::new(unattached_advanced_app);
+    let first = records(host.rebuild().unwrap());
+    let after = press(&mut host, &first, 0);
+    let mutations = decode_batch(&after).unwrap();
+    assert!(
+        !mutations.iter().any(|m| matches!(
+            m,
+            Mutation::EditCodeGroup { .. }
+                | Mutation::SetSelections { .. }
+                | Mutation::InsertSnippet { .. }
+        )),
+        "{mutations:?}"
+    );
+}
+
+/// `escape_snippet_text` escapes special snippet characters so they are inserted literally.
+#[test]
+fn fr38_escape_snippet_text_escapes_literal_characters() {
+    assert_eq!(escape_snippet_text("a$1}\\b"), "a\\$1\\}\\\\b");
+
+    let complex = r"fn test() { let $x = 1; } \ ${choice}";
+    let complex_escaped = escape_snippet_text(complex);
+    assert_eq!(
+        complex_escaped,
+        "fn test() { let \\$x = 1; \\} \\\\ \\${choice\\}"
+    );
 }

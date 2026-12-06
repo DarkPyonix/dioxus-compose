@@ -43,7 +43,19 @@ impl DioxusRuntime {
     /// Renderer would have to report as unknown.
     fn flush_code_edits(&mut self) {
         let renderer = &mut self.renderer;
-        crate::hooks::drain_edits(|request| renderer.apply_editor_request(request));
+        crate::hooks::drain_edits_keeping(|request| {
+            if renderer.editor_node(request.token()).is_some() {
+                renderer.apply_editor_request(request);
+                return true;
+            }
+            // An editor in a widget tree inside an island belongs to that tree's renderer,
+            // which writes the request when the island's page draws, so the request stays
+            // queued and the island draws in this frame. A handle nobody carries is dropped.
+            match crate::html_widget::owner_of_editor(request.token()) {
+                Some(owner) => !crate::html_view::mark_owner_dirty(owner),
+                None => true,
+            }
+        });
     }
 
     fn bind_window_scopes(&mut self) {
@@ -80,6 +92,7 @@ impl DioxusRuntime {
         self.flush_code_edits();
         self.flush_window_commands();
         crate::html_view::draw_islands(&mut self.renderer);
+        self.renderer.sync_active_descendants();
         self.renderer.check_windows();
         let _ = self.renderer.take_forgotten_windows();
     }
@@ -150,16 +163,29 @@ impl Runtime for DioxusRuntime {
         self.finalize_frame();
     }
 
-    fn render(&mut self, _frame_time_nanos: Option<u64>) {
-        self.dom.render_immediate(&mut self.renderer);
+    fn render(&mut self, frame_time_nanos: Option<u64>) {
+        let _call = frame_call!(Render);
+        // The HTML pages this tree holds run their layout motions on the frame's time.
+        crate::html::set_frame_time(frame_time_nanos);
+        {
+            let _span = frame_phase!(VirtualDom);
+            self.dom.render_immediate(&mut self.renderer);
+        }
         self.finalize_frame();
+        crate::html::set_frame_time(None);
     }
 
     fn handle_event(&mut self, event: &HostEvent<'_>) -> Result<i64, ProtocolError> {
-        if let Some(result) = crate::html_view::route_event(event) {
-            return result;
-        }
-        deliver_event(&mut self.dom, &self.renderer, event)
+        let _call = frame_call!(Event);
+        let result = {
+            let _span = frame_phase!(EventHandler);
+            match crate::html_view::route_event(event) {
+                Some(result) => result,
+                None => deliver_event(&mut self.dom, &self.renderer, event),
+            }
+        };
+        frame_event_failed!(result);
+        result
     }
 
     fn size_token(&self, node_id: u32) -> Option<u32> {
@@ -171,6 +197,11 @@ impl Runtime for DioxusRuntime {
     }
 
     fn poll_work(&mut self, context: &mut Context<'_>) -> Poll<()> {
+        let _call = frame_call!(Poll);
+        // The Host closes the batch after this call, and this is the last place the frame
+        // can see it.
+        frame_probe_batch!(self.renderer.batch_mut());
+        let _span = frame_phase!(PollWork);
         let future = self.dom.wait_for_work();
         let mut future = pin!(future);
         let outer = future.as_mut().poll(context);
@@ -225,6 +256,7 @@ pub(crate) fn deliver_event(
     }
     let mut key_event = None;
     let mut pointer_event = None;
+    let mut back_request = None;
     // A press on a link run arrives as a click on the handler the run was given, and
     // reaches the `Text`'s link listener with the value the application named it by.
     let link = renderer.link_value(event.handler_id);
@@ -402,6 +434,22 @@ pub(crate) fn deliver_event(
             };
             Event::new(Rc::new(value), false).into_any()
         }
+        // The formatting at a rich text field's selection, and its document after the reader
+        // pauses. Each answers that field, so neither bubbles to an ancestor.
+        EventPayload::TextFormatAtSelection(_) => {
+            let Some(value) = compose_rust::rich_text::TextFormat::from_payload(&event.payload)
+            else {
+                return Err(ProtocolError::InvalidValueKind(0));
+            };
+            Event::new(Rc::new(value), false).into_any()
+        }
+        EventPayload::RichTextChanged { .. } => {
+            let Some(value) = compose_rust::rich_text::RichDocument::from_payload(&event.payload)
+            else {
+                return Err(ProtocolError::InvalidValueKind(0));
+            };
+            Event::new(Rc::new(value), false).into_any()
+        }
         // What became of one grouped edit asked of the editor's handle. It answers that
         // editor's own request, so it does not bubble to an ancestor.
         EventPayload::CodeEditGroupResult { .. } => {
@@ -424,7 +472,8 @@ pub(crate) fn deliver_event(
             true,
         )
         .into_any(),
-        EventPayload::EditorFocusChanged { focused } => {
+        EventPayload::EditorFocusChanged { focused }
+        | EventPayload::NativeViewFocus { focused } => {
             Event::new(Rc::new(focused), true).into_any()
         }
         EventPayload::FoldChanged {
@@ -477,6 +526,15 @@ pub(crate) fn deliver_event(
             true,
         )
         .into_any(),
+        // A request to go back, offered to this node's handler. The Renderer offers it to
+        // each container out that has a handler in turn, and stops at the one whose handler
+        // consumed it, so the request does not bubble here and whether it was consumed is
+        // the call's result, as a previewed key's is.
+        EventPayload::BackRequested { source } => {
+            let value = crate::BackRequest::new(source);
+            back_request = Some(value.clone());
+            Event::new(Rc::new(value), false).into_any()
+        }
         // The size a node's size motion settled at, in dp. It is that node's own
         // motion, so it does not bubble to an ancestor that has a motion handler too.
         EventPayload::MotionFinished {
@@ -590,16 +648,24 @@ pub(crate) fn deliver_event(
         | EventPayload::StorageLocation(_)
         // The answer to a position query names a request and no handler. The Host hands it
         // to the callback that asked before any runtime sees it.
-        | EventPayload::PositionRect { .. } => {
+        | EventPayload::PositionRect { .. }
+        // A new display density and a native view's parent window are the Host's own: it
+        // takes them before any runtime sees them.
+        | EventPayload::DensityChanged { .. }
+        | EventPayload::NativeViewParent { .. } => {
             return Err(ProtocolError::InvalidValueKind(0));
         }
+        // An event a newer compose-rust added has no listener here yet, so it is
+        // refused like a payload no handler takes rather than reaching one as the wrong type.
+        _ => return Err(ProtocolError::InvalidValueKind(0)),
     };
     let _window_guard = crate::hooks::ActiveWindowGuard::enter(renderer.window_of(node_id));
     let name = if selections { "selectionschange" } else { name };
     dom.runtime().handle_event(name, event_data, element);
     Ok(i64::from(
         key_event.is_some_and(|event| event.consumed())
-            || pointer_event.is_some_and(|event| event.consumed()),
+            || pointer_event.is_some_and(|event| event.consumed())
+            || back_request.is_some_and(|request| request.consumed()),
     ))
 }
 

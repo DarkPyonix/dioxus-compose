@@ -128,6 +128,14 @@ pub(crate) fn resolve_current_window() -> u32 {
         .as_ref()
         .and_then(|rt| rt.try_current_scope_id())
     {
+        // A Dioxus tree inside a compose-rust composition sits in one window, which its
+        // root provides. Its scope ids are its own and would collide with another tree's
+        // in the map below, so it never reaches it.
+        if let Some(crate::dioxus_view::TreeWindow(window)) =
+            dioxus_core::try_consume_context::<crate::dioxus_view::TreeWindow>()
+        {
+            return window;
+        }
         if let Some(known) = SCOPE_WINDOWS.with_borrow(|map| map.get(&scope).copied()) {
             return known;
         }
@@ -618,6 +626,14 @@ pub(crate) enum EditorRequest {
         range: compose_rust::code::CodeRange,
         snippet: String,
     },
+    FormatText {
+        token: u32,
+        format: compose_rust::rich_text::Format,
+    },
+    SetRichText {
+        token: u32,
+        document: compose_rust::rich_text::RichDocument,
+    },
 }
 
 /// The callback a position query waits with, taken out once when the query is written.
@@ -636,7 +652,9 @@ impl EditorRequest {
             | Self::ScrollTo { token, .. }
             | Self::EditGroup { token, .. }
             | Self::SetSelections { token, .. }
-            | Self::InsertSnippet { token, .. } => *token,
+            | Self::InsertSnippet { token, .. }
+            | Self::FormatText { token, .. }
+            | Self::SetRichText { token, .. } => *token,
         }
     }
 }
@@ -853,7 +871,7 @@ impl CodeEditorHandle {
     ///
     /// The snippet is written in the part of VS Code's syntax the editor reads: `$1`,
     /// `${1:placeholder}`, `${1|one,two|}`, `$0`, and `\$` for a dollar sign
-    /// (`compose_rust::code::escape_snippet_text` escapes plain text). The caret selects the
+    /// ([`crate::escape_snippet_text`] escapes plain text). The caret selects the
     /// first stop, Tab and Shift+Tab move between the stops, and the session ends at `$0`,
     /// on Escape or when the caret leaves the snippet. What it leaves arrives as ordinary
     /// changes and undoes as one step. Like [`edit`](Self::edit) it goes out with the batch
@@ -875,25 +893,106 @@ impl CodeEditorHandle {
     }
 }
 
+/// A rich text field's formatting, and the way to change it: [`use_rich_text`] makes one
+/// and a `TextField` takes it as its `rich_text`.
+///
+/// The Renderer owns the formatting while the field is edited, so the handle does not hold
+/// the runs. [`format`](Self::format) and [`load`](Self::load) go to the field that carries
+/// the handle with the batch the current call produces, the field drawn in that same call
+/// included; a handle no field carries asks nothing, as a code editor's does. The field's
+/// answers, the formatting at the selection and, after the reader pauses, the document,
+/// are kept here as signals, so a component that reads them draws again when they change.
+#[derive(Clone, Copy, PartialEq)]
+pub struct RichTextHandle {
+    token: u32,
+    format: dioxus_signals::Signal<compose_rust::rich_text::TextFormat>,
+    document: dioxus_signals::Signal<compose_rust::rich_text::RichDocument>,
+}
+
+impl std::fmt::Debug for RichTextHandle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RichTextHandle")
+            .field("token", &self.token)
+            .finish_non_exhaustive()
+    }
+}
+
+impl RichTextHandle {
+    pub(crate) fn token(self) -> u32 {
+        self.token
+    }
+
+    /// Applies one formatting command to the field's selection: a style on or off, a
+    /// colour, a paragraph role, a list, an indent or a quote.
+    pub fn format(&self, format: compose_rust::rich_text::Format) {
+        EDITS.with_borrow_mut(|edits| {
+            edits.push(EditorRequest::FormatText {
+                token: self.token,
+                format,
+            });
+        });
+    }
+
+    /// Replaces the field's whole document, its text and its formatting.
+    pub fn load(&self, document: compose_rust::rich_text::RichDocument) {
+        EDITS.with_borrow_mut(|edits| {
+            edits.push(EditorRequest::SetRichText {
+                token: self.token,
+                document,
+            });
+        });
+    }
+
+    /// The formatting at the selection the field last reported: what a format sheet shows.
+    /// Before any report, a caret in an ordinary body paragraph.
+    pub fn format_at_selection(&self) -> compose_rust::rich_text::TextFormat {
+        dioxus_signals::ReadableExt::cloned(&self.format)
+    }
+
+    /// The document the field last reported. Before any report, an empty one.
+    pub fn document(&self) -> compose_rust::rich_text::RichDocument {
+        dioxus_signals::ReadableExt::cloned(&self.document)
+    }
+
+    /// Keeps the formatting the field reported.
+    pub(crate) fn heard_format(&self, format: compose_rust::rich_text::TextFormat) {
+        let mut signal = self.format;
+        dioxus_signals::WritableExt::set(&mut signal, format);
+    }
+
+    /// Keeps the document the field reported.
+    pub(crate) fn heard_document(&self, document: compose_rust::rich_text::RichDocument) {
+        let mut signal = self.document;
+        dioxus_signals::WritableExt::set(&mut signal, document);
+    }
+}
+
+/// A rich text handle for the field this component draws, the same one on every render.
+pub fn use_rich_text() -> RichTextHandle {
+    dioxus_core::use_hook(|| RichTextHandle {
+        token: CodeEditorHandle::new().token(),
+        format: dioxus_signals::Signal::new(compose_rust::rich_text::TextFormat::default()),
+        document: dioxus_signals::Signal::new(compose_rust::rich_text::RichDocument::default()),
+    })
+}
+
 /// A handle to the editor this component draws, the same one on every render.
 pub fn use_code_editor() -> CodeEditorHandle {
     dioxus_core::use_hook(CodeEditorHandle::new)
 }
 
-/// Hands every queued edit to `emit` and empties the queue.
-pub(crate) fn drain_edits(mut emit: impl FnMut(&EditorRequest)) {
+/// Offers every queued edit to `consume`, in order. An edit it answers `true` for leaves the
+/// queue; one it answers `false` for stays, ahead of any queued while it ran, for a later
+/// flush by the renderer that carries its editor.
+pub(crate) fn drain_edits_keeping(mut consume: impl FnMut(&EditorRequest) -> bool) {
     let mut taken = EDITS.with_borrow_mut(std::mem::take);
     if taken.is_empty() {
         return;
     }
-    for edit in &taken {
-        emit(edit);
-    }
-    taken.clear();
+    taken.retain(|edit| !consume(edit));
     EDITS.with_borrow_mut(|edits| {
-        if edits.is_empty() {
-            *edits = taken;
-        }
+        taken.append(edits);
+        *edits = taken;
     });
 }
 

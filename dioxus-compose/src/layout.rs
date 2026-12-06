@@ -40,6 +40,7 @@
 pub(crate) mod background;
 pub(crate) mod convert;
 mod flex_intrinsic;
+pub(crate) mod font_face;
 pub(crate) mod image;
 pub(crate) mod inline_spans;
 pub(crate) mod list;
@@ -85,6 +86,34 @@ pub(crate) const SELECT_INDICATOR_WIDTH: f32 = 24.0;
 pub(crate) fn is_fixed(node: &Node) -> bool {
     node.primary_styles()
         .is_some_and(|style| style.clone_position() == Position::Fixed)
+}
+
+/// Whether a box is `position: sticky`. Its CSS insets clamp its painted position against
+/// the nearest scroll container rather than shifting its normal-flow layout position.
+pub(crate) fn is_sticky(node: &Node) -> bool {
+    node.primary_styles()
+        .is_some_and(|style| style.clone_position() == Position::Sticky)
+}
+
+/// Clears Taffy's relative insets on `position: sticky` boxes before layout so they sit at
+/// their normal-flow positions; their CSS insets are applied when clamping against the
+/// scroll viewport during display list construction.
+fn clear_sticky_insets(doc: &mut BaseDocument) {
+    let sticky: Vec<usize> = doc
+        .tree()
+        .iter()
+        .filter_map(|(id, node)| is_sticky(node).then_some(id))
+        .collect();
+    for id in sticky {
+        if let Some(node) = doc.get_node_mut(id) {
+            node.style.inset = Rect {
+                left: taffy::LengthPercentageAuto::auto(),
+                right: taffy::LengthPercentageAuto::auto(),
+                top: taffy::LengthPercentageAuto::auto(),
+                bottom: taffy::LengthPercentageAuto::auto(),
+            };
+        }
+    }
 }
 
 /// Whether `id` is a replaced element or a form control, whose `auto` width is its own
@@ -136,6 +165,71 @@ pub(crate) fn resolve_calc_value(calc_ptr: *const (), basis: f32) -> f32 {
     calc.resolve(Length::new(basis)).px()
 }
 
+/// How much of the document one layout touched: a count of nodes, not of time, so a test
+/// can tell work that follows a change from work that follows the size of the page. Only
+/// with the `frame-phases` feature; without it nothing is counted.
+#[cfg(feature = "frame-phases")]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LayoutWork {
+    /// Nodes whose styles were resolved again or flushed to the layout tree. A resolve of
+    /// the whole document counts every node in it.
+    pub styled: usize,
+    /// Nodes Taffy laid out without a cached answer, counted once for each time.
+    pub laid_out: usize,
+}
+
+#[cfg(feature = "frame-phases")]
+thread_local! {
+    static WORK: std::cell::Cell<LayoutWork> = const {
+        std::cell::Cell::new(LayoutWork { styled: 0, laid_out: 0 })
+    };
+}
+
+/// Starts counting a layout's work from nothing.
+#[cfg(feature = "frame-phases")]
+pub(crate) fn reset_work() {
+    WORK.with(|work| work.set(LayoutWork::default()));
+}
+
+/// The work counted since [`reset_work`].
+#[cfg(feature = "frame-phases")]
+pub(crate) fn work() -> LayoutWork {
+    WORK.with(std::cell::Cell::get)
+}
+
+/// Counts `nodes` restyled. The count is only taken with the `frame-phases` feature, and
+/// `nodes` is only computed then.
+macro_rules! note_styled {
+    ($nodes:expr) => {
+        #[cfg(feature = "frame-phases")]
+        {
+            let nodes: usize = $nodes;
+            WORK.with(|work| {
+                let mut counted = work.get();
+                counted.styled += nodes;
+                work.set(counted);
+            });
+        }
+    };
+}
+
+#[cfg(feature = "frame-phases")]
+fn note_laid_out() {
+    WORK.with(|work| {
+        let mut counted = work.get();
+        counted.laid_out += 1;
+        work.set(counted);
+    });
+}
+
+#[cfg(feature = "frame-phases")]
+fn nodes_in_document(doc: &BaseDocument) -> usize {
+    doc.tree()
+        .iter()
+        .filter(|(_, node)| node.flags.is_in_document())
+        .count()
+}
+
 /// State kept between incremental layout passes on an [`HtmlDom`](crate::html::HtmlDom).
 #[derive(Default)]
 pub(crate) struct LayoutState {
@@ -152,6 +246,14 @@ pub(crate) struct LayoutState {
     pub(crate) display_modes: HashMap<usize, StyloDisplay>,
     pub(crate) positions: HashMap<usize, Position>,
     pub(crate) viewport: Option<(u32, u32, u32)>,
+    /// The nodes whose computed values the last [`resolve_styles_incremental`] found
+    /// changed, compared value by value rather than by the identity of the values.
+    pub(crate) restyled: Vec<usize>,
+    /// Those of `restyled` whose text style, colour or text decoration changed: the ones
+    /// whose change can reach the text the boxes inside them draw without restyling them.
+    pub(crate) text_restyled: Vec<usize>,
+    /// Whether the last [`resolve_styles_incremental`] built the layout boxes again.
+    pub(crate) boxes_rebuilt: bool,
 }
 
 impl LayoutState {
@@ -187,6 +289,7 @@ impl LayoutState {
 /// transition or animation starts at the time of the resolve that first sees it, and a
 /// document resolved at 0 every time never moves past its first values.
 pub(crate) fn resolve_styles(doc: &mut BaseDocument, now: f64) {
+    note_styled!(nodes_in_document(doc));
     doc.resolve_stylist(now);
     doc.resolve_layout_children();
     doc.resolve_deferred_tasks();
@@ -304,6 +407,7 @@ pub(crate) fn resolve_styles_incremental(
     let mut box_style_changed_nodes = HashSet::new();
     let mut text_style_changed_nodes = HashSet::new();
     let mut computed_changed_nodes = Vec::new();
+    let mut restyled = Vec::new();
 
     for (id, node) in doc.tree().iter() {
         if !node.flags.is_in_document() {
@@ -327,6 +431,17 @@ pub(crate) fn resolve_styles_incremental(
                 .is_some_and(|kept| style::servo_arc::Arc::ptr_eq(kept, &held))
         {
             continue;
+        }
+        // Stylo hands out new computed values for elements a change did not reach (a class
+        // change can restyle much of the document to the values it had), so whether the
+        // values themselves changed is decided by comparing them.
+        let values_changed = !state.initialized
+            || state
+                .computed_ptrs
+                .get(&id)
+                .is_none_or(|kept| !same_computed_values(kept, &held));
+        if values_changed {
+            restyled.push(id);
         }
         state.computed_ptrs.insert(id, held);
         computed_changed_nodes.push(id);
@@ -366,6 +481,12 @@ pub(crate) fn resolve_styles_incremental(
             state.text_styles.insert(id, ts);
         }
     }
+
+    note_styled!(if need_box_rebuild {
+        nodes_in_document(doc)
+    } else {
+        computed_changed_nodes.len()
+    });
 
     let mut saved_caches: HashMap<usize, Cache> = HashMap::new();
     if state.initialized {
@@ -612,8 +733,39 @@ pub(crate) fn resolve_styles_incremental(
     for &id in &invalidated {
         state.texts.texts.remove(&id);
     }
+    state.restyled = restyled;
+    state.text_restyled = text_style_changed_nodes.iter().copied().collect();
+    state.boxes_rebuilt = need_box_rebuild;
     state.initialized = true;
     invalidated
+}
+
+/// Whether two computed styles hold the same values, style struct by style struct. Every
+/// struct this style engine computes is compared, so no property can change unseen.
+fn same_computed_values(
+    a: &style::properties::ComputedValues,
+    b: &style::properties::ComputedValues,
+) -> bool {
+    a.get_background() == b.get_background()
+        && a.get_border() == b.get_border()
+        && a.get_box() == b.get_box()
+        && a.get_column() == b.get_column()
+        && a.get_counters() == b.get_counters()
+        && a.get_effects() == b.get_effects()
+        && a.get_font() == b.get_font()
+        && a.get_inherited_box() == b.get_inherited_box()
+        && a.get_inherited_table() == b.get_inherited_table()
+        && a.get_inherited_text() == b.get_inherited_text()
+        && a.get_inherited_ui() == b.get_inherited_ui()
+        && a.get_list() == b.get_list()
+        && a.get_margin() == b.get_margin()
+        && a.get_outline() == b.get_outline()
+        && a.get_padding() == b.get_padding()
+        && a.get_position() == b.get_position()
+        && a.get_svg() == b.get_svg()
+        && a.get_table() == b.get_table()
+        && a.get_text() == b.get_text()
+        && a.get_ui() == b.get_ui()
 }
 
 struct ParkedBoxSubtree {
@@ -623,6 +775,22 @@ struct ParkedBoxSubtree {
     inline_layout: Option<Box<TextLayout>>,
     layout_children: Option<Vec<usize>>,
     paint_children: Option<Vec<usize>>,
+}
+
+/// Flushes the computed style of `id` alone to its Taffy style, leaving its children's as
+/// they are.
+pub(crate) fn flush_node_alone(doc: &mut BaseDocument, id: usize) {
+    if doc.get_node(id).is_none() {
+        return;
+    }
+    note_styled!(1);
+    let children = doc
+        .get_node(id)
+        .and_then(|n| n.layout_children.borrow_mut().take());
+    doc.flush_styles_to_layout(id);
+    if let Some(node) = doc.get_node(id) {
+        *node.layout_children.borrow_mut() = children;
+    }
 }
 
 /// Flushes computed styles to Taffy styles for `changed_nodes` without recursing into
@@ -773,6 +941,7 @@ fn run_layout_pass(
     size_selects_in_lines(doc, measurer);
     size_widgets(doc);
     size_image_fallbacks(doc, measurer);
+    clear_sticky_insets(doc);
 
     let mut texts = HashMap::new();
     let mut tree = MeasuredTree {
@@ -1346,6 +1515,84 @@ impl MeasuredTree<'_> {
                 continue;
             }
             self.compute_child_layout(NodeId::from(box_id), child_inputs);
+        }
+    }
+
+    /// Measures every inline formatting context inside a table that blitz-dom laid out on
+    /// its own, at the content width the table gave its box.
+    ///
+    /// blitz-dom's `TableTreeWrapper` walks a table's cells through `BaseDocument` rather
+    /// than this tree, so `compute_measured` never sees them. On targets where Parley has no
+    /// system fonts (`wasm32-unknown-unknown`), blitz-dom shapes zero glyph runs for those
+    /// cells and the display list would have no text to draw. Measuring each inline root in
+    /// the table subtree after the table's final pass records its `MeasuredText` with the
+    /// caller's [`TextMeasurer`], at the cell's settled content width.
+    fn measure_table_texts(&mut self, table_id: usize) {
+        let mut stack = vec![table_id];
+        while let Some(id) = stack.pop() {
+            let Some(node) = self.doc.get_node(id) else {
+                continue;
+            };
+            if node.style.display == Display::None {
+                continue;
+            }
+            if id != table_id && node.flags.is_table_root() {
+                continue;
+            }
+            let children = node.children.clone();
+            if node.flags.is_inline_root() {
+                let layout = node.unrounded_layout;
+                let content_width = (layout.size.width
+                    - layout.padding.left
+                    - layout.padding.right
+                    - layout.border.left
+                    - layout.border.right)
+                    .max(0.0);
+                if let Some(Some(prepared)) = prepare_inline(&*self.doc, id) {
+                    let constraint = if !prepared.white_space.wrap {
+                        WidthConstraint::MaxContent
+                    } else {
+                        WidthConstraint::AtMost(content_width)
+                    };
+                    let mut metrics = self.measurer.measure_spans(
+                        &TextMeasureRequest {
+                            text: &prepared.text,
+                            style: &prepared.style,
+                            width: constraint,
+                            white_space: prepared.white_space,
+                        },
+                        &prepared.spans,
+                    );
+                    if let (TextAlign::Justify, WidthConstraint::AtMost(width)) =
+                        (prepared.align, constraint)
+                        && metrics.line_count > 1
+                        && !prepared.text.contains('\n')
+                    {
+                        metrics.width = metrics.width.max(width);
+                    }
+                    let wrap_width = match constraint {
+                        WidthConstraint::AtMost(width) => Some(width),
+                        WidthConstraint::MinContent => Some(metrics.width),
+                        WidthConstraint::MaxContent => None,
+                    };
+                    self.texts.insert(
+                        id,
+                        MeasuredText {
+                            owner: prepared.owner,
+                            text: prepared.text,
+                            style: prepared.style,
+                            color: prepared.color,
+                            decoration: prepared.decoration,
+                            align: prepared.align,
+                            metrics,
+                            wrap_width,
+                            marker_prefix: prepared.marker_prefix,
+                            spans: prepared.spans,
+                        },
+                    );
+                }
+            }
+            stack.extend(children);
         }
     }
 
@@ -2418,6 +2665,31 @@ fn prepare_inline(doc: &BaseDocument, root: usize) -> Option<Option<PreparedText
     let Some(&first) = holders.first() else {
         return Some(None);
     };
+    let owner = common_ancestor(doc, root, &holders);
+    let handled = |holder: usize| {
+        LISTENING.with(|listening| listening.borrow().contains(&holder))
+            || doc.get_node(holder).is_some_and(|node| {
+                node.element_data()
+                    .is_some_and(|element| &*element.name.local == "a")
+                    && node.attr(local("href")).is_some()
+            })
+    };
+    let interactive_owner = |holder: usize| -> Option<usize> {
+        let mut current = Some(holder);
+        while let Some(id) = current {
+            if id == owner || id == root {
+                return None;
+            }
+            if handled(id) {
+                return Some(id);
+            }
+            current = doc.get_node(id).and_then(|node| node.parent);
+        }
+        None
+    };
+    let has_interactive_span = holders
+        .iter()
+        .any(|&holder| interactive_owner(holder).is_some());
 
     let styled = |id: usize| {
         doc.get_node(id)
@@ -2506,32 +2778,9 @@ fn prepare_inline(doc: &BaseDocument, root: usize) -> Option<Option<PreparedText
         .as_ref()
         .map_or_else(String::new, |marker| format!("{} ", marker.text));
 
-    let (body, spans) = if uniform {
+    let (body, spans) = if uniform && !has_interactive_span {
         (convert::transform_text(&text, transform), Vec::new())
     } else {
-        // A press on a piece of a text drawn as one is the renderer's to report, by the
-        // span it lands on, and the page does not register spans for the renderer to
-        // report yet. Until it does, a link inside the text stays with the fallback
-        // shaper, which draws it as a run of its own that a click reaches.
-        let handled = |holder: usize| {
-            LISTENING.with(|listening| listening.borrow().contains(&holder))
-                || doc.get_node(holder).is_some_and(|node| {
-                    node.element_data()
-                        .is_some_and(|element| &*element.name.local == "a")
-                        && node.attr(local("href")).is_some()
-                })
-        };
-        if holders
-            .iter()
-            .any(|&holder| holder != root && handled(holder))
-        {
-            warn_unspanned(
-                doc,
-                root,
-                "holds an element with an event handler or a link among text in other styles, and an event on a piece of a text drawn as one is not routed to that element",
-            );
-            return None;
-        }
         let known = |holder: usize| helds.contains_key(&holder);
         let Some(segments) = inline_spans::align(own_text, &content.pieces, collapses, &known)
         else {
@@ -2543,7 +2792,14 @@ fn prepare_inline(doc: &BaseDocument, root: usize) -> Option<Option<PreparedText
             return None;
         };
         let segments = inline_spans::clip(segments, lead..lead + text.len());
-        match inline_spans::build(&text, &segments, &helds, &base, marker_prefix.len()) {
+        match inline_spans::build(
+            &text,
+            &segments,
+            &helds,
+            &base,
+            marker_prefix.len(),
+            &interactive_owner,
+        ) {
             Ok(built) => built,
             Err(reason) => {
                 warn_unspanned(doc, root, reason);
@@ -2566,6 +2822,11 @@ fn prepare_inline(doc: &BaseDocument, root: usize) -> Option<Option<PreparedText
                 line_through: false,
                 color: Some(Rgba::new(0, 0, 0, 0)),
                 font_family: None,
+                font_size: None,
+                font_weight: None,
+                letter_spacing: None,
+                line_height: None,
+                owner: None,
             }];
             hidden.extend(spans);
             hidden
@@ -2574,7 +2835,7 @@ fn prepare_inline(doc: &BaseDocument, root: usize) -> Option<Option<PreparedText
     };
 
     Some(Some(PreparedText {
-        owner: common_ancestor(doc, root, &holders),
+        owner,
         text: format!("{marker_prefix}{body}"),
         style,
         color,
@@ -2588,8 +2849,8 @@ fn prepare_inline(doc: &BaseDocument, root: usize) -> Option<Option<PreparedText
 
 thread_local! {
     /// The nodes the page has event listeners on, set by the document before it lays out.
-    /// An element that listens inside a text drawn as one would lose its events, since the
-    /// renderer reports a press on the text and not on a piece of it.
+    /// Inline elements in this set keep their own span owner inside a single spanned text
+    /// run so clicks and hit-testing route to them.
     static LISTENING: std::cell::RefCell<HashSet<usize>> = std::cell::RefCell::new(HashSet::new());
 }
 
@@ -2911,17 +3172,28 @@ impl LayoutPartialTree for MeasuredTree<'_> {
 
     fn compute_child_layout(&mut self, node_id: NodeId, inputs: LayoutInput) -> LayoutOutput {
         compute_cached_layout(self, node_id, inputs, |tree, node_id, inputs| {
+            #[cfg(feature = "frame-phases")]
+            note_laid_out();
             let id = usize::from(node_id);
             let output = match tree.route(id) {
                 Route::Hidden => LayoutOutput::HIDDEN,
                 Route::Select => tree.compute_select(id, inputs),
                 Route::Blitz => {
                     tree.pre_measure_inline_boxes(node_id, inputs);
-                    <BaseDocument as LayoutPartialTree>::compute_child_layout(
+                    let output = <BaseDocument as LayoutPartialTree>::compute_child_layout(
                         &mut *tree.doc,
                         node_id,
                         inputs,
-                    )
+                    );
+                    if inputs.run_mode == RunMode::PerformLayout
+                        && tree
+                            .doc
+                            .get_node(id)
+                            .is_some_and(|node| node.flags.is_table_root())
+                    {
+                        tree.measure_table_texts(id);
+                    }
+                    output
                 }
                 Route::Measured(prepared) => tree.compute_measured(id, prepared, inputs),
                 Route::Block => {

@@ -7,7 +7,7 @@
 //! decorations from its computed style.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use blitz_dom::node::SpecialElementData;
 use blitz_dom::{BaseDocument, Node, NodeData};
@@ -23,20 +23,24 @@ use crate::layout::background::{self, Boxes};
 use crate::layout::convert;
 use crate::layout::image::{BROKEN_IMAGE_ICON, ImageLookup};
 use crate::layout::{
-    button_content_offset, centres_content, inline_content_height, is_fixed, local,
+    button_content_offset, centres_content, inline_content_height, is_fixed, is_sticky, local,
 };
 use crate::paint::display_list::{
     AnimatedProperty, AnimatedValue, Animation, Border, BorderLine, BoxShadow, CanvasBackground,
-    Corners, DisplayList, ImageFallback, InputField, InputKind, MarkerShape, MeasuredAlt,
-    MeasuredMarker, MeasuredTexts, NodeEntry, Outline, PlayDirection, Radius, Rect, Rgba,
-    RunMarker, ScrollContainer, Sides, SkippedTransform, TextAlign, TextDecoration, TextRun,
-    Transform2D,
+    Corners, DisplayList, DisplayListDiff, FlattenedSpace, ImageFallback, InputField, InputKind,
+    MarkerShape, MeasuredAlt, MeasuredMarker, MeasuredTexts, NodeEntry, Outline, PlayDirection,
+    Radius, Rect, Rgba, RunMarker, ScrollContainer, Sides, SkippedTransform, TextAlign,
+    TextDecoration, TextRun, Transform2D, Transform3D, TransformFunction3D,
 };
 use crate::paint::motion::{AnimationRequest, Playback};
-use crate::paint::transform::{self, Moved};
+use crate::paint::transform::{self, Moved, Perspective};
 
 /// What the first walk settles for one box.
+#[derive(PartialEq)]
 struct Placed {
+    /// The box as layout left it, which the entry reads its padding, border and content
+    /// boxes from.
+    layout: taffy::Layout,
     rect: Rect,
     /// Clip imposed by ancestors.
     clip: Option<Rect>,
@@ -56,8 +60,15 @@ struct Placed {
     clips: bool,
     /// The 2D transform that is drawn on top of this box's place, unless it only translates.
     transform: Option<Transform2D>,
+    /// The 3D transform that is drawn on top of this box's place, when its transform is one.
+    transform_3d: Option<Transform3D>,
+    /// The functions the box's flat transform left out (see
+    /// [`NodeEntry::transform_functions_3d`]).
+    transform_functions_3d: Option<Vec<TransformFunction3D>>,
     /// The animations a renderer plays on this box.
     animations: Vec<Animation>,
+    /// The text colour a running animation starts from, in place of the cascade's.
+    color: Option<Rgba>,
     /// The background colour a running animation starts from, in place of the cascade's.
     background: Option<Rgba>,
 }
@@ -70,23 +81,113 @@ struct Ambient {
     clip: Option<Rect>,
     opacity: f32,
     scroll_parent: Option<NodeId>,
+    /// Viewport (padding box) of the nearest scroll ancestor in document coordinates,
+    /// paired with its current scroll offset `(scroll_x, scroll_y)` in CSS pixels.
+    scroll_viewport: Option<(Rect, (f32, f32))>,
+    /// Containing block for `position: sticky` clamping: the parent's content box, or the
+    /// scroll container's scrollable content bounds when the parent is a scroll container.
+    containing_block: Option<Rect>,
+    /// The parent's `perspective`, which its children's 3D transforms are seen through.
+    perspective: Option<Perspective>,
+}
+
+/// Where each box of a built list was placed, kept so the next build can tell which boxes
+/// are where they were.
+#[derive(Default)]
+pub(crate) struct Placements(HashMap<NodeId, Placed>);
+
+/// The list a build may take entries from instead of building them again: the list built
+/// last, the placements made for it, and the nodes whose entries can have changed since for
+/// a reason their placement does not show. Those are the nodes whose style changed, and the
+/// ancestors and descendants of each: a box's text runs read the styles of the inline
+/// elements inside it, and its text decoration those of the elements around it.
+pub(crate) struct Prior<'p> {
+    pub(crate) list: DisplayList,
+    pub(crate) placements: Placements,
+    pub(crate) touched: &'p HashSet<NodeId>,
+}
+
+/// A display list, what it was built from, and what can have changed from the prior list.
+pub(crate) struct Built {
+    pub(crate) list: DisplayList,
+    pub(crate) placements: Placements,
+    pub(crate) prior: PriorChanges,
+    /// How many entries were built rather than taken from the prior list.
+    pub(crate) entries_built: usize,
+}
+
+/// What a build knows of how its list differs from the prior one.
+pub(crate) enum PriorChanges {
+    /// The build was given no prior list.
+    Nothing,
+    /// The prior list, given back whole because nothing could be taken from it.
+    Whole(DisplayList),
+    /// Entries were taken from the prior list; [`TakenChanges::diff`] says what changed.
+    Taken(TakenChanges),
+}
+
+/// The entries a build made where it could have taken them from the prior list, with the
+/// prior entry of each, and the prior list's order and canvas: everything
+/// [`DisplayList::diff_from`] the prior list needs, once the list is finished.
+pub(crate) struct TakenChanges {
+    order: Vec<NodeId>,
+    canvas: Option<CanvasBackground>,
+    built: Vec<(usize, Option<NodeEntry>)>,
 }
 
 /// Reads a laid-out document into a display list. `playback` says which motions a renderer
 /// plays: with it, a box's `@keyframes` animations are listed on its entry and its
 /// transform is kept as one; without it the document is drawn as it is resolved.
+/// `scroll_offsets` carries each scroll container's current `(scroll_x, scroll_y)` in CSS
+/// pixels so `position: sticky` boxes clamp against their scroll viewport.
 pub(crate) fn build_display_list<'a>(
     doc: &'a BaseDocument,
     texts: &'a MeasuredTexts,
     images: &'a mut ImageLookup<'_>,
     playback: Option<&'a mut dyn Playback>,
+    scroll_offsets: &'a HashMap<NodeId, (f32, f32)>,
 ) -> DisplayList {
+    build_display_list_from(doc, texts, images, playback, scroll_offsets, None).list
+}
+
+/// The entries of the prior list, each taken out when the new list uses it.
+struct Taken<'p> {
+    entries: Vec<Option<NodeEntry>>,
+    index: HashMap<NodeId, usize>,
+    order: Vec<NodeId>,
+    canvas: Option<CanvasBackground>,
+    placements: Placements,
+    touched: &'p HashSet<NodeId>,
+}
+
+/// [`build_display_list`], taking from `prior` every entry that cannot have changed since
+/// it was built, and saying what changed from it.
+///
+/// An entry is taken when its node's style and the styles around it are as they were, its
+/// box was placed exactly as before, and nothing it is drawn with lives outside the style
+/// and the layout: images (which arrive whenever the resolver has them), form controls
+/// (whose state the user changes), scroll containers (whose content size is measured from
+/// the boxes inside), and the root element and `<body>` (which the canvas background is
+/// taken off). Every other entry is built, so the list is the one a build from nothing
+/// makes. The caller decides whether a prior can be used at all: never with `playback`,
+/// whose motions are described anew each frame, nor after anything other than styles
+/// changed (the tree, attributes, stylesheets, the viewport, hover).
+pub(crate) fn build_display_list_from<'a>(
+    doc: &'a BaseDocument,
+    texts: &'a MeasuredTexts,
+    images: &'a mut ImageLookup<'_>,
+    playback: Option<&'a mut dyn Playback>,
+    scroll_offsets: &'a HashMap<NodeId, (f32, f32)>,
+    prior: Option<Prior<'_>>,
+) -> Built {
     let mut painter = Painter {
         doc,
         texts,
         images: RefCell::new(images),
         playback,
+        scroll_offsets,
         skipped: Vec::new(),
+        flattened: Vec::new(),
         placed: HashMap::new(),
         order: Vec::new(),
     };
@@ -100,14 +201,69 @@ pub(crate) fn build_display_list<'a>(
             clip: None,
             opacity: 1.0,
             scroll_parent: None,
+            scroll_viewport: None,
+            containing_block: None,
+            perspective: None,
         },
     );
     if painter.placed.contains_key(&root) {
         painter.paint_context(root);
     }
+    // A prior list whose nodes are not each listed once cannot be told apart by node, so
+    // nothing is taken from it and it is compared whole at the end.
+    let (mut taken, whole) = match prior {
+        None => (None, None),
+        Some(prior) => {
+            let order = prior.list.order();
+            let index: HashMap<NodeId, usize> = order
+                .iter()
+                .enumerate()
+                .map(|(index, &node)| (node, index))
+                .collect();
+            if index.len() == order.len() {
+                let DisplayList {
+                    canvas, entries, ..
+                } = prior.list;
+                let taken = Taken {
+                    entries: entries.into_iter().map(Some).collect(),
+                    index,
+                    order,
+                    canvas,
+                    placements: prior.placements,
+                    touched: prior.touched,
+                };
+                (Some(taken), None)
+            } else {
+                (None, Some(prior.list))
+            }
+        }
+    };
     let mut entries = Vec::new();
     let mut index_of = HashMap::new();
+    // The entries built here, by their index in the new list, with the prior entry of
+    // their node: only these can differ from the prior list.
+    let mut built: Vec<(usize, Option<NodeEntry>)> = Vec::new();
+    let mut entries_built = 0;
     for &id in &painter.order {
+        if let Some(taken) = taken.as_mut() {
+            if let Some(entry) = painter.take_unchanged(id, taken) {
+                index_of.insert(id, entries.len());
+                entries.push(entry);
+                continue;
+            }
+            entries_built += 1;
+            if let Some(entry) = painter.entry(id) {
+                let before = taken
+                    .index
+                    .get(&entry.node)
+                    .and_then(|&index| taken.entries[index].take());
+                built.push((entries.len(), before));
+                index_of.insert(id, entries.len());
+                entries.push(entry);
+            }
+            continue;
+        }
+        entries_built += 1;
         if let Some(entry) = painter.entry(id) {
             index_of.insert(id, entries.len());
             entries.push(entry);
@@ -126,11 +282,57 @@ pub(crate) fn build_display_list<'a>(
         }
     }
     let canvas = painter.canvas_background(&mut entries, &index_of);
-    DisplayList {
+    let list = DisplayList {
         canvas,
         entries,
         transitions: Vec::new(),
-        skipped_transforms: painter.skipped,
+        skipped_transforms: std::mem::take(&mut painter.skipped),
+        flattened_spaces: std::mem::take(&mut painter.flattened),
+    };
+    let prior = match (taken, whole) {
+        (Some(taken), _) => PriorChanges::Taken(TakenChanges {
+            order: taken.order,
+            canvas: taken.canvas,
+            built,
+        }),
+        (None, Some(whole)) => PriorChanges::Whole(whole),
+        (None, None) => PriorChanges::Nothing,
+    };
+    Built {
+        list,
+        placements: Placements(std::mem::take(&mut painter.placed)),
+        prior,
+        entries_built,
+    }
+}
+
+impl TakenChanges {
+    /// [`DisplayList::diff_from`] the prior list, for `list` as the build made it and as the
+    /// caller then finished it, changing only entries the build made: every other entry was
+    /// taken from the prior list as it was.
+    pub(crate) fn diff(self, list: &DisplayList) -> DisplayListDiff {
+        let changed = self
+            .built
+            .into_iter()
+            .filter(|(index, before)| before.as_ref() != Some(&list.entries[*index]))
+            .map(|(index, _)| list.entries[index].clone())
+            .collect();
+        let order = list.order();
+        let present: HashSet<NodeId> = order.iter().copied().collect();
+        let removed = self
+            .order
+            .iter()
+            .copied()
+            .filter(|node| !present.contains(node))
+            .collect();
+        let order = (order != self.order).then_some(order);
+        DisplayListDiff {
+            changed,
+            removed,
+            order,
+            transitions: list.transitions.clone(),
+            canvas: (list.canvas != self.canvas).then(|| list.canvas.clone()),
+        }
     }
 }
 
@@ -141,8 +343,12 @@ struct Painter<'a, 'i> {
     images: RefCell<&'a mut ImageLookup<'i>>,
     /// Which motions a renderer plays, if the caller wants them described.
     playback: Option<&'a mut dyn Playback>,
-    /// The 3D transforms left out.
+    /// Current `(scroll_x, scroll_y)` in CSS pixels for each scroll container.
+    scroll_offsets: &'a HashMap<NodeId, (f32, f32)>,
+    /// The motions of `transform` that are not played because they pass through 3D.
     skipped: Vec<SkippedTransform>,
+    /// The elements whose `transform-style: preserve-3d` is drawn flat.
+    flattened: Vec<FlattenedSpace>,
     placed: HashMap<NodeId, Placed>,
     order: Vec<NodeId>,
 }
@@ -215,6 +421,67 @@ fn content_box(rect: &Rect, layout: &taffy::Layout) -> Rect {
     })
 }
 
+/// Clamps a `position: sticky` box's rectangle against its scroll container's visible
+/// viewport while keeping it inside its containing block `cb`.
+fn clamp_sticky(
+    mut rect: Rect,
+    style: &ComputedValues,
+    viewport: Rect,
+    (scroll_x, scroll_y): (f32, f32),
+    cb: Rect,
+) -> Rect {
+    let pos = style.get_position();
+    let resolve = |inset: &style::values::computed::Inset, basis: f32| -> Option<f32> {
+        match inset {
+            style::values::computed::Inset::LengthPercentage(lp) => {
+                Some(lp.resolve(Length::new(basis)).px())
+            }
+            _ => None,
+        }
+    };
+    let top = resolve(&pos.top, viewport.height);
+    let bottom = resolve(&pos.bottom, viewport.height);
+    let left = resolve(&pos.left, viewport.width);
+    let right = resolve(&pos.right, viewport.width);
+
+    let vis_top = viewport.y + scroll_y;
+    let vis_bottom = viewport.bottom() + scroll_y;
+    let vis_left = viewport.x + scroll_x;
+    let vis_right = viewport.right() + scroll_x;
+
+    let mut new_y = rect.y;
+    if let Some(bottom) = bottom {
+        let limit = (vis_bottom - bottom - rect.height).max(cb.y);
+        if limit < new_y {
+            new_y = limit;
+        }
+    }
+    if let Some(top) = top {
+        let limit = (vis_top + top).min(cb.bottom() - rect.height);
+        if limit > new_y {
+            new_y = limit;
+        }
+    }
+
+    let mut new_x = rect.x;
+    if let Some(right) = right {
+        let limit = (vis_right - right - rect.width).max(cb.x);
+        if limit < new_x {
+            new_x = limit;
+        }
+    }
+    if let Some(left) = left {
+        let limit = (vis_left + left).min(cb.right() - rect.width);
+        if limit > new_x {
+            new_x = limit;
+        }
+    }
+
+    rect.x = new_x;
+    rect.y = new_y;
+    rect
+}
+
 impl Painter<'_, '_> {
     fn place(&mut self, id: NodeId, parent: Option<NodeId>, ambient: Ambient) {
         // A copy of the shared reference, so nodes borrowed from it do not hold `self`.
@@ -241,17 +508,34 @@ impl Painter<'_, '_> {
             .playback
             .as_deref()
             .is_some_and(|playback| playback.keeps_transform(id));
-        let animations = match (self.playback.as_deref_mut(), style.as_ref()) {
+        let keep_3d = self
+            .playback
+            .as_deref()
+            .is_some_and(|playback| playback.keeps_transform_3d(id));
+        let mut animations = match (self.playback.as_deref_mut(), style.as_ref()) {
             (Some(playback), Some(style)) => playback.animations(&AnimationRequest {
                 node: id,
-                tag: &tag_of(),
                 width,
                 height,
                 font_px: convert::font_size(style),
                 origin: transform::origin_of(style, width, height),
+                origin_depth: transform::origin_depth(style),
+                backface_hidden: transform::backface_hidden(style),
             }),
             _ => Vec::new(),
         };
+        // A renderer plays a motion through a 3D transform as matrices on the box's 3D
+        // transform, and refuses a 2D transform animation on a box that has one. So once
+        // one motion of `transform` on the box is 3D, the box's transform and every other
+        // motion of it are 3D too.
+        let three_d_motion = keep_3d || animations.iter().any(is_3d_motion);
+        if three_d_motion && let Some(style) = style.as_ref() {
+            let depth = transform::origin_depth(style);
+            let hidden = transform::backface_hidden(style);
+            for animation in &mut animations {
+                lift_motion(animation, depth, hidden);
+            }
+        }
         let rest = |property: AnimatedProperty| {
             animations
                 .iter()
@@ -260,31 +544,60 @@ impl Painter<'_, '_> {
         };
         let moved = match rest(AnimatedProperty::Transform) {
             Some(AnimatedValue::Transform(transform)) => Moved::Matrix(transform),
+            Some(AnimatedValue::Transform3D(transform)) => Moved::ThreeD(transform),
             _ => style.as_ref().map_or(Moved::Nothing, |style| {
                 transform::moved(style, width, height, keep)
             }),
         };
+        // Whether the box is drawn through a transform as CSS sees it, before a flat or
+        // missing one is carried as 3D: that changes how it is sent, not what it is.
+        let moves = matches!(moved, Moved::Matrix(_) | Moved::ThreeD(_));
+        let moved = match (three_d_motion, style.as_ref()) {
+            (true, Some(style)) => transform::lifted(moved, style, width, height),
+            _ => moved,
+        };
+        // A transition that later starts from this flat transform toward a 3D one needs
+        // the functions the flat form left out. Only a box whose `transform` a renderer
+        // plays can start one, and only the cascade's transform, not the value a running
+        // animation starts from, is written by the style read here.
+        let transform_functions_3d = match style.as_ref() {
+            Some(style) if keep && rest(AnimatedProperty::Transform).is_none() => {
+                transform::dropped_flat_3d(&moved, style, width, height)
+            }
+            _ => None,
+        };
         let animated_opacity = match rest(AnimatedProperty::Opacity) {
             Some(AnimatedValue::Opacity(value)) => Some(value),
+            _ => None,
+        };
+        let animated_color = match rest(AnimatedProperty::Color) {
+            Some(AnimatedValue::Colour(colour)) => Some(colour),
             _ => None,
         };
         let animated_background = match rest(AnimatedProperty::BackgroundColor) {
             Some(AnimatedValue::Colour(colour)) => Some(colour),
             _ => None,
         };
-        let (shift_x, shift_y, transform) = match moved {
-            Moved::Nothing => (0.0, 0.0, None),
-            Moved::Translated(x, y) => (x, y, None),
-            Moved::Matrix(transform) => (0.0, 0.0, Some(transform)),
-            Moved::ThreeD(text) => {
-                self.skipped.push(SkippedTransform {
-                    node: id,
-                    tag: tag_of(),
-                    transform: text,
-                });
-                (0.0, 0.0, None)
-            }
+        let (shift_x, shift_y, transform, transform_3d) = match moved {
+            Moved::Nothing => (0.0, 0.0, None, None),
+            Moved::Translated(x, y) => (x, y, None, None),
+            Moved::Matrix(transform) => (0.0, 0.0, Some(transform), None),
+            Moved::ThreeD(transform) => (0.0, 0.0, None, Some(transform)),
         };
+        // Boxes inside a `preserve-3d` element would share its 3D space. Here each one is
+        // drawn flat into the element's plane, and the element is named so the developer
+        // can be told.
+        if style.as_ref().is_some_and(|style| {
+            matches!(
+                style.clone_transform_style(),
+                style::values::computed::TransformStyle::Preserve3d
+            )
+        }) {
+            self.flattened.push(FlattenedSpace {
+                node: id,
+                tag: tag_of(),
+            });
+        }
         let fixed = is_fixed(node);
         // A fixed box's location is in viewport coordinates already, and no ancestor's
         // clip or scroll position applies to it.
@@ -294,17 +607,56 @@ impl Painter<'_, '_> {
                 y: 0.0,
                 clip: None,
                 scroll_parent: None,
+                scroll_viewport: None,
+                containing_block: None,
                 ..ambient
             }
         } else {
             ambient
         };
-        let rect = Rect::new(
+        let mut rect = Rect::new(
             ambient.x + layout.location.x + shift_x,
             ambient.y + layout.location.y + shift_y,
             layout.size.width,
             layout.size.height,
         );
+        if is_sticky(node)
+            && let (Some((vp, scroll)), Some(cb), Some(style)) = (
+                ambient.scroll_viewport,
+                ambient.containing_block,
+                style.as_ref(),
+            )
+        {
+            rect = clamp_sticky(rect, style, vp, scroll, cb);
+        }
+        // The parent's perspective goes in front of this box's own 3D transform, inside
+        // the one matrix. Both are in document coordinates, so this holds wherever the box
+        // was placed.
+        let transform_3d = match (transform_3d, ambient.perspective) {
+            (Some(transform), Some(perspective)) => Some(transform::under_perspective(
+                transform,
+                &perspective,
+                rect.x,
+                rect.y,
+            )),
+            (transform, _) => transform,
+        };
+        // The keyframes of a 3D motion are seen through the same perspective as the
+        // transform they replace while they play.
+        if let Some(perspective) = ambient.perspective {
+            for animation in &mut animations {
+                for keyframe in &mut animation.keyframes {
+                    if let AnimatedValue::Transform3D(transform) = &keyframe.value {
+                        keyframe.value = AnimatedValue::Transform3D(transform::under_perspective(
+                            transform.clone(),
+                            &perspective,
+                            rect.x,
+                            rect.y,
+                        ));
+                    }
+                }
+            }
+        }
 
         let own_opacity = animated_opacity
             .unwrap_or_else(|| style.as_ref().map_or(1.0, |style| style.clone_opacity()));
@@ -320,17 +672,32 @@ impl Painter<'_, '_> {
         // the rest also do in CSS; this display list does not carry them.)
         let context = match (positioned, z_index) {
             (true, Some(z)) => Some(z),
-            _ if own_opacity < 1.0 || transform.is_some() => Some(0),
+            _ if own_opacity < 1.0 || moves => Some(0),
             _ => None,
         };
         let opacity = ambient.opacity * own_opacity;
 
+        let own_content = content_box(&rect, layout);
         let mut inner = Ambient {
             x: rect.x,
             y: rect.y,
             clip: ambient.clip,
             opacity,
             scroll_parent: ambient.scroll_parent,
+            scroll_viewport: ambient.scroll_viewport,
+            containing_block: match node.data {
+                NodeData::AnonymousBlock(_) => ambient.containing_block,
+                _ => Some(own_content),
+            },
+            // A perspective is for the box's own children and goes no further down. An
+            // anonymous block is not an element, so what it wraps are still the children
+            // of the element above it.
+            perspective: match node.data {
+                NodeData::AnonymousBlock(_) => ambient.perspective,
+                _ => style.as_ref().and_then(|style| {
+                    transform::perspective_of(style, rect.x, rect.y, width, height)
+                }),
+            },
         };
         let own_clip = style.as_ref().is_some_and(|style| clips(style));
         if let Some(style) = style.as_ref() {
@@ -342,7 +709,11 @@ impl Painter<'_, '_> {
                 });
             }
             if scrolls(style.clone_overflow_x()) || scrolls(style.clone_overflow_y()) {
+                let padding = padding_box(&rect, layout);
+                let offset = self.scroll_offsets.get(&id).copied().unwrap_or((0.0, 0.0));
                 inner.scroll_parent = Some(id);
+                inner.scroll_viewport = Some((padding, offset));
+                inner.containing_block = Some(self.scroll_containing_block(id, &rect, own_content));
             }
         }
         drop(style);
@@ -363,6 +734,7 @@ impl Painter<'_, '_> {
         self.placed.insert(
             id,
             Placed {
+                layout: *layout,
                 rect,
                 clip: ambient.clip,
                 opacity,
@@ -374,10 +746,45 @@ impl Painter<'_, '_> {
                 fixed,
                 clips: own_clip,
                 transform,
+                transform_3d,
+                transform_functions_3d,
                 animations,
+                color: animated_color,
                 background: animated_background,
             },
         );
+    }
+
+    /// The containing block for a `position: sticky` direct child of a scroll container:
+    /// its scrollable content area (at least its own content box, extended to the furthest
+    /// in-flow child edge).
+    fn scroll_containing_block(&self, id: NodeId, scroller_rect: &Rect, content: Rect) -> Rect {
+        let Some(node) = self.doc.get_node(id) else {
+            return content;
+        };
+        let mut right = content.right();
+        let mut bottom = content.bottom();
+        for child in layout_children(node) {
+            let Some(child_node) = self.doc.get_node(child) else {
+                continue;
+            };
+            if !is_box(child_node) || is_fixed(child_node) {
+                continue;
+            }
+            let cl = &child_node.unrounded_layout;
+            let child_right =
+                scroller_rect.x + cl.location.x + cl.size.width + cl.margin.right.max(0.0);
+            let child_bottom =
+                scroller_rect.y + cl.location.y + cl.size.height + cl.margin.bottom.max(0.0);
+            right = right.max(child_right);
+            bottom = bottom.max(child_bottom);
+        }
+        Rect::new(
+            content.x,
+            content.y,
+            (right - content.x).max(content.width),
+            (bottom - content.y).max(content.height),
+        )
     }
 
     /// The size of what a scroll container scrolls, measured from its padding box's
@@ -511,6 +918,47 @@ impl Painter<'_, '_> {
         }
     }
 
+    /// The prior entry of `id`, taken out of `taken`, when it cannot differ from the entry
+    /// [`Painter::entry`] would build now. See [`build_display_list_from`].
+    fn take_unchanged(&self, id: NodeId, taken: &mut Taken<'_>) -> Option<NodeEntry> {
+        if taken.touched.contains(&id) {
+            return None;
+        }
+        let placed = self.placed.get(&id)?;
+        if taken.placements.0.get(&id) != Some(placed) {
+            return None;
+        }
+        let node = self.doc.get_node(id)?;
+        let NodeData::Element(element) = &node.data else {
+            return None;
+        };
+        if id == self.doc.root_element().id
+            || !matches!(element.special_data, SpecialElementData::None)
+            || matches!(
+                &*element.name.local,
+                "html" | "body" | "img" | "svg" | "input" | "textarea" | "select"
+            )
+        {
+            return None;
+        }
+        if node
+            .primary_styles()
+            .is_some_and(|style| background::has_background_image(&style))
+        {
+            return None;
+        }
+        let &index = taken.index.get(&id)?;
+        let before = taken.entries[index].as_ref()?;
+        if before.scroll.is_some()
+            || before.image.is_some()
+            || before.input.is_some()
+            || !before.backgrounds.is_empty()
+        {
+            return None;
+        }
+        taken.entries[index].take()
+    }
+
     fn entry(&self, id: NodeId) -> Option<NodeEntry> {
         let node = self.doc.get_node(id)?;
         let placed = self.placed.get(&id)?;
@@ -521,6 +969,13 @@ impl Painter<'_, '_> {
             NodeData::AnonymousBlock(_) => String::new(),
             _ => element.name.local.to_string(),
         };
+
+        let style = node.primary_styles();
+        let color = placed.color.unwrap_or_else(|| {
+            style
+                .as_ref()
+                .map_or(Rgba::new(0, 0, 0, 255), |style| convert::text_color(style))
+        });
 
         let mut entry = NodeEntry {
             node: display_key(self.doc, node),
@@ -540,7 +995,10 @@ impl Painter<'_, '_> {
             clip: placed.clip,
             clips_children: false,
             opacity: placed.opacity,
+            color,
             transform: placed.transform.clone(),
+            transform_3d: placed.transform_3d.clone(),
+            transform_functions_3d: placed.transform_functions_3d.clone(),
             animations: placed.animations.clone(),
             scroll: None,
             scroll_parent: placed.scroll_parent,
@@ -560,7 +1018,6 @@ impl Painter<'_, '_> {
             image: None,
         };
 
-        let style = node.primary_styles();
         if let Some(style) = style.as_ref() {
             entry.visible = matches!(
                 style.clone_visibility(),
@@ -1083,6 +1540,28 @@ struct Layers {
     normal: Vec<NodeId>,
     positioned: Vec<NodeId>,
     positive: Vec<(i32, NodeId)>,
+}
+
+/// Whether the animation is a motion of `transform` with a 3D keyframe.
+fn is_3d_motion(animation: &Animation) -> bool {
+    animation.property == AnimatedProperty::Transform
+        && animation
+            .keyframes
+            .iter()
+            .any(|keyframe| matches!(keyframe.value, AnimatedValue::Transform3D(_)))
+}
+
+/// Turns the 2D keyframes of a motion of `transform` into the 3D transforms they are.
+fn lift_motion(animation: &mut Animation, depth: f32, backface_hidden: bool) {
+    if animation.property != AnimatedProperty::Transform {
+        return;
+    }
+    for keyframe in &mut animation.keyframes {
+        if let AnimatedValue::Transform(flat) = &keyframe.value {
+            keyframe.value =
+                AnimatedValue::Transform3D(Transform3D::from_2d(flat, depth, backface_hidden));
+        }
+    }
 }
 
 /// The value of its property that a running animation starts from: the first keyframe, or

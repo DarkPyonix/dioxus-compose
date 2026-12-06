@@ -300,6 +300,19 @@ pub(crate) struct PointerState {
     pub(crate) kinds: RefCell<Option<HashMap<NodeId, u32>>>,
 }
 
+impl PointerState {
+    /// Drops removed nodes from hover, active and capture tracking so a later pointer
+    /// report never snapshots a dropped node or aliases a reused slab id.
+    pub(crate) fn prune_removed(&mut self, removed: &std::collections::HashSet<NodeId>) {
+        self.hover.retain(|id| !removed.contains(id));
+        self.active.retain(|id| !removed.contains(id));
+        self.captures.retain(|_, id| !removed.contains(id));
+        if self.released.is_some_and(|(_, id)| removed.contains(&id)) {
+            self.released = None;
+        }
+    }
+}
+
 /// For each node a `user-select` rule reaches: importance, specificity, position, value.
 type AuthorSelect = HashMap<NodeId, (bool, u32, usize, UserSelect)>;
 
@@ -505,6 +518,30 @@ impl HtmlDom {
         consumed
     }
 
+    /// Double-clicks `node` with the primary button at the centre of its box, sending what a
+    /// renderer reports for two presses: a press and a release with a click count of 1, the
+    /// click, then a press and a release with a click count of 2, which sends `dblclick`,
+    /// and the second click. An `ondoubleclick` handler runs once. Two calls of
+    /// [`HtmlDom::click_node`] send no `dblclick`.
+    ///
+    /// The order is the one a window sees, `mouseup`, `dblclick` and then `click` on the
+    /// second press, so a test runs the handlers as the window does.
+    ///
+    /// Handlers run immediately; call [`HtmlDom::render`] to apply what they changed.
+    pub fn double_click_node(&mut self, node: NodeId) {
+        let (x, y) = self
+            .current
+            .as_ref()
+            .and_then(|list| list.get(node))
+            .map(|entry| (entry.rect.width / 2.0, entry.rect.height / 2.0))
+            .unwrap_or((0.0, 0.0));
+        for count in [1, 2] {
+            self.pointer_event(node, &PointerInput::press(x, y, 1, count));
+            self.pointer_event(node, &PointerInput::release(x, y, 1, count));
+            self.click_node(node);
+        }
+    }
+
     /// Delivers `name` to the handler of `node` itself and no other, and returns whether
     /// it prevented the default.
     fn send_own(&mut self, node: NodeId, name: &'static str, data: &EventData) -> bool {
@@ -562,10 +599,14 @@ impl HtmlDom {
         let next = self.element_chain(target);
         let previous = std::mem::take(&mut self.pointer.hover);
         for id in previous.iter().copied().filter(|id| !next.contains(id)) {
-            self.doc.snapshot_node_and(id, |node| node.unhover());
+            if self.doc.get_node(id).is_some() {
+                self.doc.snapshot_node_and(id, |node| node.unhover());
+            }
         }
         for id in next.iter().copied().filter(|id| !previous.contains(id)) {
-            self.doc.snapshot_node_and(id, |node| node.hover());
+            if self.doc.get_node(id).is_some() {
+                self.doc.snapshot_node_and(id, |node| node.hover());
+            }
         }
         self.pointer.restyle |= next != previous;
         self.pointer.hover = next;
@@ -575,10 +616,14 @@ impl HtmlDom {
         let next = self.element_chain(target);
         let previous = std::mem::take(&mut self.pointer.active);
         for id in previous.iter().copied().filter(|id| !next.contains(id)) {
-            self.doc.snapshot_node_and(id, |node| node.unactive());
+            if self.doc.get_node(id).is_some() {
+                self.doc.snapshot_node_and(id, |node| node.unactive());
+            }
         }
         for id in next.iter().copied().filter(|id| !previous.contains(id)) {
-            self.doc.snapshot_node_and(id, |node| node.active());
+            if self.doc.get_node(id).is_some() {
+                self.doc.snapshot_node_and(id, |node| node.active());
+            }
         }
         self.pointer.restyle |= next != previous;
         self.pointer.active = next;

@@ -17,7 +17,7 @@
 //! same gradient keeps its id from one plan to the next, and a gradient whose stops change
 //! gets a new one, which is one change to the background slot of the node that draws it.
 //!
-//! Images are drawn with the assets an [`ImageResolver`] names for their URLs. A URL it has
+//! Images are drawn with the assets an [`ResourceResolver`] names for their URLs. A URL it has
 //! no asset for, or any URL when there is no resolver, draws no picture and no brush. An
 //! `<img>` with no picture and with alt text draws what Chromium draws for an image it could
 //! not load: a [`PlanKind::BrokenImageIcon`] and its alt text as a [`PlanKind::Text`], in a
@@ -45,17 +45,19 @@
 //! container's scroll position; that only happens where the box overlaps something painted
 //! between the two, which CSS allows and a tree cannot express.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 use crate::html::NodeId;
-use crate::layout::image::{AssetId, ImageResolver};
+use crate::layout::image::{
+    AssetId, ResourceResolver, begin_plan, current_color_asset, inline_svg_asset, mark_drawn,
+};
 use crate::layout::measure::{SpanRun, TextStyle};
 use crate::paint::display_list::{
     AnimatedProperty, Animation, BackgroundImage, BackgroundLayer, CanvasBackground, Corners,
-    DisplayList, GradientStop, ImageFallback, InputKind, MarkerSymbol, Matrix2D, NodeEntry,
-    Outline, Radius, Rect, Rgba, RunMarker, Sides, TextAlign, TextDecoration, TextRun, TileRepeat,
-    Transform2D, bounds_of,
+    DisplayList, DisplayListDiff, GradientStop, ImageFallback, InputKind, MarkerSymbol, NodeEntry,
+    Outline, PlaneMap, Radius, Rect, Rgba, RunMarker, Sides, TextAlign, TextDecoration, TextRun,
+    TileRepeat, Transform2D, Transform3D,
 };
 
 /// How close two lengths must be to count as equal, in CSS pixels.
@@ -84,6 +86,9 @@ pub struct Plan {
     /// True when [`HtmlDom::plan`] reused the plan from the previous layout because
     /// [`HtmlDom::layout`] skipped recomputing an unchanged document.
     pub(crate) unchanged: bool,
+    /// The faces the document declares with `@font-face`, which the bridge builds font
+    /// lists against.
+    pub(crate) fonts: crate::layout::font_face::DeclaredFonts,
 }
 
 impl PartialEq for Plan {
@@ -247,6 +252,9 @@ pub struct PlanNode {
     /// listed. Each plays on the node's own value of the property it names, over the
     /// node's modifiers.
     pub animations: Vec<Animation>,
+    /// The resolved CSS `color` of an element container, used when a `color` animation plays
+    /// on the container so inheriting text children follow it.
+    pub color: Option<Rgba>,
     /// Back to front.
     pub children: Vec<PlanNode>,
 }
@@ -323,7 +331,7 @@ pub struct PlanText {
 pub struct PlanImage {
     /// The URL, as the display list records it.
     pub source: String,
-    /// What the application's [`ImageResolver`] named for the URL.
+    /// What the application's [`ResourceResolver`] named for the URL.
     pub asset: AssetId,
     /// Where the image is drawn, from the node's top-left corner, with `object-fit` and
     /// `object-position` applied. The image is stretched to exactly this rectangle. When it
@@ -381,6 +389,11 @@ pub enum PlanModifier {
     /// node. The node keeps the place and size layout gave it: this moves how it is drawn,
     /// and where a pointer lands on it, and nothing else.
     Transform(Transform2D),
+    /// Draws the node, and everything inside it, through a 4x4 matrix about a point of the
+    /// node, perspective included. Like [`PlanModifier::Transform`] it changes how the node
+    /// is drawn and where a pointer lands on it, and it takes that modifier's slot: a node
+    /// has one or the other.
+    Transform3D(Transform3D),
     /// The width a text run is laid out in. Its height is the renderer's.
     Width(f32),
     /// Applies to the node and everything inside it as one group: the group is composed
@@ -504,6 +517,13 @@ pub enum ColourUse {
 /// keeps every colour as it is.
 pub trait ColourResolver {
     fn resolve(&mut self, node: NodeId, used_for: ColourUse, colour: Rgba) -> Rgba;
+
+    /// Whether every colour resolves to itself, in this plan and every later one, as
+    /// [`LiteralColours`] resolves them. Only then can [`IncrementalPlan`] keep the colours of
+    /// the boxes it does not place again; with any other resolver it plans from scratch.
+    fn is_literal(&self) -> bool {
+        false
+    }
 }
 
 /// Keeps every colour literal.
@@ -513,6 +533,10 @@ pub struct LiteralColours;
 impl ColourResolver for LiteralColours {
     fn resolve(&mut self, _node: NodeId, _used_for: ColourUse, colour: Rgba) -> Rgba {
         colour
+    }
+
+    fn is_literal(&self) -> bool {
+        true
     }
 }
 
@@ -602,12 +626,319 @@ pub fn plan_from_with(list: &DisplayList, colours: &mut dyn ColourResolver) -> P
 pub fn plan_from_images(
     list: &DisplayList,
     colours: &mut dyn ColourResolver,
-    images: Option<&mut dyn ImageResolver>,
+    images: Option<&mut dyn ResourceResolver>,
 ) -> Plan {
     // Reborrowed so all three share the builder's one lifetime: a `&mut dyn` is invariant,
     // so the resolvers' own lifetimes cannot simply be shortened in place.
-    let images = images.map(|images| -> &mut dyn ImageResolver { &mut *images });
-    Builder::new(list, &mut *colours, images).build()
+    let images = images.map(|images| -> &mut dyn ResourceResolver { &mut *images });
+    begin_plan();
+    Builder::new(list, &mut *colours, images).build().0
+}
+
+/// Plans display list after display list, making each plan from the last one in time that
+/// follows what changed between the two lists rather than the size of the page.
+///
+/// [`IncrementalPlan::update`] takes the next list and what changed in it
+/// ([`DisplayList::diff_from`] the list planned last) and places again only the entries
+/// whose plan nodes can have changed: the changed entries; the entries a changed transform
+/// moves; the entries placed into a node whose origin, clip or opacity changed. It checks
+/// that every entry whose container could have changed (one whose subtree bounds changed,
+/// or a later one whose subtree overlaps something drawn somewhere new) still goes where it
+/// went. Then [`IncrementalPlan::changes`] lists what changed node by node, as [`diff`] of
+/// the two plans would, without comparing the rest.
+///
+/// When that cannot be shown, the list is planned from scratch, as [`plan_from_images`]
+/// plans it, and [`PlanStats::rebuilt`] says why: there is no plan yet; entries were added,
+/// removed, reordered or moved to another parent; the canvas background changed; a box
+/// gained or lost a transform; a box goes into another container or is drawn with other
+/// nodes than before; the colour resolver is not [`LiteralColours`]; or the change reaches
+/// more than about a quarter of the entries, where planning from scratch costs no more.
+///
+/// The plan is the one a from-scratch build makes, node for node, and the changes are the
+/// ones [`diff`] reports, in the same order. One difference: an image resolver is asked
+/// only about the entries placed again, so a resolver whose answer for a URL changes
+/// without the display list changing is seen only once the plan is rebuilt
+/// ([`IncrementalPlan::rebuild`]).
+#[derive(Default)]
+pub struct IncrementalPlan {
+    kept: Option<Kept>,
+    plan: Option<Plan>,
+    pending: Pending,
+    stats: PlanStats,
+}
+
+/// What [`IncrementalPlan::changes`] has to report.
+#[derive(Default)]
+enum Pending {
+    /// Nothing: no plan, the first one, or the changes were already taken.
+    #[default]
+    Nothing,
+    /// The plan was built from scratch; this was the one before it.
+    Rebuilt(Box<Plan>),
+    /// The plan was updated in place: these nodes were made again, and these were the
+    /// transitions of the plan before.
+    Patched {
+        touched: Vec<Touched>,
+        transitions: Vec<(PlanKey, Animation)>,
+    },
+}
+
+/// A plan node made again in place, with what it was before.
+struct Touched {
+    preorder: usize,
+    path: Vec<usize>,
+    kind: PlanKind,
+    modifiers: Vec<PlanModifier>,
+    animations: Vec<Animation>,
+}
+
+impl IncrementalPlan {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The plan of the list given last, `None` before the first.
+    pub fn plan(&self) -> Option<&Plan> {
+        self.plan.as_ref()
+    }
+
+    /// The plan of the list given last, to change what the planner does not keep track of
+    /// (its revision and fonts).
+    pub(crate) fn plan_mut(&mut self) -> Option<&mut Plan> {
+        self.plan.as_mut()
+    }
+
+    /// What making the last plan took.
+    pub fn stats(&self) -> PlanStats {
+        self.stats
+    }
+
+    /// Plans `list` from scratch.
+    pub fn rebuild(
+        &mut self,
+        list: &DisplayList,
+        colours: &mut dyn ColourResolver,
+        images: Option<&mut dyn ResourceResolver>,
+    ) {
+        self.rebuild_because(list, colours, images, "a rebuild was asked for");
+    }
+
+    /// Plans `list`, which differs from the list planned last by `list_diff`
+    /// ([`DisplayList::diff_from`] that list), from the last plan where it can.
+    pub fn update(
+        &mut self,
+        list: &DisplayList,
+        list_diff: &DisplayListDiff,
+        colours: &mut dyn ColourResolver,
+        mut images: Option<&mut dyn ResourceResolver>,
+    ) {
+        let reborrowed = images.as_deref_mut();
+        if let Err(reason) = self.try_update(list, list_diff, &mut *colours, reborrowed) {
+            self.rebuild_because(list, colours, images, reason);
+        }
+    }
+
+    /// What changed from the plan before the last [`update`](Self::update) or
+    /// [`rebuild`](Self::rebuild) to the plan now: [`diff`] of the two. `None` when there
+    /// was no plan before, or when the changes were already taken.
+    pub fn changes(&mut self) -> Option<Vec<PlanChange>> {
+        let plan = self.plan.as_ref()?;
+        match std::mem::take(&mut self.pending) {
+            Pending::Nothing => None,
+            Pending::Rebuilt(previous) => Some(diff(&previous, plan)),
+            Pending::Patched {
+                touched,
+                transitions,
+            } => {
+                let mut changes = Vec::new();
+                for node in &touched {
+                    node_changes(
+                        &node.kind,
+                        &node.animations,
+                        &node.modifiers,
+                        node_at(&plan.root, &node.path),
+                        &mut changes,
+                    );
+                }
+                for (key, animation) in &plan.transitions {
+                    let already = transitions
+                        .iter()
+                        .any(|(other_key, other)| other_key == key && other == animation);
+                    if !already && self.has_key(*key) {
+                        changes.push(PlanChange::AnimationStarted {
+                            key: *key,
+                            animation: animation.clone(),
+                        });
+                    }
+                }
+                Some(changes)
+            }
+        }
+    }
+
+    /// Whether the plan has a node keyed `key`.
+    fn has_key(&self, key: PlanKey) -> bool {
+        match (key, self.kept.as_ref()) {
+            (PlanKey::Page, _) => true,
+            (PlanKey::Node(node), Some(kept)) => kept.by_node.contains_key(&node),
+            _ => self
+                .plan
+                .as_ref()
+                .is_some_and(|plan| plan.find(key).is_some()),
+        }
+    }
+
+    fn rebuild_because(
+        &mut self,
+        list: &DisplayList,
+        colours: &mut dyn ColourResolver,
+        images: Option<&mut dyn ResourceResolver>,
+        reason: &'static str,
+    ) {
+        let images = images.map(|images| -> &mut dyn ResourceResolver { &mut *images });
+        begin_plan();
+        let (plan, kept) = Builder::new(list, &mut *colours, images).build();
+        self.stats = PlanStats {
+            rebuilt: Some(reason),
+            entries_placed: list.entries.len(),
+            slots_placed: kept.slots.len(),
+            ..PlanStats::default()
+        };
+        self.kept = Some(kept);
+        self.pending = match self.plan.replace(plan) {
+            Some(previous) => Pending::Rebuilt(Box::new(previous)),
+            None => Pending::Nothing,
+        };
+    }
+
+    fn try_update(
+        &mut self,
+        list: &DisplayList,
+        list_diff: &DisplayListDiff,
+        colours: &mut dyn ColourResolver,
+        images: Option<&mut (dyn ResourceResolver + '_)>,
+    ) -> Result<(), &'static str> {
+        if self.plan.is_none() {
+            return Err("there was no plan to update");
+        }
+        if !colours.is_literal() {
+            return Err("the colour resolver may answer differently from one plan to the next");
+        }
+        let Some(kept) = self.kept.take() else {
+            return Err("there was no plan to update");
+        };
+        if !kept.simple {
+            return Err("a node has two entries or is its own ancestor");
+        }
+        if list.entries.len() != kept.ranges.len()
+            || list_diff.order.is_some()
+            || !list_diff.removed.is_empty()
+        {
+            return Err("entries were added, removed or reordered");
+        }
+        if list_diff.canvas.is_some() {
+            return Err("the canvas background changed");
+        }
+        let mut changed = Vec::with_capacity(list_diff.changed.len());
+        for entry in &list_diff.changed {
+            let Some(&index) = kept.by_node.get(&entry.node) else {
+                return Err("entries were added");
+            };
+            let now = &list.entries[index];
+            if now.node != entry.node {
+                return Err("entries were reordered");
+            }
+            if now.parent.and_then(|id| kept.by_node.get(&id).copied()) != kept.parents[index] {
+                return Err("an entry moved to another parent");
+            }
+            if now.is_transformed() != kept.maps[index].is_some() {
+                return Err("a box gained or lost a transform");
+            }
+            changed.push(index);
+        }
+        changed.sort_unstable();
+        changed.dedup();
+        let budget = list.entries.len() / 4 + 16;
+        if changed.len() > budget {
+            return Err("most of the page changed");
+        }
+
+        let mut stats = PlanStats::default();
+        // A new round of the tinted images drawn. The entries not placed again draw theirs
+        // without asking for them, so they are marked drawn here, or a new colour could let
+        // one of them go; an entry placed again marks the ones it stops drawing as not drawn.
+        begin_plan();
+        for &id in kept.asset_uses.keys() {
+            mark_drawn(id, true);
+        }
+        let images = images.map(|images| -> &mut dyn ResourceResolver { &mut *images });
+        let mut builder = Builder::resume(kept, list, &mut *colours, images);
+        let placed = builder.update(&changed, budget, &mut stats)?;
+        let transitions = builder.transitions_of();
+        let kept = builder.k;
+
+        let canvas_placed = list.canvas.as_ref().is_some_and(|canvas| {
+            placed
+                .iter()
+                .any(|&index| list.entries[index].node == canvas.source)
+        });
+        let mut slots: Vec<usize> = placed
+            .iter()
+            .flat_map(|&index| {
+                let (start, end) = kept.ranges[index];
+                start..end
+            })
+            .collect();
+        if canvas_placed {
+            slots.push(0);
+        }
+        let plan = self.plan.as_mut().expect("checked above");
+        let mut found = Vec::with_capacity(slots.len());
+        for slot in slots {
+            let path = kept.path_of(slot);
+            let kind = kept.finished_kind(slot);
+            if !node_at(&plan.root, &path).kind.same_variant(&kind) {
+                return Err("a box became another kind of element");
+            }
+            found.push((slot, path, kind));
+        }
+        let mut touched = Vec::with_capacity(found.len());
+        for (slot, path, kind) in found {
+            let source = &kept.slots[slot];
+            let node = node_at_mut(&mut plan.root, &path);
+            let animations = kept.animated.get(&source.key).cloned().unwrap_or_default();
+            touched.push(Touched {
+                preorder: kept.preorder[slot],
+                kind: std::mem::replace(&mut node.kind, kind),
+                modifiers: std::mem::replace(&mut node.modifiers, source.modifiers.clone()),
+                animations: std::mem::replace(&mut node.animations, animations),
+                path,
+            });
+            node.color = source.color;
+        }
+        touched.sort_by_key(|node| node.preorder);
+        let transitions = std::mem::replace(&mut plan.transitions, transitions);
+        if plan.brushes != kept.brushes {
+            plan.brushes.clone_from(&kept.brushes);
+        }
+        self.kept = Some(kept);
+        self.stats = stats;
+        self.pending = Pending::Patched {
+            touched,
+            transitions,
+        };
+        Ok(())
+    }
+}
+
+/// The node at `path` below `root`.
+fn node_at<'p>(root: &'p PlanNode, path: &[usize]) -> &'p PlanNode {
+    path.iter().fold(root, |node, &index| &node.children[index])
+}
+
+fn node_at_mut<'p>(root: &'p mut PlanNode, path: &[usize]) -> &'p mut PlanNode {
+    path.iter()
+        .fold(root, |node, &index| &mut node.children[index])
 }
 
 /// A plan node while the tree is being built: children are indices into the arena.
@@ -626,41 +957,285 @@ struct Slot {
     clip: Option<Rect>,
     /// The accumulated opacity of what is placed in it.
     opacity: f32,
+    /// The resolved CSS `color` of an element box, for `color` animations on containers.
+    color: Option<Rgba>,
     /// What the node itself draws, for the overlap test; `None` for containers that draw
     /// nothing.
     drawn: Option<Rect>,
-    /// Bounding union of `drawn` over this slot and every slot inside its subtree.
-    subtree_drawn: Option<Rect>,
+    /// Holds `drawn` of this slot and of every slot inside its subtree. A plan updated in
+    /// place only ever grows it, so it can be larger than their union: it only serves to
+    /// skip a subtree that cannot overlap.
+    subtree_drawn: Option<Extent>,
+    /// The display list entry whose placement made this slot, [`NO_OWNER`] for the page.
+    owner: usize,
+}
+
+/// The owner of the page's slot, which no entry made.
+const NO_OWNER: usize = usize::MAX;
+
+/// A rectangle by its four edges. The union of several is the same whatever order they are
+/// taken in, which a rectangle kept as origin and size is not, once its width has been
+/// rounded; a plan updated in place takes unions in another order than a plan built from
+/// scratch and has to reach the same answer.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Extent {
+    left: f32,
+    top: f32,
+    right: f32,
+    bottom: f32,
+}
+
+impl Extent {
+    fn of(rect: &Rect) -> Self {
+        Extent {
+            left: rect.x,
+            top: rect.y,
+            right: rect.right(),
+            bottom: rect.bottom(),
+        }
+    }
+
+    fn union(a: Option<Extent>, b: Option<Extent>) -> Option<Extent> {
+        match (a, b) {
+            (Some(a), Some(b)) => Some(Extent {
+                left: a.left.min(b.left),
+                top: a.top.min(b.top),
+                right: a.right.max(b.right),
+                bottom: a.bottom.max(b.bottom),
+            }),
+            (a, None) => a,
+            (None, b) => b,
+        }
+    }
+}
+
+/// Whether `rect` and `extent` share more than [`EPSILON`] of width and of height, measured
+/// as [`Rect::intersect`] measures two rectangles. Touching edges do not count.
+fn overlaps_extent(rect: &Rect, extent: &Extent) -> bool {
+    let width = (rect.right().min(extent.right) - rect.x.max(extent.left)).max(0.0);
+    let height = (rect.bottom().min(extent.bottom) - rect.y.max(extent.top)).max(0.0);
+    width > EPSILON && height > EPSILON
+}
+
+/// [`overlaps_extent`] for two extents. Never false where a rectangle inside `a` overlaps
+/// `b`, so it can rule out everything inside `a` at once.
+fn extents_overlap(a: &Extent, b: &Extent) -> bool {
+    let width = (a.right.min(b.right) - a.left.max(b.left)).max(0.0);
+    let height = (a.bottom.min(b.bottom) - a.top.max(b.top)).max(0.0);
+    width > EPSILON && height > EPSILON
+}
+
+/// Whether a parent's extent `parent`, which held a part `old` that is now `new`, is the
+/// union of its old value and `new`: true unless the part shrank on a side where it was
+/// the parent's edge, in which case the parent has to be measured from all its parts again.
+fn keeps_edges(old: Option<Extent>, new: Option<Extent>, parent: Option<Extent>) -> bool {
+    let Some(old) = old else {
+        return true;
+    };
+    let Some(parent) = parent else {
+        return false;
+    };
+    match new {
+        None => {
+            old.left != parent.left
+                && old.top != parent.top
+                && old.right != parent.right
+                && old.bottom != parent.bottom
+        }
+        Some(new) => {
+            (new.left <= old.left || old.left != parent.left)
+                && (new.top <= old.top || old.top != parent.top)
+                && (new.right >= old.right || old.right != parent.right)
+                && (new.bottom >= old.bottom || old.bottom != parent.bottom)
+        }
+    }
+}
+
+/// What a build keeps so that the next plan can be made by placing again only what
+/// changed: the arena, where each entry went and what that depended on.
+struct Kept {
+    brushes: BTreeMap<BrushId, Brush>,
+    /// How many boxes (and the page) name each brush.
+    brush_uses: HashMap<BrushId, usize>,
+    /// Per entry: the brushes its boxes name.
+    entry_brushes: Vec<Vec<BrushId>>,
+    /// Per entry: the image assets it draws.
+    entry_assets: Vec<Vec<AssetId>>,
+    /// How many entries draw each image asset.
+    asset_uses: HashMap<AssetId, usize>,
+    by_node: HashMap<NodeId, usize>,
+    /// Per entry: the entry of its parent, when the parent has one.
+    parents: Vec<Option<usize>>,
+    /// Per entry: the entries it is the parent of, in paint order.
+    children: Vec<Vec<usize>>,
+    /// The entries whose parent has no entry.
+    roots: Vec<usize>,
+    /// Whether every node has one entry and no node is its own ancestor. A list where that
+    /// does not hold is always planned from scratch.
+    simple: bool,
+    /// Per entry: what it and every box inside it draw.
+    subtree: Vec<Option<Extent>>,
+    /// What each entry draws, in document coordinates, with every transform around it
+    /// applied.
+    drawn: Vec<Option<Rect>>,
+    /// Per entry: its own transform as a map of document coordinates.
+    maps: Vec<Option<PlaneMap>>,
+    /// Per entry: its transform and every one around it, see [`world_matrices`].
+    worlds: Vec<Option<PlaneMap>>,
+    /// Whether any entry is transformed. Without one, no entry has a world matrix.
+    any_transformed: bool,
+    slots: Vec<Slot>,
+    /// Per entry: the slot it was placed in, before any clip it inherits.
+    containers: Vec<usize>,
+    /// Per entry: the slots its placement made, which follow each other in the arena.
+    ranges: Vec<(usize, usize)>,
+    /// Per placed entry: the slot its descendants go into.
+    content: HashMap<NodeId, usize>,
+    /// The animations of the nodes that have any, by plan key.
+    animated: HashMap<PlanKey, Vec<Animation>>,
+    /// The boxes that are the place of a Compose widget. They stay containers while empty,
+    /// because the renderer hangs the widget tree under them.
+    widget_places: HashSet<PlanKey>,
+    /// Per slot: its place in the plan read depth first, the order [`diff`] reports in.
+    preorder: Vec<usize>,
+}
+
+impl Kept {
+    /// The kind a slot's plan node has: a box with nothing inside it has no children to
+    /// place.
+    fn finished_kind(&self, slot: usize) -> PlanKind {
+        let source = &self.slots[slot];
+        match (&source.key, &source.kind) {
+            (key @ PlanKey::Node(_), PlanKind::AbsoluteBox)
+                if source.children.is_empty() && !self.widget_places.contains(key) =>
+            {
+                PlanKind::Box
+            }
+            (_, kind) => kind.clone(),
+        }
+    }
+
+    /// The child indices that lead from the page to the plan node of `slot`.
+    fn path_of(&self, slot: usize) -> Vec<usize> {
+        let mut path = Vec::new();
+        let mut at = slot;
+        while let Some(parent) = self.slots[at].parent {
+            path.push(self.slots[at].index_in_parent);
+            at = parent;
+        }
+        path.reverse();
+        path
+    }
+
+    /// The extent of an entry's subtree, from its own drawing and its children's extents.
+    fn whole_subtree(&self, index: usize) -> Option<Extent> {
+        self.children[index].iter().fold(
+            self.drawn[index].as_ref().map(Extent::of),
+            |extent, &child| Extent::union(extent, self.subtree[child]),
+        )
+    }
+}
+
+/// Each slot's place in the tree read depth first.
+fn preorder(slots: &[Slot]) -> Vec<usize> {
+    let mut order = vec![0; slots.len()];
+    let mut next = 0;
+    let mut stack = vec![0];
+    while let Some(slot) = stack.pop() {
+        order[slot] = next;
+        next += 1;
+        stack.extend(slots[slot].children.iter().rev());
+    }
+    order
+}
+
+/// The map that carries a point of `index`'s untransformed layout to where it is drawn, as
+/// [`world_matrices`] makes it, from each entry's own map and its parent.
+fn world_of(
+    maps: &[Option<PlaneMap>],
+    parents: &[Option<usize>],
+    index: usize,
+) -> Option<PlaneMap> {
+    let mut chain = vec![index];
+    let mut at = parents[index];
+    while let Some(parent) = at {
+        chain.push(parent);
+        at = parents[parent];
+    }
+    let mut world = PlaneMap::IDENTITY;
+    let mut any = false;
+    for &above in chain.iter().rev() {
+        if let Some(map) = maps[above] {
+            world = world.times(&map);
+            any = true;
+        }
+    }
+    any.then_some(world)
+}
+
+/// What an entry draws, in document coordinates, through `world`.
+fn drawn_in(entry: &NodeEntry, world: Option<&PlaneMap>) -> Option<Rect> {
+    let bounds = drawn_bounds(entry)?;
+    Some(match world {
+        Some(world) => world.bounds(&bounds),
+        None => bounds,
+    })
 }
 
 struct Builder<'a> {
     entries: &'a [NodeEntry],
     canvas: Option<&'a CanvasBackground>,
     colours: &'a mut dyn ColourResolver,
-    images: Option<&'a mut dyn ImageResolver>,
-    brushes: BTreeMap<BrushId, Brush>,
-    by_node: HashMap<NodeId, usize>,
-    /// Per entry: what it and every box inside it draw.
-    subtree: Vec<Option<Rect>>,
-    slots: Vec<Slot>,
-    /// Per placed entry: the slot its descendants go into.
-    content: HashMap<NodeId, usize>,
-    /// What each entry draws, in document coordinates, with every transform around it
-    /// applied.
-    drawn: Vec<Option<Rect>>,
-    /// The animations of the nodes that have any, by plan key.
-    animated: HashMap<PlanKey, Vec<Animation>>,
+    images: Option<&'a mut dyn ResourceResolver>,
     transitions: &'a [crate::paint::display_list::TransitionStart],
-    /// The boxes that are the place of a Compose widget. They stay containers while empty,
-    /// because the renderer hangs the widget tree under them.
-    widget_places: HashSet<PlanKey>,
+    k: Kept,
+    /// The entry being placed, which owns the slots made meanwhile.
+    placing: usize,
+    /// The brushes named while placing it.
+    named: Vec<BrushId>,
+    /// The image assets drawn while placing it.
+    assets: Vec<AssetId>,
+    /// Set while an entry is placed again over the slots it made before.
+    replay: Option<Replay>,
+}
+
+/// An entry placed again over the slots it made before.
+struct Replay {
+    /// The next of its slots.
+    cursor: usize,
+    /// One past its last slot.
+    end: usize,
+    /// Set when it made a slot the old ones do not match: another key, another parent or
+    /// another kind of element.
+    mismatch: bool,
+    /// Its slots whose origin, clip or opacity changed, which whatever is placed in them
+    /// reads.
+    moved: Vec<usize>,
+    /// What its slots drew before and draw now, wherever that changed.
+    redrawn: Vec<Rect>,
+}
+
+/// What [`IncrementalPlan`] did to make its last plan.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PlanStats {
+    /// Why the plan was built from scratch, `None` when it was updated in place.
+    pub rebuilt: Option<&'static str>,
+    /// Entries whose container was worked out again, to see that it had not changed.
+    pub entries_checked: usize,
+    /// Entries placed again: every entry, when the plan was built from scratch.
+    pub entries_placed: usize,
+    /// Plan nodes made again.
+    pub slots_placed: usize,
+    /// Entries looked at to find the boxes whose container a box drawn somewhere new can
+    /// change.
+    pub entries_visited: usize,
 }
 
 impl<'a> Builder<'a> {
     fn new(
         list: &'a DisplayList,
         colours: &'a mut dyn ColourResolver,
-        images: Option<&'a mut dyn ImageResolver>,
+        images: Option<&'a mut dyn ResourceResolver>,
     ) -> Self {
         let entries = &list.entries[..];
         let by_node: HashMap<NodeId, usize> = entries
@@ -668,39 +1243,47 @@ impl<'a> Builder<'a> {
             .enumerate()
             .map(|(index, entry)| (entry.node, index))
             .collect();
+        let mut simple = by_node.len() == entries.len();
+        let parents: Vec<Option<usize>> = entries
+            .iter()
+            .map(|entry| entry.parent.and_then(|id| by_node.get(&id).copied()))
+            .collect();
+        let maps: Vec<Option<PlaneMap>> = entries.iter().map(NodeEntry::drawn_map).collect();
+        let any_transformed = entries.iter().any(NodeEntry::is_transformed);
         let worlds = world_matrices(entries, &by_node);
         let drawn: Vec<Option<Rect>> = entries
             .iter()
-            .enumerate()
-            .map(|(index, entry)| {
-                let bounds = drawn_bounds(entry)?;
-                Some(match worlds[index] {
-                    Some(world) => bounds_of(&[
-                        world.apply(bounds.x, bounds.y),
-                        world.apply(bounds.right(), bounds.y),
-                        world.apply(bounds.right(), bounds.bottom()),
-                        world.apply(bounds.x, bounds.bottom()),
-                    ]),
-                    None => bounds,
-                })
-            })
+            .zip(&worlds)
+            .map(|(entry, world)| drawn_in(entry, world.as_ref()))
             .collect();
-        let mut subtree: Vec<Option<Rect>> = drawn.clone();
+        let mut subtree: Vec<Option<Extent>> = drawn
+            .iter()
+            .map(|rect| rect.as_ref().map(Extent::of))
+            .collect();
         for (index, entry) in entries.iter().enumerate() {
-            let Some(own) = subtree[index] else {
-                continue;
-            };
+            let own = subtree[index];
             let mut seen = HashSet::from([entry.node]);
             let mut parent = entry.parent;
             while let Some(id) = parent {
                 if !seen.insert(id) {
+                    simple = false;
                     break;
                 }
                 let Some(&at) = by_node.get(&id) else {
                     break;
                 };
-                subtree[at] = union(subtree[at], Some(own));
+                if own.is_some() {
+                    subtree[at] = Extent::union(subtree[at], own);
+                }
                 parent = entries[at].parent;
+            }
+        }
+        let mut children = vec![Vec::new(); entries.len()];
+        let mut roots = Vec::new();
+        for (index, parent) in parents.iter().enumerate() {
+            match parent {
+                Some(parent) => children[*parent].push(index),
+                None => roots.push(index),
             }
         }
         let page = Slot {
@@ -713,27 +1296,70 @@ impl<'a> Builder<'a> {
             origin: (0.0, 0.0),
             clip: None,
             opacity: 1.0,
+            color: None,
             drawn: None,
             subtree_drawn: None,
+            owner: NO_OWNER,
         };
         Builder {
             entries,
             canvas: list.canvas.as_ref(),
             colours,
             images,
-            brushes: BTreeMap::new(),
-            by_node,
-            subtree,
-            slots: vec![page],
-            content: HashMap::new(),
-            drawn,
-            animated: HashMap::new(),
             transitions: &list.transitions,
-            widget_places: HashSet::new(),
+            k: Kept {
+                brushes: BTreeMap::new(),
+                brush_uses: HashMap::new(),
+                entry_brushes: Vec::with_capacity(entries.len()),
+                entry_assets: Vec::with_capacity(entries.len()),
+                asset_uses: HashMap::new(),
+                by_node,
+                parents,
+                children,
+                roots,
+                simple,
+                subtree,
+                drawn,
+                maps,
+                worlds,
+                any_transformed,
+                slots: vec![page],
+                containers: Vec::with_capacity(entries.len()),
+                ranges: Vec::with_capacity(entries.len()),
+                content: HashMap::new(),
+                animated: HashMap::new(),
+                widget_places: HashSet::new(),
+                preorder: Vec::new(),
+            },
+            placing: NO_OWNER,
+            named: Vec::new(),
+            assets: Vec::new(),
+            replay: None,
         }
     }
 
-    fn build(mut self) -> Plan {
+    /// A builder over `list` that starts from what the build of an earlier list kept.
+    fn resume(
+        k: Kept,
+        list: &'a DisplayList,
+        colours: &'a mut dyn ColourResolver,
+        images: Option<&'a mut dyn ResourceResolver>,
+    ) -> Self {
+        Builder {
+            entries: &list.entries[..],
+            canvas: list.canvas.as_ref(),
+            colours,
+            images,
+            transitions: &list.transitions,
+            k,
+            placing: NO_OWNER,
+            named: Vec::new(),
+            assets: Vec::new(),
+            replay: None,
+        }
+    }
+
+    fn build(mut self) -> (Plan, Kept) {
         if let Some(canvas) = self.canvas {
             let mut modifiers = Vec::new();
             self.paint_background(
@@ -743,14 +1369,31 @@ impl<'a> Builder<'a> {
                 &canvas.backgrounds,
                 &mut modifiers,
             );
-            self.slots[0].modifiers = modifiers;
+            self.k.slots[0].modifiers = modifiers;
+            for id in std::mem::take(&mut self.named) {
+                *self.k.brush_uses.entry(id).or_default() += 1;
+            }
         }
         for index in 0..self.entries.len() {
             self.place(index);
         }
         let root = self.finish(0);
-        let transitions = self
-            .transitions
+        self.k.preorder = preorder(&self.k.slots);
+        let plan = Plan {
+            root,
+            brushes: self.k.brushes.clone(),
+            transitions: self.transitions_of(),
+            canvas: self.canvas.map(|canvas| canvas.source),
+            revision: 0,
+            unchanged: false,
+            fonts: Default::default(),
+        };
+        (plan, self.k)
+    }
+
+    /// The transitions the list says began, by the plan node each plays on.
+    fn transitions_of(&self) -> Vec<(PlanKey, Animation)> {
+        self.transitions
             .iter()
             .map(|start| {
                 (
@@ -758,43 +1401,88 @@ impl<'a> Builder<'a> {
                     start.animation.clone(),
                 )
             })
-            .collect();
-        Plan {
-            root,
-            brushes: std::mem::take(&mut self.brushes),
-            transitions,
-            canvas: self.canvas.map(|canvas| canvas.source),
-            revision: 0,
-            unchanged: false,
-        }
+            .collect()
     }
 
     fn push(&mut self, parent: usize, slot: Slot) -> usize {
-        let index = self.slots.len();
-        let index_in_parent = self.slots[parent].children.len();
-        let own_drawn = slot.drawn;
-        self.slots.push(Slot {
+        if self.replay.is_some() {
+            return self.push_again(parent, slot);
+        }
+        let index = self.k.slots.len();
+        let index_in_parent = self.k.slots[parent].children.len();
+        let own_drawn = slot.drawn.as_ref().map(Extent::of);
+        self.k.slots.push(Slot {
             parent: Some(parent),
             index_in_parent,
             subtree_drawn: own_drawn,
+            owner: self.placing,
             ..slot
         });
-        self.slots[parent].children.push(index);
-        if let Some(rect) = own_drawn {
-            let mut cur = Some(parent);
-            while let Some(anc) = cur {
-                self.slots[anc].subtree_drawn = union(self.slots[anc].subtree_drawn, Some(rect));
-                cur = self.slots[anc].parent;
-            }
-        }
+        self.k.slots[parent].children.push(index);
+        self.grow(parent, own_drawn);
         index
+    }
+
+    /// Widens `subtree_drawn` of `from` and every slot around it to hold `drawn`.
+    fn grow(&mut self, from: usize, drawn: Option<Extent>) {
+        if drawn.is_none() {
+            return;
+        }
+        let mut at = Some(from);
+        while let Some(slot) = at {
+            self.k.slots[slot].subtree_drawn =
+                Extent::union(self.k.slots[slot].subtree_drawn, drawn);
+            at = self.k.slots[slot].parent;
+        }
+    }
+
+    /// [`Builder::push`] while an entry is placed again: `slot` is written over the next of
+    /// the slots the entry made before, which must be the same node in the same parent.
+    fn push_again(&mut self, parent: usize, slot: Slot) -> usize {
+        let Some(replay) = self.replay.as_mut() else {
+            unreachable!("only called while an entry is placed again");
+        };
+        let at = replay.cursor;
+        replay.cursor += 1;
+        let fits = !replay.mismatch && at < replay.end && {
+            let old = &self.k.slots[at];
+            old.key == slot.key && old.parent == Some(parent) && old.kind.same_variant(&slot.kind)
+        };
+        if !fits {
+            // The plan is built from scratch instead; any slot will do for what follows.
+            replay.mismatch = true;
+            return parent;
+        }
+        let old = &mut self.k.slots[at];
+        if old.origin != slot.origin || old.clip != slot.clip || old.opacity != slot.opacity {
+            replay.moved.push(at);
+        }
+        if old.drawn != slot.drawn {
+            replay.redrawn.extend(old.drawn);
+            replay.redrawn.extend(slot.drawn);
+        }
+        let drawn = slot.drawn.as_ref().map(Extent::of);
+        old.kind = slot.kind;
+        old.modifiers = slot.modifiers;
+        old.origin = slot.origin;
+        old.clip = slot.clip;
+        old.opacity = slot.opacity;
+        old.color = slot.color;
+        old.drawn = slot.drawn;
+        self.grow(at, drawn);
+        at
     }
 
     /// The container an entry goes into: the slot of the nearest ancestor where it can be
     /// drawn early without covering or being covered by anything drawn in between.
-    fn container_for(&self, index: usize) -> usize {
+    ///
+    /// `before` is for a plan that is checked rather than built, where every entry is
+    /// already placed: the first slot `index` made, so that only the ancestors and the
+    /// slots placed before it count, as they did when it was placed.
+    fn container_for(&self, index: usize, before: Option<usize>) -> usize {
         let entry = &self.entries[index];
-        let bounds = self.subtree[index];
+        let bounds = self.k.subtree[index];
+        let limit = before.unwrap_or(usize::MAX);
         let mut seen = HashSet::from([entry.node]);
         let mut parent = entry.parent;
         while let Some(id) = parent {
@@ -803,12 +1491,14 @@ impl<'a> Builder<'a> {
             }
             // Everything inside a transformed box is drawn through its transform, so it stays
             // inside the box whatever it overlaps.
-            if let Some(&container) = self.content.get(&id)
-                && (self.is_transformed(id) || !self.drawn_after(container, bounds))
+            if let Some(&container) = self.k.content.get(&id)
+                && before.is_none_or(|_| self.k.by_node.get(&id).is_some_and(|&at| at < index))
+                && (self.is_transformed(id) || !self.drawn_after(container, bounds, limit))
             {
                 return container;
             }
             parent = self
+                .k
                 .by_node
                 .get(&id)
                 .and_then(|&at| self.entries[at].parent);
@@ -817,24 +1507,29 @@ impl<'a> Builder<'a> {
     }
 
     fn is_transformed(&self, node: NodeId) -> bool {
-        self.by_node
+        self.k
+            .by_node
             .get(&node)
-            .is_some_and(|&at| self.entries[at].transform.is_some())
+            .is_some_and(|&at| self.entries[at].is_transformed())
     }
 
     /// Whether anything placed after the end of `container`'s subtree, in tree order,
     /// overlaps `bounds`. Those are the boxes a child appended to `container` would be
-    /// drawn underneath.
-    fn drawn_after(&self, container: usize, bounds: Option<Rect>) -> bool {
+    /// drawn underneath. Only slots before `limit` count: a node's children are in the
+    /// order they were made, so the rest of them come after it.
+    fn drawn_after(&self, container: usize, bounds: Option<Extent>, limit: usize) -> bool {
         let Some(bounds) = bounds else {
             return false;
         };
         let mut at = container;
-        while let Some(parent) = self.slots[at].parent {
-            let siblings = &self.slots[parent].children;
-            let position = self.slots[at].index_in_parent;
+        while let Some(parent) = self.k.slots[at].parent {
+            let siblings = &self.k.slots[parent].children;
+            let position = self.k.slots[at].index_in_parent;
             for &later in &siblings[position + 1..] {
-                if self.subtree_overlaps(later, &bounds) {
+                if later >= limit {
+                    break;
+                }
+                if self.subtree_overlaps(later, &bounds, limit) {
                     return true;
                 }
             }
@@ -843,39 +1538,265 @@ impl<'a> Builder<'a> {
         false
     }
 
-    fn subtree_overlaps(&self, slot: usize, bounds: &Rect) -> bool {
-        if !self.slots[slot]
+    fn subtree_overlaps(&self, slot: usize, bounds: &Extent, limit: usize) -> bool {
+        let source = &self.k.slots[slot];
+        if !source
             .subtree_drawn
-            .is_some_and(|sub| overlaps(&sub, bounds))
+            .is_some_and(|sub| extents_overlap(&sub, bounds))
         {
             return false;
         }
-        if self.slots[slot]
+        if source
             .drawn
-            .is_some_and(|drawn| overlaps(&drawn, bounds))
+            .is_some_and(|drawn| overlaps_extent(&drawn, bounds))
         {
             return true;
         }
-        self.slots[slot]
+        source
             .children
             .iter()
-            .any(|&child| self.subtree_overlaps(child, bounds))
+            .take_while(|&&child| child < limit)
+            .any(|&child| self.subtree_overlaps(child, bounds, limit))
     }
 
     fn place(&mut self, index: usize) {
+        let start = self.k.slots.len();
+        let container = self.container_for(index, None);
+        self.placing = index;
+        self.place_in(index, container);
+        self.k.containers.push(container);
+        self.k.ranges.push((start, self.k.slots.len()));
+        let named = std::mem::take(&mut self.named);
+        for &id in &named {
+            *self.k.brush_uses.entry(id).or_default() += 1;
+        }
+        self.k.entry_brushes.push(named);
+        let assets = std::mem::take(&mut self.assets);
+        for &id in &assets {
+            *self.k.asset_uses.entry(id).or_default() += 1;
+        }
+        self.k.entry_assets.push(assets);
+    }
+
+    /// Brings the kept plan up to date with a list in which only the entries `changed` (in
+    /// paint order) differ from the list it was built from, and nodes, parents and paint
+    /// order are the same. Returns the entries placed again, in paint order, or why the
+    /// plan has to be built from scratch instead.
+    ///
+    /// What an entry's slots are depends on the entry, on the container it goes into and on
+    /// what that container's slot says (origin, clip, opacity), and on its drawn bounds.
+    /// Which container it goes into depends on the bounds of its subtree, on its ancestors,
+    /// and on the slots placed before it that are drawn after the candidates. So, besides
+    /// the changed entries, this places again every entry whose drawn bounds a changed
+    /// transform moved and every entry placed into a slot whose origin, clip or opacity
+    /// changed; and it works out the container again for every entry whose subtree bounds
+    /// changed and every later entry whose subtree overlaps what a slot drew before or
+    /// draws now. Any container that comes out different, and any entry whose slots come
+    /// out different in number, key, parent or kind, means the tree has another shape, and
+    /// the plan is built from scratch.
+    fn update(
+        &mut self,
+        changed: &[usize],
+        budget: usize,
+        stats: &mut PlanStats,
+    ) -> Result<Vec<usize>, &'static str> {
+        let entries = self.entries;
+        let mut again: BTreeSet<usize> = changed.iter().copied().collect();
+        if self.k.any_transformed {
+            let mut stack = Vec::new();
+            for &index in changed {
+                let map = entries[index].drawn_map();
+                if map != self.k.maps[index] {
+                    self.k.maps[index] = map;
+                    stack.push(index);
+                }
+            }
+            let mut seen = HashSet::new();
+            while let Some(index) = stack.pop() {
+                if !seen.insert(index) {
+                    continue;
+                }
+                if seen.len() > budget {
+                    return Err(
+                        "a transform moved more of the page than is worth updating in place",
+                    );
+                }
+                self.k.worlds[index] = world_of(&self.k.maps, &self.k.parents, index);
+                again.insert(index);
+                stack.extend(self.k.children[index].iter().copied());
+            }
+        }
+        let mut check: BTreeSet<usize> = changed.iter().copied().collect();
+        for &index in &again {
+            let drawn = drawn_in(&entries[index], self.k.worlds[index].as_ref());
+            if drawn != self.k.drawn[index] {
+                self.k.drawn[index] = drawn;
+                self.refresh_subtree(index, &mut check);
+            }
+        }
+        let mut queue: BTreeSet<usize> = check.union(&again).copied().collect();
+        let mut placed = Vec::new();
+        let mut work = 0;
+        while let Some(index) = queue.pop_first() {
+            work += 1;
+            if work > budget {
+                return Err("the change reaches more of the page than is worth updating in place");
+            }
+            if check.contains(&index) {
+                stats.entries_checked += 1;
+                let start = self.k.ranges[index].0;
+                if self.container_for(index, Some(start)) != self.k.containers[index] {
+                    return Err("a box goes into another container");
+                }
+            }
+            if !again.contains(&index) {
+                continue;
+            }
+            let replay = self.place_again(index)?;
+            let (start, end) = self.k.ranges[index];
+            stats.entries_placed += 1;
+            stats.slots_placed += end - start;
+            for &slot in &replay.moved {
+                for &child in &self.k.slots[slot].children {
+                    let owner = self.k.slots[child].owner;
+                    if owner != index && owner != NO_OWNER && again.insert(owner) {
+                        queue.insert(owner);
+                    }
+                }
+            }
+            for rect in &replay.redrawn {
+                for hit in self.entries_over(rect, index, stats) {
+                    if check.insert(hit) {
+                        queue.insert(hit);
+                    }
+                }
+            }
+            placed.push(index);
+        }
+        Ok(placed)
+    }
+
+    /// Places entry `index` again into the container it went into before, over the slots
+    /// it made then.
+    fn place_again(&mut self, index: usize) -> Result<Replay, &'static str> {
         let entries = self.entries;
         let entry = &entries[index];
-        let mut container = self.container_for(index);
+        let key = PlanKey::Node(entry.node);
+        self.k.widget_places.remove(&key);
+        self.k.animated.remove(&key);
+        if self
+            .canvas
+            .is_some_and(|canvas| canvas.source == entry.node)
+        {
+            self.k.animated.remove(&PlanKey::Page);
+        }
+        let (start, end) = self.k.ranges[index];
+        self.replay = Some(Replay {
+            cursor: start,
+            end,
+            mismatch: false,
+            moved: Vec::new(),
+            redrawn: Vec::new(),
+        });
+        self.placing = index;
+        // An asset no other entry draws is no longer drawn unless this entry draws it again,
+        // which marks it drawn once more.
+        for id in std::mem::take(&mut self.k.entry_assets[index]) {
+            if let Some(uses) = self.k.asset_uses.get_mut(&id) {
+                *uses -= 1;
+                if *uses == 0 {
+                    self.k.asset_uses.remove(&id);
+                    mark_drawn(id, false);
+                }
+            }
+        }
+        let container = self.k.containers[index];
+        self.place_in(index, container);
+        let assets = std::mem::take(&mut self.assets);
+        for &id in &assets {
+            *self.k.asset_uses.entry(id).or_default() += 1;
+        }
+        self.k.entry_assets[index] = assets;
+        let replay = self.replay.take().expect("set above");
+        if replay.mismatch || replay.cursor != end {
+            return Err("a box is drawn with other parts than before");
+        }
+        let named = std::mem::take(&mut self.named);
+        for &id in &named {
+            *self.k.brush_uses.entry(id).or_default() += 1;
+        }
+        for id in std::mem::replace(&mut self.k.entry_brushes[index], named) {
+            if let Some(uses) = self.k.brush_uses.get_mut(&id) {
+                *uses -= 1;
+                if *uses == 0 {
+                    self.k.brush_uses.remove(&id);
+                    self.k.brushes.remove(&id);
+                }
+            }
+        }
+        Ok(replay)
+    }
+
+    /// Sets the subtree extent of `index` from its parts and carries the change up to its
+    /// ancestors, adding each entry whose extent changed to `check`.
+    fn refresh_subtree(&mut self, index: usize, check: &mut BTreeSet<usize>) {
+        let mut at = index;
+        let mut fresh = self.k.whole_subtree(index);
+        loop {
+            let old = self.k.subtree[at];
+            if fresh == old {
+                return;
+            }
+            self.k.subtree[at] = fresh;
+            check.insert(at);
+            let Some(parent) = self.k.parents[at] else {
+                return;
+            };
+            let before = self.k.subtree[parent];
+            fresh = if keeps_edges(old, fresh, before) {
+                Extent::union(before, fresh)
+            } else {
+                self.k.whole_subtree(parent)
+            };
+            at = parent;
+        }
+    }
+
+    /// The entries after `after` in paint order whose subtree overlaps `rect`. An entry's
+    /// subtree holds its children's, so a subtree that misses `rect` is passed over whole.
+    fn entries_over(&self, rect: &Rect, after: usize, stats: &mut PlanStats) -> Vec<usize> {
+        let mut hits = Vec::new();
+        let mut stack: Vec<usize> = self.k.roots.clone();
+        while let Some(at) = stack.pop() {
+            stats.entries_visited += 1;
+            let Some(extent) = self.k.subtree[at] else {
+                continue;
+            };
+            if !overlaps_extent(rect, &extent) {
+                continue;
+            }
+            if at > after {
+                hits.push(at);
+            }
+            stack.extend(self.k.children[at].iter().copied());
+        }
+        hits
+    }
+
+    fn place_in(&mut self, index: usize, container: usize) {
+        let entries = self.entries;
+        let entry = &entries[index];
+        let mut container = container;
 
         // The clip this entry's ancestors impose, where its container does not already.
         let inherited = entry.clip.filter(|clip| {
-            !self.slots[container]
+            !self.k.slots[container]
                 .clip
                 .is_some_and(|provided| same_rect(&provided, clip))
         });
         if let Some(clip) = inherited {
-            let (ox, oy) = self.slots[container].origin;
-            let opacity = self.slots[container].opacity;
+            let (ox, oy) = self.k.slots[container].origin;
+            let opacity = self.k.slots[container].opacity;
             container = self.push(
                 container,
                 Slot {
@@ -903,9 +1824,9 @@ impl<'a> Builder<'a> {
             );
         }
 
-        let (ox, oy) = self.slots[container].origin;
-        let provided_opacity = self.slots[container].opacity;
-        let provided_clip = self.slots[container].clip;
+        let (ox, oy) = self.k.slots[container].origin;
+        let provided_opacity = self.k.slots[container].opacity;
+        let provided_clip = self.k.slots[container].clip;
         let rect = entry.rect;
 
         let mut modifiers = vec![
@@ -920,6 +1841,8 @@ impl<'a> Builder<'a> {
         ];
         if let Some(transform) = &entry.transform {
             modifiers.push(PlanModifier::Transform(transform.clone()));
+        } else if let Some(transform) = &entry.transform_3d {
+            modifiers.push(PlanModifier::Transform3D(transform.clone()));
         }
         // The entry's opacity includes every ancestor's; the container already applies
         // the part that belongs to them.
@@ -942,6 +1865,10 @@ impl<'a> Builder<'a> {
             modifiers.push(PlanModifier::Clip);
         }
 
+        let node_color = Some(
+            self.colours
+                .resolve(entry.node, ColourUse::Text, entry.color),
+        );
         let node = self.push(
             container,
             Slot {
@@ -957,16 +1884,18 @@ impl<'a> Builder<'a> {
                     provided_clip
                 },
                 opacity: entry.opacity,
-                drawn: self.drawn[index],
+                color: node_color,
+                drawn: self.k.drawn[index],
                 ..Slot::default()
             },
         );
         if entry.widget {
-            self.widget_places.insert(PlanKey::Node(entry.node));
+            self.k.widget_places.insert(PlanKey::Node(entry.node));
         }
         for animation in &entry.animations {
             let key = self.animated_on(entry.node, animation);
-            self.animated
+            self.k
+                .animated
                 .entry(key)
                 .or_default()
                 .push(animation.clone());
@@ -977,7 +1906,7 @@ impl<'a> Builder<'a> {
             // bounds. Beside the box in its container, it is not clipped by the box, and
             // it is drawn after everything inside the box. A transformed box carries it
             // inside, so that it moves with the box.
-            let (target, origin, alpha) = if entry.transform.is_some() {
+            let (target, origin, alpha) = if entry.is_transformed() {
                 (node, (rect.x, rect.y), 1.0)
             } else if provided_opacity > 0.0 {
                 (container, (ox, oy), entry.opacity / provided_opacity)
@@ -1162,7 +2091,7 @@ impl<'a> Builder<'a> {
         }
         self.add_field(entry, content);
         self.add_image(entry, content);
-        self.content.insert(entry.node, content);
+        self.k.content.insert(entry.node, content);
     }
 
     /// The plan node an animation of `node` plays on: the node's own, except for the
@@ -1287,7 +2216,8 @@ impl<'a> Builder<'a> {
                 },
             };
             let id = brush.id();
-            self.brushes.entry(id).or_insert(brush);
+            self.k.brushes.entry(id).or_insert(brush);
+            self.named.push(id);
             modifiers.push(PlanModifier::BackgroundBrush {
                 brush: id,
                 area: relative(layer.area),
@@ -1312,24 +2242,35 @@ impl<'a> Builder<'a> {
     }
 
     /// The image of an `<img>`, when the resolver names an asset for it, and its broken-image
-    /// icon and alt text when it names none and the image has alt text to show.
+    /// icon and alt text when it names none and the image has alt text to show. An inline
+    /// `<svg>` is drawn from its own markup, with no resolver.
     fn add_image(&mut self, entry: &NodeEntry, content: usize) {
         let Some(image) = entry.image.as_ref() else {
             return;
         };
-        let Some(asset) = self
-            .images
-            .as_mut()
-            .and_then(|images| images.resolve(&image.source))
-        else {
+        // An SVG the resolver hands over as source is drawn in the element's `color` wherever
+        // it says `currentColor`; any other image is the asset the resolver names.
+        let asset = match image.inline_svg.as_deref() {
+            Some(markup) => Some(inline_svg_asset(markup, image.color)),
+            None => self.images.as_mut().and_then(|images| {
+                images
+                    .svg(&image.source)
+                    .and_then(|svg| current_color_asset(svg, image.color))
+                    .or_else(|| images.resolve(&image.source))
+            }),
+        };
+        if let Some(asset) = asset {
+            self.assets.push(asset);
+        }
+        let Some(asset) = asset else {
             if let Some(fallback) = image.fallback.as_ref() {
                 self.add_image_fallback(entry.node, image.content_rect, fallback, content);
             }
             return;
         };
-        let (ox, oy) = self.slots[content].origin;
-        let clip = self.slots[content].clip;
-        let opacity = self.slots[content].opacity;
+        let (ox, oy) = self.k.slots[content].origin;
+        let clip = self.k.slots[content].clip;
+        let opacity = self.k.slots[content].opacity;
         let bounds = image.content_rect;
         let draw = Rect::new(
             image.image_rect.x - bounds.x,
@@ -1383,9 +2324,9 @@ impl<'a> Builder<'a> {
         let Some(marker) = entry.marker else {
             return;
         };
-        let (ox, oy) = self.slots[content].origin;
-        let clip = self.slots[content].clip;
-        let opacity = self.slots[content].opacity;
+        let (ox, oy) = self.k.slots[content].origin;
+        let clip = self.k.slots[content].clip;
+        let opacity = self.k.slots[content].opacity;
         let color = self
             .colours
             .resolve(marker.owner, ColourUse::Text, marker.color);
@@ -1449,9 +2390,9 @@ impl<'a> Builder<'a> {
         fallback: &ImageFallback,
         content: usize,
     ) {
-        let (ox, oy) = self.slots[content].origin;
-        let clip = self.slots[content].clip;
-        let opacity = self.slots[content].opacity;
+        let (ox, oy) = self.k.slots[content].origin;
+        let clip = self.k.slots[content].clip;
+        let opacity = self.k.slots[content].opacity;
         let holder = self.push(
             content,
             Slot {
@@ -1513,17 +2454,18 @@ impl<'a> Builder<'a> {
 
     /// The `index`th text run of `node`, placed in `content`.
     fn add_text(&mut self, node: NodeId, index: usize, run: &TextRun, content: usize) {
-        let (ox, oy) = self.slots[content].origin;
-        let clip = self.slots[content].clip;
-        let opacity = self.slots[content].opacity;
+        let (ox, oy) = self.k.slots[content].origin;
+        let clip = self.k.slots[content].clip;
+        let opacity = self.k.slots[content].opacity;
         let color = self.colours.resolve(run.owner, ColourUse::Text, run.color);
         let spans: Vec<SpanRun> = run
             .spans
             .iter()
             .map(|span| SpanRun {
-                color: span
-                    .color
-                    .map(|colour| self.colours.resolve(run.owner, ColourUse::Text, colour)),
+                color: span.color.map(|colour| {
+                    self.colours
+                        .resolve(span.owner.unwrap_or(run.owner), ColourUse::Text, colour)
+                }),
                 ..span.clone()
             })
             .collect();
@@ -1571,9 +2513,9 @@ impl<'a> Builder<'a> {
         let Some(input) = entry.input.as_ref() else {
             return;
         };
-        let (ox, oy) = self.slots[content].origin;
-        let clip = self.slots[content].clip;
-        let opacity = self.slots[content].opacity;
+        let (ox, oy) = self.k.slots[content].origin;
+        let clip = self.k.slots[content].clip;
+        let opacity = self.k.slots[content].opacity;
         let field = input.content_rect;
         let kind = match &input.kind {
             InputKind::Checkbox { checked } => PlanKind::Checkbox { checked: *checked },
@@ -1624,26 +2566,23 @@ impl<'a> Builder<'a> {
     }
 
     fn finish(&self, slot: usize) -> PlanNode {
-        let source = &self.slots[slot];
+        let source = &self.k.slots[slot];
         let children: Vec<PlanNode> = source
             .children
             .iter()
             .map(|&child| self.finish(child))
             .collect();
-        let kind = match (&source.key, &source.kind) {
-            // A box with nothing inside it has no children to place.
-            (key @ PlanKey::Node(_), PlanKind::AbsoluteBox)
-                if children.is_empty() && !self.widget_places.contains(key) =>
-            {
-                PlanKind::Box
-            }
-            (_, kind) => kind.clone(),
-        };
         PlanNode {
             key: source.key,
-            kind,
+            kind: self.k.finished_kind(slot),
             modifiers: source.modifiers.clone(),
-            animations: self.animated.get(&source.key).cloned().unwrap_or_default(),
+            animations: self
+                .k
+                .animated
+                .get(&source.key)
+                .cloned()
+                .unwrap_or_default(),
+            color: source.color,
             children,
         }
     }
@@ -1795,14 +2734,14 @@ fn drawn_bounds(entry: &NodeEntry) -> Option<Rect> {
     }
 }
 
-/// For each entry, the matrix that carries a point of the untransformed layout to where it
+/// For each entry, the map that carries a point of the untransformed layout to where it
 /// is drawn: the transforms of the entry and of every box around it, outermost applied
 /// last. `None` for an entry nothing transforms.
 fn world_matrices(
     entries: &[NodeEntry],
     by_node: &HashMap<NodeId, usize>,
-) -> Vec<Option<Matrix2D>> {
-    if entries.iter().all(|entry| entry.transform.is_none()) {
+) -> Vec<Option<PlaneMap>> {
+    if !entries.iter().any(NodeEntry::is_transformed) {
         return vec![None; entries.len()];
     }
     entries
@@ -1821,13 +2760,13 @@ fn world_matrices(
                 chain.push(&entries[at]);
                 parent = entries[at].parent;
             }
-            let mut world = Matrix2D::IDENTITY;
+            let mut world = PlaneMap::IDENTITY;
             let mut any = false;
             // From the outermost box in: each box's own transform applies first to what is
             // inside it, so the outer ones multiply on the left.
             for above in chain.iter().rev() {
-                if let Some(transform) = &above.transform {
-                    world = world.times(&transform.in_document(&above.rect));
+                if let Some(map) = above.drawn_map() {
+                    world = world.times(&map);
                     any = true;
                 }
             }
@@ -1860,12 +2799,6 @@ fn intersect(clip: Option<Rect>, rect: Rect) -> Rect {
     }
 }
 
-/// Whether two rectangles share some area. Touching edges do not count.
-fn overlaps(a: &Rect, b: &Rect) -> bool {
-    let shared = a.intersect(b);
-    shared.width > EPSILON && shared.height > EPSILON
-}
-
 fn close(a: f32, b: f32) -> bool {
     (a - b).abs() < EPSILON
 }
@@ -1884,7 +2817,9 @@ fn slots(modifiers: &[PlanModifier]) -> Vec<(ModifierSlot, &PlanModifier)> {
             let slot = match modifier {
                 PlanModifier::Offset { .. } => ModifierSlot::Offset,
                 PlanModifier::RequiredSize { .. } => ModifierSlot::RequiredSize,
-                PlanModifier::Transform(_) => ModifierSlot::Transform,
+                PlanModifier::Transform(_) | PlanModifier::Transform3D(_) => {
+                    ModifierSlot::Transform
+                }
                 PlanModifier::Width(_) => ModifierSlot::Width,
                 PlanModifier::Alpha(_) => ModifierSlot::Alpha,
                 PlanModifier::Shape { .. } => ModifierSlot::Shape,
@@ -2014,42 +2949,13 @@ fn diff_node(
     changes: &mut Vec<PlanChange>,
 ) {
     let before = old[&node.key].node;
-    if before.kind != node.kind {
-        changes.push(PlanChange::KindChanged {
-            key: node.key,
-            kind: node.kind.clone(),
-        });
-    }
-
-    if before.animations != node.animations {
-        changes.push(PlanChange::AnimationsChanged {
-            key: node.key,
-            animations: node.animations.clone(),
-        });
-    }
-
-    let old_slots = slots(&before.modifiers);
-    let new_slots = slots(&node.modifiers);
-    for (slot, _) in &old_slots {
-        if !new_slots.iter().any(|(s, _)| s == slot) {
-            changes.push(PlanChange::ModifierRemoved {
-                key: node.key,
-                slot: *slot,
-            });
-        }
-    }
-    for (slot, modifier) in &new_slots {
-        let unchanged = old_slots
-            .iter()
-            .any(|(s, previous)| s == slot && *previous == *modifier);
-        if !unchanged {
-            changes.push(PlanChange::ModifierSet {
-                key: node.key,
-                slot: *slot,
-                modifier: (*modifier).clone(),
-            });
-        }
-    }
+    node_changes(
+        &before.kind,
+        &before.animations,
+        &before.modifiers,
+        node,
+        changes,
+    );
 
     let stays = |key: &PlanKey| kept.get(key).copied().unwrap_or(false);
     let survivors: Vec<PlanKey> = node
@@ -2079,6 +2985,53 @@ fn diff_node(
                 parent: node.key,
                 index,
                 node: child.clone(),
+            });
+        }
+    }
+}
+
+/// What changed in one node kept from one plan to the next, apart from its children: its
+/// kind's data, its animations and its modifiers, one change per modifier slot.
+fn node_changes(
+    kind: &PlanKind,
+    animations: &[Animation],
+    modifiers: &[PlanModifier],
+    node: &PlanNode,
+    changes: &mut Vec<PlanChange>,
+) {
+    if *kind != node.kind {
+        changes.push(PlanChange::KindChanged {
+            key: node.key,
+            kind: node.kind.clone(),
+        });
+    }
+
+    if animations != node.animations.as_slice() {
+        changes.push(PlanChange::AnimationsChanged {
+            key: node.key,
+            animations: node.animations.clone(),
+        });
+    }
+
+    let old_slots = slots(modifiers);
+    let new_slots = slots(&node.modifiers);
+    for (slot, _) in &old_slots {
+        if !new_slots.iter().any(|(s, _)| s == slot) {
+            changes.push(PlanChange::ModifierRemoved {
+                key: node.key,
+                slot: *slot,
+            });
+        }
+    }
+    for (slot, modifier) in &new_slots {
+        let unchanged = old_slots
+            .iter()
+            .any(|(s, previous)| s == slot && *previous == *modifier);
+        if !unchanged {
+            changes.push(PlanChange::ModifierSet {
+                key: node.key,
+                slot: *slot,
+                modifier: (*modifier).clone(),
             });
         }
     }

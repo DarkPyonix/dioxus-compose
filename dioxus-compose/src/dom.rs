@@ -15,6 +15,7 @@ mod writer;
 
 use std::any::Any;
 use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::pin::{Pin, pin};
 use std::rc::Rc;
@@ -35,30 +36,34 @@ use dioxus_html::point_interaction::{
     InteractionElementOffset, InteractionLocation, ModifiersInteraction, PointerInteraction,
 };
 use dioxus_html::{
-    AnimationData, Code, CompositionData, FocusData, HasAnimationData, HasClipboardData,
-    HasCompositionData, HasFocusData, HasKeyboardData, HasMouseData, HasTransitionData,
-    HtmlEventConverter, Key, KeyboardData, Location, Modifiers, MountedData, MountedError,
-    MouseData, PlatformEventData, RenderedElementBacking, ScrollBehavior, ScrollToOptions,
-    TransitionData,
+    AnimationData, Code, CompositionData, FocusData, HasAnimationData, HasCancelData,
+    HasClipboardData, HasCompositionData, HasFocusData, HasImageData, HasKeyboardData,
+    HasMediaData, HasMouseData, HasSelectionData, HasToggleData, HasTouchData, HasTransitionData,
+    HasVisibleData, HtmlEventConverter, Key, KeyboardData, Location, Modifiers, MountedData,
+    MountedError, MouseData, PlatformEventData, RenderedElementBacking, ScrollBehavior,
+    ScrollToOptions, TouchPoint, TransitionData,
 };
 
 use crate::html::NodeId;
-use crate::layout::image::{ImageLookup, ImageResolver, UNRESOLVED_BASE, apply_natural_sizes};
+use crate::layout::font_face::{self, FontFaces};
+use crate::layout::image::{ImageLookup, ResourceResolver, UNRESOLVED_BASE, apply_natural_sizes};
 use crate::layout::measure::TextMeasurer;
 use crate::layout::renderer_measure::RendererMeasurer;
 use crate::layout::{
-    LayoutState, local, resolve_styles, resolve_styles_incremental, run_layout,
+    LayoutState, flush_node_alone, local, resolve_styles, resolve_styles_incremental, run_layout,
     run_layout_incremental,
 };
 use crate::paint::bridge::ClickTargets;
-use crate::paint::build::build_display_list;
+use crate::paint::build::{Placements, Prior, PriorChanges, build_display_list_from};
 use crate::paint::display_list::{
-    AnimatedProperty, DisplayList, DisplayListDiff, InputKind, Rect, Sides, SkippedTransform,
+    AnimatedProperty, DisplayList, DisplayListDiff, FlattenedSpace, InputKind, Rect, Sides,
 };
 use crate::paint::motion::{
     MotionState, Playing, SETTLE_MARGIN, Scan, rewrite_reduced_motion, transitions,
 };
-use crate::paint::plan::{ColourResolver, Plan, plan_from_images};
+#[cfg(feature = "frame-phases")]
+use crate::paint::plan::PlanStats;
+use crate::paint::plan::{ColourResolver, IncrementalPlan, Plan, PlanChange, plan_from_images};
 pub use pointer::{
     AppRegion, Cursor, PointerInput, PointerKind, PointerSubscription, PointerType, UserSelect,
     WheelMode,
@@ -169,6 +174,66 @@ pub(crate) fn rewrite_env(css: &str, insets: Option<Sides<f32>>, titlebar: Optio
     out
 }
 
+/// What changed from the display list of the layout before to the current one: known once
+/// it is first asked for, from the list it replaced, unless the build already knew.
+enum ListChange {
+    Known(DisplayListDiff),
+    /// The list the current one replaced, `None` when there was none.
+    Since(Option<DisplayList>),
+}
+
+/// What the last display list build did, counted in entries. Reached as
+/// `dioxus_compose::frame_phases::DisplayListStats`, with the `frame-phases` feature.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DisplayListStats {
+    /// The entries in the list.
+    pub entries: usize,
+    /// The entries built, rather than taken unchanged from the list before. Zero for a
+    /// layout that found nothing to do.
+    pub entries_built: usize,
+}
+
+/// The nodes whose display list entries can have changed because the styles in
+/// `restyled` changed: those nodes and their ancestors (a box's text runs read the styles
+/// of the inline elements inside it), and the descendants of the nodes in `text_restyled`
+/// (text decoration reaches the text inside a box without restyling it). A change to an
+/// inherited property restyles the descendants it reaches, so they are in `restyled`
+/// themselves; a node restyled to the same text style passes nothing down.
+fn touched_nodes(
+    doc: &BaseDocument,
+    restyled: &[NodeId],
+    text_restyled: &[NodeId],
+) -> HashSet<NodeId> {
+    let mut touched = HashSet::new();
+    let mut below: Vec<NodeId> = Vec::new();
+    for &id in restyled {
+        let mut current = Some(id);
+        while let Some(at) = current {
+            if !touched.insert(at) && at != id {
+                break;
+            }
+            current = doc
+                .get_node(at)
+                .and_then(|node| node.layout_parent.get().or(node.parent));
+        }
+    }
+    below.extend_from_slice(text_restyled);
+    let mut seen = HashSet::new();
+    while let Some(id) = below.pop() {
+        if !seen.insert(id) {
+            continue;
+        }
+        touched.insert(id);
+        if let Some(node) = doc.get_node(id) {
+            below.extend(node.children.iter().copied());
+            if let Some(children) = node.layout_children.borrow().as_ref() {
+                below.extend(children.iter().copied());
+            }
+        }
+    }
+    touched
+}
+
 /// Draws checkboxes and radio buttons the way their `appearance` says, which the style
 /// engine this document uses does not read.
 ///
@@ -219,10 +284,12 @@ pub struct HtmlConfig {
     /// `None`, or when it is not a URL relative ones can be resolved against, they are
     /// recorded as written.
     pub base_url: Option<String>,
-    /// What the application knows about the images the document names: their natural
-    /// sizes during layout, and the assets that draw them when [`HtmlDom::plan`] builds a
-    /// plan. Without one, an `<img>` has no natural size and no image draws anything.
-    pub images: Option<Box<dyn ImageResolver>>,
+    /// What the application knows about the images and fonts the document names: the
+    /// natural sizes of images during layout, the assets that draw them when
+    /// [`HtmlDom::plan`] builds a plan, and the bytes of the fonts `@font-face` rules name.
+    /// Without one, an `<img>` has no natural size, no image draws anything, and only
+    /// `data:` fonts load.
+    pub resources: Option<Box<dyn ResourceResolver>>,
     /// The user's `prefers-reduced-motion` setting: `true` for `reduce`. The author
     /// stylesheets are rewritten so that `@media (prefers-reduced-motion: reduce)` matches
     /// exactly when this is set and `(prefers-reduced-motion: no-preference)` when it is
@@ -253,7 +320,7 @@ impl Default for HtmlConfig {
             measurer: None,
             color_scheme: ColorScheme::Light,
             base_url: None,
-            images: None,
+            resources: None,
             reduced_motion: false,
             safe_area_insets: None,
             titlebar_area: None,
@@ -272,12 +339,24 @@ pub struct HtmlDom {
     doc: BaseDocument,
     state: WriterState,
     measurer: Box<dyn TextMeasurer>,
-    images: Option<Box<dyn ImageResolver>>,
+    images: Option<Box<dyn ResourceResolver>>,
+    /// The faces the document's `@font-face` rules declare, and the font URLs loaded.
+    font_faces: FontFaces,
     /// The base URL the document was given: the application's, or [`UNRESOLVED_BASE`].
     base_url: String,
     color_scheme: ColorScheme,
     current: Option<DisplayList>,
-    previous: Option<DisplayList>,
+    /// What changed from the list of `previous_revision` to `current`.
+    change: ListChange,
+    /// Where the build of `current` placed each box, for the next build to take the entries
+    /// of unchanged boxes from `current`.
+    placements: Placements,
+    /// What the build of `current` did, read only with the `frame-phases` feature.
+    #[cfg_attr(not(feature = "frame-phases"), allow(dead_code))]
+    list_stats: DisplayListStats,
+    /// Whether a build takes unchanged entries from the list before. Off, every list is
+    /// built and planned from nothing, which a test compares the other way against.
+    incremental_paint: bool,
     /// The time CSS transitions and animations are resolved at, in seconds.
     now: f64,
     /// The `now` value at the most recent layout pass.
@@ -297,10 +376,32 @@ pub struct HtmlDom {
     layout_state: LayoutState,
     /// Incremented each time `layout_at` recomputes the display list.
     layout_revision: u64,
-    /// The `(layout_revision, plan)` cached from the last `HtmlDom::plan` call.
-    cached_plan: Option<(u64, Plan)>,
+    /// What the last layout touched, counted in nodes.
+    #[cfg(feature = "frame-phases")]
+    layout_work: crate::layout::LayoutWork,
+    /// The layout revision of the list `current` replaced.
+    previous_revision: u64,
+    /// The layout revision of the last plan made, and that plan when the planner does not
+    /// hold it (it was made with colours that are not literal).
+    last_plan: Option<(u64, Option<Plan>)>,
+    /// Plans each list with literal colours from the plan of the list before it.
+    planner: IncrementalPlan,
+    /// The layout revision the planner's plan was made for.
+    planned_revision: Option<u64>,
+    /// The revision of the plan the planner's plan was made from, while its changes from
+    /// that plan have not been taken.
+    planned_from: Option<u64>,
+    /// What the last layout may have changed in the answers a [`ClickTargets`] gives
+    /// (listeners, clicks, keys, semantics, cursor, user-select). Holds only for a bridge
+    /// whose previous plan was made at `layout_revision` `from`.
+    answers_changed: AnswersChanged,
     /// Focus requests queued from `MountedData::set_focus`.
     focus_requests: Rc<RefCell<Vec<(NodeId, bool)>>>,
+    /// `showModal()` (true) and `close()` (false) calls queued from [`DialogElement`].
+    dialog_requests: Rc<RefCell<Vec<(NodeId, bool)>>>,
+    /// The `<dialog>` elements opened with `showModal()` and not closed since. One is modal
+    /// while it also still has its `open` attribute.
+    modal_dialogs: std::collections::HashSet<NodeId>,
     /// Shared snapshot of node client rectangles for `MountedData::get_client_rect`.
     mounted_rects: Rc<RefCell<std::collections::HashMap<NodeId, Rect>>>,
     /// The scroll moves `MountedData` asked for, and the positions it reads back.
@@ -313,12 +414,23 @@ pub struct HtmlDom {
     /// not resolve yet ([`TextMeasurer::unsettled`]). While it is not zero, the next frame
     /// lays the page out again from scratch, up to [`UNSETTLED_RELAYOUTS`] times.
     unsettled: u32,
-    /// The text node of each author stylesheet and its CSS before `env()` is replaced, so
-    /// the sheets can be written again when a window variable changes.
+    /// The text node of each author stylesheet and its CSS before `prefers-reduced-motion`
+    /// and `env()` are replaced, so the sheets can be written again when a window variable
+    /// or the reduced-motion setting changes.
     author_sheets: Vec<(NodeId, String)>,
+    /// Whether `prefers-reduced-motion: reduce` matches in author stylesheets.
+    reduced_motion: bool,
     /// The values `env(safe-area-inset-*)` and `env(titlebar-area-*)` read.
     safe_area_insets: Option<Sides<f32>>,
     titlebar_area: Option<Rect>,
+    /// Nodes dropped from `blitz-dom` in the most recent `render` pass, for the runtime to
+    /// clear its own per-node state.
+    last_removed: Vec<NodeId>,
+    /// The focusable box an input method is composing in, between the renderer's report
+    /// that a composition started there and its report that it ended. Only that a
+    /// composition is open is kept: the composed text belongs to the renderer and passes
+    /// through to the page's handlers without being stored.
+    text_input_composing: Option<NodeId>,
 }
 
 /// How many frames in a row a page whose text could not be measured yet is laid out
@@ -334,6 +446,17 @@ impl HtmlDom {
     }
 
     pub fn with_config(app: fn() -> Element, config: HtmlConfig) -> Self {
+        Self::with_config_in(app, config, None)
+    }
+
+    /// [`HtmlDom::with_config`] for a page made inside a Dioxus tree that sits in a
+    /// compose-rust composition: the page's root knows the tree's window from its first
+    /// render on, since the first render runs here.
+    pub(crate) fn with_config_in(
+        app: fn() -> Element,
+        config: HtmlConfig,
+        window: Option<crate::dioxus_view::TreeWindow>,
+    ) -> Self {
         register_event_converter();
         // A base that relative URLs cannot be resolved against (`data:`, `about:blank`)
         // would make blitz-dom panic on the first relative `<img src>`.
@@ -364,15 +487,15 @@ impl HtmlDom {
             mutator.append_children(html, &[head, body]);
             for css in &config.stylesheets {
                 let style = mutator.create_element(element_name("style", None), Vec::new());
-                let css = rewrite_reduced_motion(css, config.reduced_motion);
+                let rewritten = rewrite_reduced_motion(css, config.reduced_motion);
                 let text = mutator.create_text_node(&rewrite_env(
-                    &css,
+                    &rewritten,
                     config.safe_area_insets,
                     config.titlebar_area,
                 ));
                 mutator.append_children(style, &[text]);
                 mutator.append_children(head, &[style]);
-                author_sheets.push((text, css));
+                author_sheets.push((text, css.clone()));
             }
             let document = doc_root_id();
             mutator.append_children(document, &[html]);
@@ -386,11 +509,15 @@ impl HtmlDom {
             measurer: config
                 .measurer
                 .unwrap_or_else(|| Box::new(RendererMeasurer::new())),
-            images: config.images,
+            images: config.resources,
+            font_faces: FontFaces::default(),
             base_url,
             color_scheme: config.color_scheme,
             current: None,
-            previous: None,
+            change: ListChange::Since(None),
+            placements: Placements::default(),
+            list_stats: DisplayListStats::default(),
+            incremental_paint: true,
             now: 0.0,
             last_layout_now: None,
             motion: MotionState::default(),
@@ -401,17 +528,32 @@ impl HtmlDom {
             zoom: 1.0,
             layout_state: LayoutState::default(),
             layout_revision: 0,
-            cached_plan: None,
+            #[cfg(feature = "frame-phases")]
+            layout_work: crate::layout::LayoutWork::default(),
+            previous_revision: 0,
+            last_plan: None,
+            planner: IncrementalPlan::new(),
+            planned_revision: None,
+            planned_from: None,
+            answers_changed: AnswersChanged::default(),
             focus_requests: Rc::default(),
+            dialog_requests: Rc::default(),
+            modal_dialogs: std::collections::HashSet::new(),
             mounted_rects: Rc::default(),
             scrolls: Rc::default(),
             resize: resize::ResizeObservers::default(),
             drag: drag::DragState::default(),
             unsettled: 0,
             author_sheets,
+            reduced_motion: config.reduced_motion,
             safe_area_insets: config.safe_area_insets,
             titlebar_area: config.titlebar_area,
+            last_removed: Vec::new(),
+            text_input_composing: None,
         };
+        if let Some(window) = window {
+            dom.vdom.provide_root_context(window);
+        }
         let mut writer = DomWriter::new(&mut dom.doc, &mut dom.state, &mut dom.layout_state);
         dom.vdom.rebuild(&mut writer);
         drop(writer);
@@ -422,14 +564,45 @@ impl HtmlDom {
     /// Runs pending work (handlers that wrote signals, scopes marked dirty) and applies
     /// the resulting mutations to the document.
     pub fn render(&mut self) {
+        self.last_removed.clear();
         let mut writer = DomWriter::new(&mut self.doc, &mut self.state, &mut self.layout_state);
         self.vdom.render_immediate(&mut writer);
         drop(writer);
+        if !self.state.removed_nodes.is_empty() {
+            let removed_vec = std::mem::take(&mut self.state.removed_nodes);
+            let removed: std::collections::HashSet<NodeId> = removed_vec.iter().copied().collect();
+            self.pointer.prune_removed(&removed);
+            self.focus_requests
+                .borrow_mut()
+                .retain(|(id, _)| !removed.contains(id));
+            self.dialog_requests
+                .borrow_mut()
+                .retain(|(id, _)| !removed.contains(id));
+            self.modal_dialogs.retain(|id| !removed.contains(id));
+            // A composition never outlives its box, so a slab id reused for a new node does
+            // not start out composing.
+            if self
+                .text_input_composing
+                .is_some_and(|node| removed.contains(&node))
+            {
+                self.text_input_composing = None;
+            }
+            self.scrolls
+                .borrow_mut()
+                .reported
+                .retain(|id, _| !removed.contains(id));
+            self.last_removed = removed_vec;
+        }
         if self.state.listeners_dirty {
             self.pointer.kinds.borrow_mut().take();
             self.state.listeners_dirty = false;
         }
         self.flush_mounts();
+    }
+
+    /// Takes the node ids dropped from `blitz-dom` during the most recent [`HtmlDom::render`].
+    pub(crate) fn take_removed_nodes(&mut self) -> Vec<NodeId> {
+        std::mem::take(&mut self.last_removed)
     }
 
     /// Applies any queued `autofocus` attribute, fires `onmounted` on newly mounted nodes,
@@ -442,7 +615,10 @@ impl HtmlDom {
             self.focus(node);
         }
         let mounts = std::mem::take(&mut self.state.pending_mounts);
-        if mounts.is_empty() && self.focus_requests.borrow().is_empty() {
+        if mounts.is_empty()
+            && self.focus_requests.borrow().is_empty()
+            && self.dialog_requests.borrow().is_empty()
+        {
             return;
         }
         for node in mounts {
@@ -455,6 +631,7 @@ impl HtmlDom {
                 let backing = MountedElement {
                     node,
                     focus_requests: self.focus_requests.clone(),
+                    dialog_requests: self.dialog_requests.clone(),
                     rects: self.mounted_rects.clone(),
                     scrolls: self.scrolls.clone(),
                 };
@@ -482,11 +659,66 @@ impl HtmlDom {
                 self.blur(node);
             }
         }
+
+        let requests = std::mem::take(&mut *self.dialog_requests.borrow_mut());
+        for (node, show) in requests {
+            if !is_connected(&self.doc, node) {
+                continue;
+            }
+            if show {
+                self.show_modal(node);
+            } else {
+                self.close_dialog(node);
+            }
+        }
+    }
+
+    /// `showModal()` on the `<dialog>` element `node`: opens it, as its `open` attribute, and
+    /// makes it a modal, so that while it stays open the accessibility tree holds only what
+    /// is inside it. A dialog opened by its `open` attribute alone is not modal. Any other
+    /// element is left alone.
+    pub fn show_modal(&mut self, node: NodeId) {
+        if !self.is_dialog(node) {
+            return;
+        }
+        self.doc
+            .mutate()
+            .set_attribute(node, attribute_name("open", None), "");
+        self.modal_dialogs.insert(node);
+        self.state.mark_style_dirty(node);
+    }
+
+    /// `close()` on the `<dialog>` element `node`: takes its `open` attribute away and it is
+    /// no longer modal. Any other element is left alone.
+    pub fn close_dialog(&mut self, node: NodeId) {
+        if !self.is_dialog(node) {
+            return;
+        }
+        self.doc
+            .mutate()
+            .clear_attribute(node, attribute_name("open", None));
+        self.modal_dialogs.remove(&node);
+        self.state.mark_style_dirty(node);
+    }
+
+    fn is_dialog(&self, node: NodeId) -> bool {
+        self.doc
+            .get_node(node)
+            .and_then(|node| node.data.downcast_element())
+            .is_some_and(|element| element.name.local.as_ref().eq_ignore_ascii_case("dialog"))
     }
 
     /// Monotonic counter incremented whenever [`HtmlDom::layout`] recomputes the display list.
     pub(crate) fn layout_revision(&self) -> u64 {
         self.layout_revision
+    }
+
+    /// How many nodes the last call to [`HtmlDom::layout`] or [`HtmlDom::tick`] restyled
+    /// and laid out. Zero for a call that found nothing to do. Only with the
+    /// `frame-phases` feature.
+    #[cfg(feature = "frame-phases")]
+    pub fn last_layout_work(&self) -> crate::frame_phases::LayoutWork {
+        self.layout_work
     }
 
     /// Marks `node` as having changed its intrinsic style/size (such as an embedded widget
@@ -504,18 +736,23 @@ impl HtmlDom {
     /// that first sees it.
     ///
     /// How a motion reaches the renderer depends on what it changes. `opacity`,
-    /// `transform` and `background-color` change nothing about layout, so a transition of
-    /// them is a [`TransitionStart`](crate::html::TransitionStart) in the returned list
-    /// and an `@keyframes` animation of them is on its entry's
+    /// `transform`, `color` and `background-color` change nothing about layout, so a
+    /// transition of them is a [`TransitionStart`](crate::html::TransitionStart) in the
+    /// returned list and an `@keyframes` animation of them is on its entry's
     /// [`animations`](crate::html::NodeEntry::animations), both described for a renderer
     /// to play by itself, with the entry holding the value the motion settles at or
-    /// starts from. Anything else that moves (`width`, `margin`, `color`, `all`) is ticked
-    /// by the Host: see [`HtmlDom::tick`].
+    /// starts from. Anything else that moves (`width`, `margin`, `all`) is ticked by the
+    /// Host: see [`HtmlDom::tick`].
     pub fn layout(&mut self, width: f32, height: f32, scale: f32) -> &DisplayList {
         self.layout_at(width, height, scale, false)
     }
 
     fn layout_at(&mut self, width: f32, height: f32, scale: f32, ticked: bool) -> &DisplayList {
+        #[cfg(feature = "frame-phases")]
+        {
+            crate::layout::reset_work();
+            self.layout_work = crate::layout::LayoutWork::default();
+        }
         let viewport_changed = self.set_viewport(width, height, scale);
         let dirty = std::mem::take(&mut self.state.dirty);
         let tree_dirty = std::mem::take(&mut self.state.tree_dirty);
@@ -546,14 +783,77 @@ impl HtmlDom {
             && !self.motion.ticking
             && self.current.is_some()
         {
-            self.previous = self.current.clone();
-            return self
+            let current = self
                 .current
                 .as_ref()
                 .expect("checked `self.current.is_some()` above");
+            // The list before is the current one, so nothing changed but the transitions,
+            // which a diff always lists.
+            self.change = ListChange::Known(DisplayListDiff {
+                transitions: current.transitions.clone(),
+                ..DisplayListDiff::default()
+            });
+            self.list_stats = DisplayListStats {
+                entries: current.entries.len(),
+                entries_built: 0,
+            };
+            self.previous_revision = self.layout_revision;
+            return current;
         }
         self.last_layout_now = Some(self.now);
+        // While the Host ticks a motion, a layout whose one cause is the clock is a tick,
+        // whichever entry point asked for it: the runtime moves the clock with `set_time`
+        // and calls `layout`. A tick knows the motion is still running from the deadline
+        // its start set, and has no need to look a moment ahead to find out, which would
+        // resolve the document twice more.
+        let clock_only = !unsettled
+            && !dirty
+            && !tree_dirty
+            && dirty_nodes.is_empty()
+            && dirty_children_nodes.is_empty()
+            && dirty_style_nodes.is_empty()
+            && !viewport_changed
+            && !pointer_restyle
+            && !self.state.stylesheet_dirty
+            && !self.state.listeners_dirty;
+        let ticked = ticked || (clock_only && self.motion.ticking);
+        // Only a layout whose one cause is the clock, or a change to styles that are not
+        // inherited on particular elements, leaves the answers of every other element as
+        // they were. Anything else (a node, an attribute or a listener added or taken away,
+        // a stylesheet, the viewport, hover, a style that inherits) may change any of them.
+        let narrow = !unsettled
+            && self.layout_state.initialized
+            && !tree_dirty
+            && dirty_nodes.is_empty()
+            && dirty_children_nodes.is_empty()
+            && !viewport_changed
+            && !pointer_restyle
+            && !self.state.stylesheet_dirty
+            && !self.state.listeners_dirty
+            && (!dirty || !dirty_style_nodes.is_empty())
+            && dirty_style_nodes
+                .iter()
+                .all(|node| non_inherited_style_nodes.contains(node));
+        self.answers_changed.from = None;
+        self.answers_changed.narrow = narrow;
+        self.answers_changed.nodes.clear();
+        if narrow {
+            self.answers_changed
+                .collect(&self.doc, dirty_style_nodes.iter().copied());
+        }
+        let style_span = frame_phase!(StyleResolve);
         let stylesheet_dirty = std::mem::take(&mut self.state.stylesheet_dirty);
+        // Only styles changed, on particular nodes: the boxes are the ones of the last
+        // build, and an entry whose node and the nodes around it kept their styles, and
+        // whose box sits where it did, can be taken from the last list.
+        let mut styles_only = !unsettled
+            && !tree_dirty
+            && dirty_nodes.is_empty()
+            && dirty_children_nodes.is_empty()
+            && !viewport_changed
+            && !pointer_restyle
+            && !stylesheet_dirty
+            && self.layout_state.initialized;
         if stylesheet_dirty || viewport_changed {
             self.forget_author_styles();
         } else if tree_dirty || pointer_restyle {
@@ -566,11 +866,26 @@ impl HtmlDom {
             self.pointer.kinds.borrow_mut().take();
             self.state.listeners_dirty = false;
         }
+        // The fonts the stylesheets declare are read before anything is measured, so the
+        // first measure of a text in a declared family already names the face.
+        // A viewport change can change which `@media` blocks apply, and so which faces.
+        if stylesheet_dirty || tree_dirty || viewport_changed || !self.layout_state.initialized {
+            let resolver = self
+                .images
+                .as_deref_mut()
+                .map(|images| images as &mut dyn ResourceResolver);
+            if self.font_faces.collect(&self.doc, resolver) && self.layout_state.initialized {
+                self.layout_state.invalidate_all();
+            }
+        }
+        // The measurer builds its font lists against this document's faces for the rest of
+        // this pass, and whatever was current before is current again when the pass ends.
+        let _fonts = font_face::enter_layout(self.font_faces.families());
         let now = self.now;
         let resolver = self
             .images
             .as_deref_mut()
-            .map(|images| images as &mut dyn ImageResolver);
+            .map(|images| images as &mut dyn ResourceResolver);
         let mut lookup = ImageLookup::new(resolver, Some(&self.base_url));
         let was_initialized = self.layout_state.initialized;
         let mut invalidated = resolve_styles_incremental(
@@ -583,7 +898,9 @@ impl HtmlDom {
             &non_inherited_style_nodes,
             &mut self.layout_state,
         );
+        styles_only = styles_only && !self.layout_state.boxes_rebuilt;
         let scan = self.motion.scan(&self.doc, now);
+        styles_only = styles_only && scan.catch_up == 0;
         for _ in 0..scan.catch_up {
             resolve_styles(&mut self.doc, now);
             self.layout_state.invalidate_all();
@@ -611,6 +928,8 @@ impl HtmlDom {
             resolve_styles(&mut self.doc, now + f64::from(scan.horizon + SETTLE_MARGIN));
             self.layout_state.invalidate_all();
         }
+        frame_phase_end!(style_span);
+        let layout_span = frame_phase!(Layout);
         apply_natural_sizes(&mut self.doc, &mut lookup);
         let listening = self
             .state
@@ -665,35 +984,107 @@ impl HtmlDom {
         } else {
             0
         };
+        frame_phase_end!(layout_span);
+        let _list_span = frame_phase!(DisplayList);
+        let scroll_offsets: HashMap<NodeId, (f32, f32)> = self
+            .scrolls
+            .borrow()
+            .reported
+            .iter()
+            .map(|(&id, pos)| (id, (pos.x as f32, pos.y as f32)))
+            .collect();
+        // Motions a renderer plays are described anew on every build, so a build that
+        // describes them takes nothing from the list before.
+        let reuse = styles_only
+            && !described
+            && was_initialized
+            && self.incremental_paint
+            && self.current.is_some();
+        let touched = if reuse {
+            touched_nodes(
+                &self.doc,
+                &self.layout_state.restyled,
+                &self.layout_state.text_restyled,
+            )
+        } else {
+            HashSet::new()
+        };
         let texts = &self.layout_state.texts;
-        let list = if described {
+        let (list, change, placements, entries_built) = if described {
             self.motion.begin_frame();
             let mut playing = Playing {
                 scan: &scan,
                 state: &mut self.motion,
                 prior: self.current.as_ref(),
                 now,
-                skipped: Vec::new(),
             };
-            let mut list = build_display_list(&self.doc, texts, &mut lookup, Some(&mut playing));
-            list.skipped_transforms.append(&mut playing.skipped);
+            let built = build_display_list_from(
+                &self.doc,
+                texts,
+                &mut lookup,
+                Some(&mut playing),
+                &scroll_offsets,
+                None,
+            );
+            let mut list = built.list;
             // After the last use of `playing`, which holds the motion state mutably.
             apply_appearance(&mut list, |node| self.appearance_is_none(node));
             if animating {
                 list.transitions = transitions(&scan, self.current.as_ref(), &list);
             }
             self.motion.end_frame();
-            list
+            let change = ListChange::Since(self.current.take());
+            (list, change, built.placements, built.entries_built)
         } else {
-            let mut list = build_display_list(&self.doc, texts, &mut lookup, None);
+            let (prior, before) = match self.current.take() {
+                Some(list) if reuse => (
+                    Some(Prior {
+                        list,
+                        placements: std::mem::take(&mut self.placements),
+                        touched: &touched,
+                    }),
+                    None,
+                ),
+                before => (None, before),
+            };
+            let built = build_display_list_from(
+                &self.doc,
+                texts,
+                &mut lookup,
+                None,
+                &scroll_offsets,
+                prior,
+            );
+            let mut list = built.list;
             apply_appearance(&mut list, |node| self.appearance_is_none(node));
-            list
+            let change = match built.prior {
+                PriorChanges::Taken(taken) => ListChange::Known(taken.diff(&list)),
+                PriorChanges::Whole(whole) => ListChange::Since(Some(whole)),
+                PriorChanges::Nothing => ListChange::Since(before),
+            };
+            (list, change, built.placements, built.entries_built)
+        };
+        self.placements = placements;
+        self.list_stats = DisplayListStats {
+            entries: list.entries.len(),
+            entries_built,
         };
         {
             let mut rects = self.mounted_rects.borrow_mut();
-            rects.clear();
-            for entry in &list.entries {
-                rects.insert(entry.node, entry.rect);
+            match &change {
+                // The same nodes in the same order: only the entries that changed can
+                // have moved.
+                ListChange::Known(diff) if diff.order.is_none() && diff.removed.is_empty() => {
+                    for entry in &diff.changed {
+                        rects.insert(entry.node, entry.rect);
+                    }
+                }
+                _ => {
+                    rects.clear();
+                    for entry in &list.entries {
+                        rects.insert(entry.node, entry.rect);
+                    }
+                }
             }
         }
         {
@@ -723,8 +1114,15 @@ impl HtmlDom {
             reported.retain(|node, _| laid_out.contains_key(node));
         }
         self.report_skipped(&list);
-        self.previous = self.current.replace(list);
+        self.current = Some(list);
+        self.change = change;
+        self.previous_revision = self.layout_revision;
+        self.answers_changed.from = Some(self.layout_revision);
         self.layout_revision += 1;
+        #[cfg(feature = "frame-phases")]
+        {
+            self.layout_work = crate::layout::work();
+        }
         self.send_resizes();
         self.current
             .as_ref()
@@ -742,20 +1140,20 @@ impl HtmlDom {
         *self.resize.collect_buffer() = pending;
     }
 
-    /// Says on stderr, once for each, which element's which 3D transform the layout left
-    /// out. The display list carries them all in
-    /// [`skipped_transforms`](DisplayList::skipped_transforms).
+    /// Says on stderr, once for each, which element's `transform-style: preserve-3d` is
+    /// drawn flat. The display list carries them all in
+    /// [`flattened_spaces`](DisplayList::flattened_spaces).
     fn report_skipped(&mut self, list: &DisplayList) {
-        for SkippedTransform {
-            node,
-            tag,
-            transform,
-        } in &list.skipped_transforms
-        {
-            if self.motion.warned.insert((*node, transform.clone())) {
+        for FlattenedSpace { node, tag } in &list.flattened_spaces {
+            if self
+                .motion
+                .warned
+                .insert((*node, "transform-style: preserve-3d".to_string()))
+            {
                 eprintln!(
-                    "dioxus-compose: <{tag}> (node {node}) has the 3D transform `{transform}`. \
-                     3D transforms are not drawn yet, so the element is drawn without it."
+                    "dioxus-compose: <{tag}> (node {node}) has `transform-style: \
+                     preserve-3d`. Its children do not share a 3D space here: each is drawn \
+                     flat into the element's plane, as with `transform-style: flat`."
                 );
             }
         }
@@ -815,14 +1213,27 @@ impl HtmlDom {
         self.diff_from_previous()
     }
 
-    fn diff_from_previous(&self) -> DisplayListDiff {
-        let current = self
-            .current
-            .as_ref()
-            .expect("layout stores the display list it returns");
-        match &self.previous {
-            Some(previous) => current.diff_from(previous),
-            None => current.diff_from(&DisplayList::default()),
+    fn diff_from_previous(&mut self) -> DisplayListDiff {
+        self.list_change().clone()
+    }
+
+    /// What changed from the list of `previous_revision` to the current one, worked out
+    /// now if the build did not already know.
+    fn list_change(&mut self) -> &DisplayListDiff {
+        if let ListChange::Since(before) = &mut self.change {
+            let current = self
+                .current
+                .as_ref()
+                .expect("layout stores the display list it returns");
+            let diff = match before.take() {
+                Some(before) => current.diff_from(&before),
+                None => current.diff_from(&DisplayList::default()),
+            };
+            self.change = ListChange::Known(diff);
+        }
+        match &self.change {
+            ListChange::Known(diff) => diff,
+            ListChange::Since(_) => unreachable!("worked out on the lines above"),
         }
     }
 
@@ -831,33 +1242,133 @@ impl HtmlDom {
         self.current.as_ref()
     }
 
+    /// What building the display list of the last [`HtmlDom::layout`] did. Only with the
+    /// `frame-phases` feature.
+    #[cfg(feature = "frame-phases")]
+    pub fn display_list_stats(&self) -> DisplayListStats {
+        self.list_stats
+    }
+
+    /// What making the last plan with [`LiteralColours`](crate::html::LiteralColours) did.
+    /// Only with the `frame-phases` feature.
+    #[cfg(feature = "frame-phases")]
+    pub fn plan_stats(&self) -> PlanStats {
+        self.planner.stats()
+    }
+
+    /// Builds every display list and plan from nothing when `on` is false, rather than from
+    /// the ones before. The output is the same either way; a test compares the two. Only
+    /// with the `frame-phases` feature.
+    #[cfg(feature = "frame-phases")]
+    pub fn set_incremental_paint(&mut self, on: bool) {
+        self.incremental_paint = on;
+    }
+
     /// The plan for the last [`HtmlDom::layout`], with colours expressed through
     /// `colours` and images drawn with the assets the configured
-    /// [`ImageResolver`] names. `None` before the first layout.
+    /// [`ResourceResolver`] names. `None` before the first layout.
     pub fn plan(&mut self, colours: &mut dyn ColourResolver) -> Option<Plan> {
-        let list = self.current.as_ref()?;
-        if let Some((rev, cached)) = &self.cached_plan
-            && *rev == self.layout_revision
-        {
-            let mut plan = cached.clone();
+        let reused = self.make_plan(colours)?;
+        let mut plan = self
+            .last_plan()
+            .expect("a plan was just made for the last layout")
+            .clone();
+        if reused {
             plan.transitions.clear();
             plan.unchanged = true;
-            return Some(plan);
         }
-        let images = self
-            .images
-            .as_deref_mut()
-            .map(|images| images as &mut dyn ImageResolver);
-        let mut plan = plan_from_images(list, colours, images);
-        plan.revision = self.layout_revision;
-        self.cached_plan = Some((self.layout_revision, plan.clone()));
         Some(plan)
     }
 
-    /// Replaces the image resolver; the next layout and plan use it.
-    pub fn set_image_resolver(&mut self, images: Option<Box<dyn ImageResolver>>) {
+    /// Makes the plan for the last layout and keeps it, for [`HtmlDom::last_plan`] to lend.
+    /// `Some(true)` when the last layout found nothing to change and the plan before is
+    /// still the one; `None` before the first layout.
+    pub(crate) fn make_plan(&mut self, colours: &mut dyn ColourResolver) -> Option<bool> {
+        self.current.as_ref()?;
+        if self
+            .last_plan
+            .as_ref()
+            .is_some_and(|(revision, _)| *revision == self.layout_revision)
+        {
+            return Some(true);
+        }
+        let plan = if colours.is_literal() {
+            // The planner's last plan is of the list of `previous_revision` exactly when it
+            // was made at that revision; then only what changed between the two is planned.
+            let from = self.planned_revision;
+            if from == Some(self.previous_revision) && self.incremental_paint {
+                self.list_change();
+            }
+            let list = self.current.as_ref().expect("checked above");
+            let images = self
+                .images
+                .as_deref_mut()
+                .map(|images| images as &mut dyn ResourceResolver);
+            match (&self.change, from) {
+                (ListChange::Known(list_diff), Some(from))
+                    if from == self.previous_revision && self.incremental_paint =>
+                {
+                    self.planner.update(list, list_diff, colours, images);
+                }
+                _ => self.planner.rebuild(list, colours, images),
+            }
+            self.planned_revision = Some(self.layout_revision);
+            self.planned_from = from;
+            let plan = self
+                .planner
+                .plan_mut()
+                .expect("the planner was just handed a list");
+            if plan.fonts != *self.font_faces.families() {
+                plan.fonts = self.font_faces.families().clone();
+            }
+            plan.revision = self.layout_revision;
+            None
+        } else {
+            let list = self.current.as_ref().expect("checked above");
+            let images = self
+                .images
+                .as_deref_mut()
+                .map(|images| images as &mut dyn ResourceResolver);
+            let mut plan = plan_from_images(list, colours, images);
+            plan.fonts = self.font_faces.families().clone();
+            plan.revision = self.layout_revision;
+            Some(plan)
+        };
+        self.last_plan = Some((self.layout_revision, plan));
+        Some(false)
+    }
+
+    /// The plan made last for this document, by [`HtmlDom::plan`] or by the runtime that
+    /// draws it, read where the document keeps it. `None` before the first.
+    pub(crate) fn last_plan(&self) -> Option<&Plan> {
+        match self.last_plan.as_ref()? {
+            (_, Some(plan)) => Some(plan),
+            (_, None) => self.planner.plan(),
+        }
+    }
+
+    /// What changed from the plan of layout revision `from` to the plan of revision `to`,
+    /// when the last [`HtmlDom::plan`] with [`LiteralColours`](crate::html::LiteralColours)
+    /// made the one from the other and its changes have not been taken yet: [`diff`] of the
+    /// two plans, made from what the planner placed again rather than by comparing every
+    /// node. `None` otherwise, and the caller diffs the plans itself.
+    ///
+    /// [`diff`]: crate::paint::plan::diff
+    pub fn take_plan_changes(&mut self, from: u64, to: u64) -> Option<Vec<PlanChange>> {
+        if self.planned_from != Some(from) || self.planned_revision != Some(to) {
+            return None;
+        }
+        self.planned_from = None;
+        self.planner.changes()
+    }
+
+    /// Replaces the resource resolver; the next layout and plan use it.
+    pub fn set_resource_resolver(&mut self, images: Option<Box<dyn ResourceResolver>>) {
         self.images = images;
-        self.cached_plan = None;
+        self.last_plan = None;
+        self.planner = IncrementalPlan::new();
+        self.planned_revision = None;
+        self.planned_from = None;
         self.state.dirty = true;
         self.state.tree_dirty = true;
         self.layout_state.invalidate_all();
@@ -865,7 +1376,19 @@ impl HtmlDom {
 
     /// The topmost node at a point of the last layout, in document coordinates.
     pub fn hit_test(&self, x: f32, y: f32) -> Option<NodeId> {
-        self.current.as_ref()?.hit_test(x, y)
+        let list = self.current.as_ref()?;
+        let scrolls = self.scrolls.borrow();
+        if scrolls.reported.is_empty() {
+            list.hit_test(x, y)
+        } else {
+            list.hit_test_scrolled(x, y, |id| {
+                scrolls
+                    .reported
+                    .get(&id)
+                    .map(|pos| (pos.x as f32, pos.y as f32))
+                    .unwrap_or((0.0, 0.0))
+            })
+        }
     }
 
     /// The node an `event` at `node` is delivered to: `node` itself or its nearest
@@ -950,6 +1473,12 @@ impl HtmlDom {
             },
             _ => false,
         }
+    }
+
+    /// The text the field `node` holds for the page: what the user last committed in it,
+    /// or its `value` before that.
+    pub(crate) fn field_text(&self, node: NodeId) -> String {
+        form::field_value(&self.doc, self.state.committed_values(), node)
     }
 
     /// What a renderer calls when the user commits text to the field `node` (an
@@ -1048,6 +1577,9 @@ impl HtmlDom {
     /// or Meta and no handler prevents the default, advances keyboard focus to the next (or
     /// previous with Shift) focusable element in document order.
     ///
+    /// While an input method is composing in a focusable box (see
+    /// [`HtmlDom::text_input`]), the key carries `is_composing` whatever `input` says.
+    ///
     /// Escape while a drag is on cancels the drag and goes no further, as in a browser.
     pub fn key_down_input(&mut self, node: Option<NodeId>, input: &KeyInput) -> bool {
         if input.key == Key::Escape && self.cancel_drag() {
@@ -1056,24 +1588,25 @@ impl HtmlDom {
         let target = node
             .or_else(|| self.doc.get_focussed_node_id())
             .unwrap_or(self.root);
+        let is_composing = input.is_composing || self.text_input_composing.is_some();
         let data = KeyEventData {
             key: input.key.clone(),
             code: input.code,
             location: input.location,
             modifiers: input.modifiers,
             repeat: input.repeat,
-            is_composing: input.is_composing,
+            is_composing,
         };
         if self.send_key(target, "keydown", &data) {
             return true;
         }
         let produces_character =
-            !input.is_composing && matches!(data.key, Key::Enter | Key::Character(_));
+            !is_composing && matches!(data.key, Key::Enter | Key::Character(_));
         if produces_character && self.send_key(target, "keypress", &data) {
             return true;
         }
         if input.key == Key::Tab
-            && !input.is_composing
+            && !is_composing
             && !input
                 .modifiers
                 .intersects(Modifiers::CONTROL | Modifiers::ALT | Modifiers::META)
@@ -1095,7 +1628,8 @@ impl HtmlDom {
     }
 
     /// Delivers a `keyup` carrying full [`KeyInput`] metadata to `node`, or to the currently
-    /// focused element (falling back to the `<html>` root) when `node` is `None`.
+    /// focused element (falling back to the `<html>` root) when `node` is `None`. Like
+    /// `keydown`, it carries `is_composing` while a focusable box is composing.
     pub fn key_up_input(&mut self, node: Option<NodeId>, input: &KeyInput) -> bool {
         let target = node
             .or_else(|| self.doc.get_focussed_node_id())
@@ -1106,7 +1640,7 @@ impl HtmlDom {
             location: input.location,
             modifiers: input.modifiers,
             repeat: input.repeat,
-            is_composing: input.is_composing,
+            is_composing: input.is_composing || self.text_input_composing.is_some(),
         };
         self.send_key(target, "keyup", &data)
     }
@@ -1135,6 +1669,112 @@ impl HtmlDom {
         Some(target)
     }
 
+    /// Whether the renderer should run an input method on the box drawn for `node` while
+    /// it has the focus: `node` is focusable (it has a `tabindex` attribute, whatever its
+    /// value, `-1` included), is not a field that runs its own input method (`<input>`,
+    /// `<textarea>`, `<select>`), and listens for `compositionstart`, `compositionupdate`
+    /// or `compositionend` itself.
+    ///
+    /// A browser composes only in editable elements. A page that listens for composition
+    /// on a focusable box asks for it there, the way a terminal or a canvas editor does,
+    /// while the text stays the renderer's. `contenteditable` is not the signal: it says
+    /// the document owns and edits the text.
+    pub fn takes_text_input(&self, node: NodeId) -> bool {
+        let Some(element) = self.doc.get_node(node) else {
+            return false;
+        };
+        if !matches!(element.data, NodeData::Element(_))
+            || matches!(form::tag(element), Some("input" | "textarea" | "select"))
+            || element.attr(local("tabindex")).is_none()
+        {
+            return false;
+        }
+        self.state.listeners(node).iter().any(|name| {
+            matches!(
+                *name,
+                "compositionstart" | "compositionupdate" | "compositionend"
+            )
+        })
+    }
+
+    /// What a renderer calls when the input method running on the focusable box `node`
+    /// (see [`HtmlDom::takes_text_input`]) reports something. The events bubble from
+    /// `node` the way Dioxus bubbles:
+    ///
+    /// - [`TextInputPhase::Start`]: `compositionstart` with no text. A browser's carries
+    ///   the selection the composition replaces, and a box has none.
+    /// - [`TextInputPhase::Update`]: `compositionupdate` with `text`, the string being
+    ///   composed now. An update with no composition open opens one first, so the page
+    ///   always hears `compositionstart` before it.
+    /// - [`TextInputPhase::End`]: `compositionend` with `text`, the string committed, or
+    ///   empty when the composition was cancelled.
+    /// - [`TextInputPhase::Commit`]: text the input method committed without composing,
+    ///   as `input` whose `value()` is `text`.
+    ///
+    /// From `Start` to `End`, keys carry `is_composing`. The composition also ends, for
+    /// keys, when `node` loses the focus or leaves the document; the `compositionend` the
+    /// renderer reports then still reaches the page. Nothing of `text` is kept.
+    ///
+    /// A node that does not take text input hears nothing, and any composition open in it
+    /// is closed. Returns the node whose handler received the event.
+    pub fn text_input(
+        &mut self,
+        node: NodeId,
+        phase: TextInputPhase,
+        text: &str,
+    ) -> Option<NodeId> {
+        if !self.takes_text_input(node) {
+            if self.text_input_composing == Some(node) {
+                self.text_input_composing = None;
+            }
+            return None;
+        }
+        match phase {
+            TextInputPhase::Start => {
+                self.text_input_composing = Some(node);
+                self.composition_start(node, "")
+            }
+            TextInputPhase::Update => {
+                let started = if self.text_input_composing == Some(node) {
+                    None
+                } else {
+                    self.text_input_composing = Some(node);
+                    self.composition_start(node, "")
+                };
+                self.composition_update(node, text).or(started)
+            }
+            TextInputPhase::End => {
+                if self.text_input_composing == Some(node) {
+                    self.text_input_composing = None;
+                }
+                self.composition_end(node, text)
+            }
+            TextInputPhase::Commit => self.send_committed_text(node, text),
+        }
+    }
+
+    /// The focusable box an input method is composing in now, if any: from the report
+    /// that a composition started there until the one that it ended, the box losing the
+    /// focus, or the box leaving the document.
+    pub fn text_input_composing(&self) -> Option<NodeId> {
+        self.text_input_composing
+    }
+
+    /// Delivers `input` whose value is `text` to the nearest handler at or around `node`,
+    /// keeping nothing: a box holds no value of its own the way a field does.
+    fn send_committed_text(&mut self, node: NodeId, text: &str) -> Option<NodeId> {
+        let (target, element) = self.listener_target(node, "input")?;
+        let values = form::form_owner(&self.doc, node)
+            .map(|owner| form::form_values(&self.doc, self.state.committed_values(), owner, None))
+            .unwrap_or_default();
+        let data = form::FormEventData {
+            value: text.to_owned(),
+            values,
+        };
+        self.send(element, "input", Box::new(data), true);
+        Some(target)
+    }
+
     /// Delivers `paste` carrying `text` to the nearest handler at or around `node`, bubbling
     /// the way Dioxus bubbles.
     ///
@@ -1143,17 +1783,29 @@ impl HtmlDom {
     /// to the control, matching browser default paste behavior.
     /// Returns the target node whose handler received the event, or `Some(node)`.
     pub fn paste(&mut self, node: NodeId, text: &str) -> Option<NodeId> {
-        let mut prevented = false;
-        let mut target_node = None;
-        if let Some((target, element)) = self.listener_target(node, "paste") {
-            let data = ClipboardEventData::new(text);
-            prevented = self.send(element, "paste", Box::new(data), true);
-            target_node = Some(target);
-        }
+        let (target, prevented) = self.send_paste(node, text);
         if !prevented {
             self.apply_default_paste(node, text);
         }
-        target_node.or(Some(node))
+        target.or(Some(node))
+    }
+
+    /// Delivers `paste` carrying `text` the way [`HtmlDom::paste`] does, without inserting
+    /// the text anywhere: for a native field that has already pasted it at its own caret.
+    /// Returns the node whose handler received the event.
+    pub(crate) fn paste_event(&mut self, node: NodeId, text: &str) -> Option<NodeId> {
+        self.send_paste(node, text).0
+    }
+
+    /// Sends `paste` to the nearest handler at or around `node`: the node that received
+    /// it, and whether a handler prevented the default.
+    fn send_paste(&mut self, node: NodeId, text: &str) -> (Option<NodeId>, bool) {
+        let Some((target, element)) = self.listener_target(node, "paste") else {
+            return (None, false);
+        };
+        let data = ClipboardEventData::new(text);
+        let prevented = self.send(element, "paste", Box::new(data), true);
+        (Some(target), prevented)
     }
 
     /// Delivers `copy` to the nearest handler at or around `node`, bubbling the way Dioxus
@@ -1199,6 +1851,14 @@ impl HtmlDom {
     /// The node that currently holds the document's focus, if any.
     pub fn focused(&self) -> Option<NodeId> {
         self.doc.get_focussed_node_id()
+    }
+
+    /// The explicitly focused element, or `None` when focus has fallen back to the document
+    /// root element.
+    pub(crate) fn explicit_focused(&self) -> Option<NodeId> {
+        let focused = self.doc.get_focussed_node_id()?;
+        let root = self.doc.try_root_element().map(|el| el.id);
+        (Some(focused) != root).then_some(focused)
     }
 
     /// Moves keyboard focus to the next (or previous when `backward` is true) focusable
@@ -1289,7 +1949,14 @@ impl HtmlDom {
     /// `get_scroll_size`, and sends `scroll` to the element's own handler. Like a
     /// browser's `scroll` on an element, it does not bubble.
     pub fn scroll_changed(&mut self, node: NodeId, position: ScrollPosition) {
-        self.scrolls.borrow_mut().reported.insert(node, position);
+        let previous = self.scrolls.borrow_mut().reported.insert(node, position);
+        if previous != Some(position)
+            && self.layout_state.positions.values().any(|&pos| {
+                pos == style::properties::generated::longhands::position::computed_value::T::Sticky
+            })
+        {
+            self.state.dirty = true;
+        }
         if self.state.listeners(node).contains(&"scroll")
             && let Some(element) = self.state.element_of(node)
         {
@@ -1345,13 +2012,24 @@ impl HtmlDom {
     }
 
     fn focus_node(&mut self, node: NodeId) {
+        if self.doc.get_node(node).is_none() {
+            return;
+        }
         let previous = self.doc.get_focussed_node_id();
         if previous == Some(node) {
             return;
         }
         if let Some(prev) = previous {
-            self.state.mark_style_dirty(prev);
-            self.send_focus(prev, "blur", "focusout");
+            if self.doc.get_node(prev).is_some() {
+                self.end_text_input_in(prev);
+                self.state.mark_style_dirty(prev);
+                self.send_focus(prev, "blur", "focusout");
+            } else {
+                return;
+            }
+        }
+        if self.doc.get_node(node).is_none() {
+            return;
         }
         self.doc.set_focus_to(node);
         self.state.mark_style_dirty(node);
@@ -1363,11 +2041,21 @@ impl HtmlDom {
     /// before this, from [`HtmlDom::change`].
     /// A node that is not the focused one leaves the focus where it is.
     pub fn blur(&mut self, node: NodeId) {
-        if self.doc.get_focussed_node_id() == Some(node) {
+        self.end_text_input_in(node);
+        if self.doc.get_focussed_node_id() == Some(node) && self.doc.get_node(node).is_some() {
             self.doc.clear_focus();
             self.state.mark_style_dirty(node);
         }
         self.send_focus(node, "blur", "focusout");
+    }
+
+    /// Closes the composition open in `node`, which is losing the focus, so the keys that
+    /// follow are not composing. The input method's own end is still delivered when the
+    /// renderer reports it.
+    fn end_text_input_in(&mut self, node: NodeId) {
+        if self.text_input_composing == Some(node) {
+            self.text_input_composing = None;
+        }
     }
 
     /// Whether a key pressed in or under `node` is for the page: `node` has a `keydown`,
@@ -1613,8 +2301,27 @@ impl HtmlDom {
         true
     }
 
-    /// Writes each author stylesheet again with the current window variables in its
-    /// `env()`s. The style engine reads a changed `<style>` as a new sheet.
+    /// Whether `prefers-reduced-motion: reduce` matches in author stylesheets.
+    pub fn reduced_motion(&self) -> bool {
+        self.reduced_motion
+    }
+
+    /// Sets whether `prefers-reduced-motion: reduce` matches in author stylesheets.
+    /// The author stylesheets are written again with the new setting and every style is
+    /// resolved again at the next layout. An unchanged setting touches nothing. Returns
+    /// whether the setting changed.
+    pub fn set_reduced_motion(&mut self, reduced: bool) -> bool {
+        if self.reduced_motion == reduced {
+            return false;
+        }
+        self.reduced_motion = reduced;
+        self.rewrite_author_sheets();
+        true
+    }
+
+    /// Writes each author stylesheet again with the current `prefers-reduced-motion`
+    /// setting and window variables in its `env()`s. The style engine reads a changed
+    /// `<style>` as a new sheet.
     fn rewrite_author_sheets(&mut self) {
         if self.author_sheets.is_empty() {
             return;
@@ -1622,11 +2329,13 @@ impl HtmlDom {
         {
             let mut mutator = self.doc.mutate();
             for (text, css) in &self.author_sheets {
-                let css = rewrite_env(css, self.safe_area_insets, self.titlebar_area);
+                let css = rewrite_reduced_motion(css, self.reduced_motion);
+                let css = rewrite_env(&css, self.safe_area_insets, self.titlebar_area);
                 // A text node that is unchanged is left alone, and its sheet with it.
                 mutator.set_node_text(*text, &css);
             }
         }
+        self.state.stylesheet_dirty = true;
         self.state.mark_style_dirty(self.root);
         self.layout_state.invalidate_all();
     }
@@ -1742,6 +2451,10 @@ impl ClickTargets for HtmlDom {
         HtmlDom::takes_keys(self, node)
     }
 
+    fn takes_text_input(&self, node: NodeId) -> bool {
+        HtmlDom::takes_text_input(self, node)
+    }
+
     fn listens(&self, node: NodeId, event: &str) -> bool {
         self.listener_target(node, event).is_some()
     }
@@ -1760,6 +2473,11 @@ impl ClickTargets for HtmlDom {
 
     fn node_semantics(&self, node: NodeId, takes_clicks: bool) -> Option<NodeSemantics> {
         HtmlDom::node_semantics(self, node, takes_clicks)
+    }
+
+    fn answers_changed_since(&self, revision: u64) -> Option<&[NodeId]> {
+        let changed = &self.answers_changed;
+        (changed.narrow && changed.from == Some(revision)).then_some(changed.nodes.as_slice())
     }
 
     fn pointer_app_region(&self, node: NodeId) -> u8 {
@@ -1789,24 +2507,84 @@ impl ClickTargets for HtmlDom {
     }
 }
 
+/// The elements whose clicks, keys, semantics, cursor or user-select the last layout may
+/// have changed, for a bridge that would otherwise ask about every element it drew.
+#[derive(Default)]
+struct AnswersChanged {
+    /// The revision of the layout before the last one: the answers below are what changed
+    /// since a plan made then. `None` while a layout is under way.
+    from: Option<u64>,
+    /// Whether `nodes` is the whole of it. When `false`, anything may have changed.
+    narrow: bool,
+    /// The elements whose own styles changed and everything inside them, sorted. What is
+    /// inside is there because `user-select` and `cursor` are read through the ancestors.
+    nodes: Vec<NodeId>,
+}
+
+impl AnswersChanged {
+    /// Puts `roots` and every node inside them, in the document and in the layout tree,
+    /// into `nodes`, sorted and without repeats. The list is its own work queue, so a
+    /// frame reuses its capacity and allocates nothing once it has grown.
+    ///
+    /// Gives up, and says anything may have changed, if the walk reaches more nodes than
+    /// the document holds, which only a cycle in the tree would make it do.
+    fn collect(&mut self, doc: &BaseDocument, roots: impl Iterator<Item = NodeId>) {
+        self.nodes.extend(roots);
+        let limit = doc.tree().len() * 2 + 16;
+        let mut at = 0;
+        while at < self.nodes.len() {
+            if self.nodes.len() > limit {
+                self.narrow = false;
+                self.nodes.clear();
+                return;
+            }
+            if let Some(node) = doc.get_node(self.nodes[at]) {
+                self.nodes.extend_from_slice(&node.children);
+                if let Some(children) = node.layout_children.borrow().as_deref() {
+                    for &child in children {
+                        if !node.children.contains(&child) {
+                            self.nodes.push(child);
+                        }
+                    }
+                }
+            }
+            at += 1;
+        }
+        self.nodes.sort_unstable();
+        self.nodes.dedup();
+    }
+}
+
 /// Whether any box that declares a motion of layout changes its style in the next moment.
-/// Resolves the document a thousandth of a second on, which a motion that is running shows
+/// Resolves the styles a thousandth of a second on, which a motion that is running shows
 /// and one that is not does not.
+///
+/// Only stylo's restyle runs, which restyles the elements that animate and nothing else,
+/// and only the boxes that declare a motion have their layout styles brought up to date
+/// to be compared. Running blitz-dom's whole resolve here instead rebuilt every box and
+/// dropped every cached layout in the document, so the layout after it started over.
 fn layout_moves(doc: &mut BaseDocument, scan: &Scan, now: f64) -> bool {
-    let before: Vec<_> = scan
-        .layout_nodes
-        .iter()
-        .map(|&id| doc.get_node(id).map(|node| node.style.clone()))
-        .collect();
-    resolve_styles(doc, now + 0.001);
-    let after: Vec<_> = scan
-        .layout_nodes
-        .iter()
-        .map(|&id| doc.get_node(id).map(|node| node.style.clone()))
-        .collect();
-    // The probe is not the frame: put the document back at the frame's own time.
-    resolve_styles(doc, now);
+    let before = layout_styles(doc, &scan.layout_nodes);
+    doc.resolve_stylist(now + 0.001);
+    let after = layout_styles(doc, &scan.layout_nodes);
+    // The probe is not the frame: put the styles back at the frame's own time.
+    doc.resolve_stylist(now);
+    layout_styles(doc, &scan.layout_nodes);
     before != after
+}
+
+/// The layout style of each of `nodes`, flushed from its computed style first.
+fn layout_styles(
+    doc: &mut BaseDocument,
+    nodes: &[NodeId],
+) -> Vec<Option<taffy::Style<blitz_dom::Atom>>> {
+    nodes
+        .iter()
+        .map(|&id| {
+            flush_node_alone(doc, id);
+            doc.get_node(id).map(|node| node.style.clone())
+        })
+        .collect()
 }
 
 /// `ColorScheme` does not implement `PartialEq`.
@@ -1925,6 +2703,34 @@ impl KeyInput {
     }
 }
 
+/// What the input method running on a focusable box reported, for
+/// [`HtmlDom::text_input`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TextInputPhase {
+    /// A composition started.
+    Start,
+    /// The string being composed changed.
+    Update,
+    /// The composition was committed, or cancelled.
+    End,
+    /// Text was committed without a composition.
+    Commit,
+}
+
+impl TextInputPhase {
+    /// The phase a renderer's report carries as a number: 0 start, 1 update, 2 end,
+    /// 3 commit without a composition. `None` for any other number.
+    pub fn from_wire(phase: u32) -> Option<Self> {
+        match phase {
+            0 => Some(Self::Start),
+            1 => Some(Self::Update),
+            2 => Some(Self::End),
+            3 => Some(Self::Commit),
+            _ => None,
+        }
+    }
+}
+
 /// The key data a key event carries to its handler.
 #[derive(Clone)]
 struct KeyEventData {
@@ -1993,9 +2799,7 @@ pub struct ClipboardEventData {
 
 impl ClipboardEventData {
     pub fn new(text: impl Into<String>) -> Self {
-        Self {
-            text: text.into(),
-        }
+        Self { text: text.into() }
     }
 
     pub fn text(&self) -> &str {
@@ -2015,8 +2819,42 @@ impl HasClipboardData for ClipboardEventData {
 struct MountedElement {
     node: NodeId,
     focus_requests: Rc<RefCell<Vec<(NodeId, bool)>>>,
+    dialog_requests: Rc<RefCell<Vec<(NodeId, bool)>>>,
     rects: Rc<RefCell<std::collections::HashMap<NodeId, Rect>>>,
     scrolls: Rc<RefCell<scroll::Scrolls>>,
+}
+
+/// `showModal()` and `close()` of a `<dialog>`, on the element an `onmounted` handler was
+/// given. Dioxus's `MountedData` has no such methods, and a page drawn here runs no
+/// script, so this is how one opens a dialog as a modal. Both take effect when the
+/// handler that called them returns. On an element that is not a `<dialog>`, and on a
+/// `MountedData` that did not come from an HTML page drawn here, they do nothing.
+pub trait DialogElement {
+    /// Opens the dialog as a modal: it gets its `open` attribute, and while it keeps it,
+    /// nothing outside it is in the accessibility tree.
+    fn show_modal(&self);
+    /// Closes the dialog: its `open` attribute goes, and it is no longer modal.
+    fn close(&self);
+}
+
+impl DialogElement for MountedData {
+    fn show_modal(&self) {
+        if let Some(element) = self.downcast::<MountedElement>() {
+            element
+                .dialog_requests
+                .borrow_mut()
+                .push((element.node, true));
+        }
+    }
+
+    fn close(&self) {
+        if let Some(element) = self.downcast::<MountedElement>() {
+            element
+                .dialog_requests
+                .borrow_mut()
+                .push((element.node, false));
+        }
+    }
 }
 
 impl RenderedElementBacking for MountedElement {
@@ -2240,18 +3078,105 @@ fn register_event_converter() {
     REGISTER.call_once(|| dioxus_html::set_event_converter(Box::new(Converter)));
 }
 
+/// Event data for HTML `cancel` events.
+#[derive(Clone, Default)]
+struct CancelEventData;
+
+impl HasCancelData for CancelEventData {
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
+/// Event data for HTML image `load` and `error` events.
+#[derive(Clone, Default)]
+struct ImageEventData {
+    load_error: bool,
+}
+
+impl HasImageData for ImageEventData {
+    fn load_error(&self) -> bool {
+        self.load_error
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
+/// Event data for HTML media events.
+#[derive(Clone, Default)]
+struct MediaEventData;
+
+impl HasMediaData for MediaEventData {
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
+/// Event data for HTML selection events.
+#[derive(Clone, Default)]
+struct SelectionEventData;
+
+impl HasSelectionData for SelectionEventData {
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
+/// Event data for HTML `toggle` events.
+#[derive(Clone, Default)]
+struct ToggleEventData;
+
+impl HasToggleData for ToggleEventData {
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
+/// Event data for HTML touch events.
+#[derive(Clone, Default)]
+struct TouchEventData;
+
+impl ModifiersInteraction for TouchEventData {
+    fn modifiers(&self) -> Modifiers {
+        Modifiers::empty()
+    }
+}
+
+impl HasTouchData for TouchEventData {
+    fn touches(&self) -> Vec<TouchPoint> {
+        Vec::new()
+    }
+
+    fn touches_changed(&self) -> Vec<TouchPoint> {
+        Vec::new()
+    }
+
+    fn target_touches(&self) -> Vec<TouchPoint> {
+        Vec::new()
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
+/// Event data for HTML intersection visibility events.
+#[derive(Clone, Default)]
+struct VisibleEventData;
+
+impl HasVisibleData for VisibleEventData {
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
 /// Turns the events this document sends into Dioxus event data: clicks, keys, focus, the
 /// `input`, `change` and `submit` events of form controls, animation and transition
-/// events, resize events, and drag events. Every other conversion is
-/// unreachable from here.
+/// events, resize events, and drag events. Event kinds this document does not yet emit
+/// fall back to empty default payloads instead of panicking.
 struct Converter;
-
-fn not_sent(kind: &str) -> ! {
-    panic!(
-        "the HTML path does not send {kind} events yet, so it has no {kind} data to \
-         convert; something else delivered one through the shared event converter"
-    )
-}
 
 impl HtmlEventConverter for Converter {
     fn convert_mouse_data(&self, event: &PlatformEventData) -> MouseData {
@@ -2271,8 +3196,12 @@ impl HtmlEventConverter for Converter {
             .clone();
         AnimationData::new(data)
     }
-    fn convert_cancel_data(&self, _: &PlatformEventData) -> dioxus_html::CancelData {
-        not_sent("cancel")
+    fn convert_cancel_data(&self, event: &PlatformEventData) -> dioxus_html::CancelData {
+        let data = event
+            .downcast::<CancelEventData>()
+            .cloned()
+            .unwrap_or_default();
+        dioxus_html::CancelData::new(data)
     }
     fn convert_clipboard_data(&self, event: &PlatformEventData) -> dioxus_html::ClipboardData {
         let data = event
@@ -2309,8 +3238,12 @@ impl HtmlEventConverter for Converter {
             .clone();
         dioxus_html::FormData::new(data)
     }
-    fn convert_image_data(&self, _: &PlatformEventData) -> dioxus_html::ImageData {
-        not_sent("image")
+    fn convert_image_data(&self, event: &PlatformEventData) -> dioxus_html::ImageData {
+        let data = event
+            .downcast::<ImageEventData>()
+            .cloned()
+            .unwrap_or_default();
+        dioxus_html::ImageData::new(data)
     }
     fn convert_keyboard_data(&self, event: &PlatformEventData) -> KeyboardData {
         let data = event
@@ -2319,8 +3252,12 @@ impl HtmlEventConverter for Converter {
             .clone();
         KeyboardData::new(data)
     }
-    fn convert_media_data(&self, _: &PlatformEventData) -> dioxus_html::MediaData {
-        not_sent("media")
+    fn convert_media_data(&self, event: &PlatformEventData) -> dioxus_html::MediaData {
+        let data = event
+            .downcast::<MediaEventData>()
+            .cloned()
+            .unwrap_or_default();
+        dioxus_html::MediaData::new(data)
     }
     fn convert_mounted_data(&self, event: &PlatformEventData) -> MountedData {
         let data = event
@@ -2348,14 +3285,26 @@ impl HtmlEventConverter for Converter {
             .expect("every scroll event this document sends carries ScrollEventData");
         dioxus_html::ScrollData::new(data)
     }
-    fn convert_selection_data(&self, _: &PlatformEventData) -> dioxus_html::SelectionData {
-        not_sent("selection")
+    fn convert_selection_data(&self, event: &PlatformEventData) -> dioxus_html::SelectionData {
+        let data = event
+            .downcast::<SelectionEventData>()
+            .cloned()
+            .unwrap_or_default();
+        dioxus_html::SelectionData::new(data)
     }
-    fn convert_toggle_data(&self, _: &PlatformEventData) -> dioxus_html::ToggleData {
-        not_sent("toggle")
+    fn convert_toggle_data(&self, event: &PlatformEventData) -> dioxus_html::ToggleData {
+        let data = event
+            .downcast::<ToggleEventData>()
+            .cloned()
+            .unwrap_or_default();
+        dioxus_html::ToggleData::new(data)
     }
-    fn convert_touch_data(&self, _: &PlatformEventData) -> dioxus_html::TouchData {
-        not_sent("touch")
+    fn convert_touch_data(&self, event: &PlatformEventData) -> dioxus_html::TouchData {
+        let data = event
+            .downcast::<TouchEventData>()
+            .cloned()
+            .unwrap_or_default();
+        dioxus_html::TouchData::new(data)
     }
     fn convert_transition_data(&self, event: &PlatformEventData) -> TransitionData {
         let data = event
@@ -2364,8 +3313,12 @@ impl HtmlEventConverter for Converter {
             .clone();
         TransitionData::new(data)
     }
-    fn convert_visible_data(&self, _: &PlatformEventData) -> dioxus_html::VisibleData {
-        not_sent("visible")
+    fn convert_visible_data(&self, event: &PlatformEventData) -> dioxus_html::VisibleData {
+        let data = event
+            .downcast::<VisibleEventData>()
+            .cloned()
+            .unwrap_or_default();
+        dioxus_html::VisibleData::new(data)
     }
     fn convert_wheel_data(&self, event: &PlatformEventData) -> dioxus_html::WheelData {
         let data = event
@@ -2373,5 +3326,74 @@ impl HtmlEventConverter for Converter {
             .expect("every wheel event this document sends carries the pointer event data")
             .clone();
         dioxus_html::WheelData::new(data)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dioxus_html::{
+        CancelData, ImageData, MediaData, SelectionData, ToggleData, TouchData, VisibleData,
+        VisibleError,
+    };
+
+    #[test]
+    fn fr34_event_converter_converts_all_fallback_events_without_panicking() {
+        register_event_converter();
+        let empty = PlatformEventData::new(Box::new(()));
+
+        let cancel = CancelData::from(&empty);
+        assert!(cancel.downcast::<CancelEventData>().is_some());
+
+        let image = ImageData::from(&empty);
+        assert!(!image.load_error());
+
+        let media = MediaData::from(&empty);
+        assert!(media.downcast::<MediaEventData>().is_some());
+
+        let selection = SelectionData::from(&empty);
+        assert!(selection.downcast::<SelectionEventData>().is_some());
+
+        let toggle = ToggleData::from(&empty);
+        assert!(toggle.downcast::<ToggleEventData>().is_some());
+
+        let touch = TouchData::from(&empty);
+        assert!(touch.modifiers().is_empty());
+        assert!(touch.touches().is_empty());
+        assert!(touch.touches_changed().is_empty());
+        assert!(touch.target_touches().is_empty());
+
+        let visible = VisibleData::from(&empty);
+        assert!(matches!(
+            visible.is_intersecting(),
+            Err(VisibleError::NotSupported)
+        ));
+        assert!(matches!(
+            visible.get_bounding_client_rect(),
+            Err(VisibleError::NotSupported)
+        ));
+        assert!(matches!(
+            visible.get_intersection_ratio(),
+            Err(VisibleError::NotSupported)
+        ));
+        assert!(matches!(
+            visible.get_intersection_rect(),
+            Err(VisibleError::NotSupported)
+        ));
+        assert!(matches!(
+            visible.get_root_bounds(),
+            Err(VisibleError::NotSupported)
+        ));
+        assert!(matches!(
+            visible.get_time(),
+            Err(VisibleError::NotSupported)
+        ));
+    }
+
+    #[test]
+    fn fr34_event_converter_preserves_image_load_error() {
+        let event = PlatformEventData::new(Box::new(ImageEventData { load_error: true }));
+        let image = Converter.convert_image_data(&event);
+        assert!(image.load_error());
     }
 }
