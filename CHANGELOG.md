@@ -2,6 +2,60 @@
 
 ## Unreleased
 
+### HTML: a frame that restyles a few boxes builds a few entries
+
+When only styles changed since the last layout, the display list takes every entry whose
+node and the nodes around it kept their styles, and whose box sits where it was, from the
+list before, and builds only the others. Images, form controls, scroll containers, the root
+element and `<body>` are always built. The list and its diff are the ones a build from
+nothing gives. The page's runtime lends the bridge the plan where the document keeps it
+instead of copying the whole plan twice a frame. With the `frame-phases` feature,
+`HtmlDom::display_list_stats` (`frame_phases::DisplayListStats`) and `HtmlDom::plan_stats`
+say what the last build and plan did, the counters `entries_built` and `plan_nodes_placed`
+count them per frame, and `set_incremental_paint` on `HtmlDom` and `HtmlRuntime` builds
+every list and plan from nothing, for comparing the two.
+
+### HTML: a small change makes a small plan
+
+`IncrementalPlan` makes each plan from the previous one and the display list diff, placing
+again only the entries whose plan nodes can have changed, and lists the changes from what it
+placed instead of comparing the two plans. The plan and the changes are the ones
+`plan_from` and `diff` give. When it cannot show that the rest of the plan stands (entries
+added, removed, reordered or moved to another parent, a box moving to another container, a
+transform appearing or going, the canvas background, a colour resolver other than
+`LiteralColours`, or a change reaching more than about a quarter of the page), it plans from
+scratch and `PlanStats::rebuilt` says why. `HtmlDom::plan` uses it with literal colours, and
+the page hands its changes to `PlanBridge::apply_with_changes` (`HtmlDom::take_plan_changes`,
+`PlanBridge::applied_revision`). `ColourResolver::is_literal` says whether a resolver keeps
+every colour as it is.
+
+### `frame-phases`: where the Host's frame time goes
+
+A new feature, off by default, times each Host frame phase by phase: the event handler, the
+VirtualDom, style resolution, layout, the display list, the plan, encoding the records,
+closing the batch, `poll_work`, and the time spent waiting in the renderer's measure calls,
+with the measure calls, records and bytes each frame sends. The phases do not overlap, so
+they add up to no more than the whole frame. `dioxus_compose::frame_phases::take()` returns
+per-phase totals, min, max, p50, p90 and p99; `dump()` writes them as JSON to
+`DXC_FRAME_PHASES_OUT` (or standard error), and `DXC_FRAME_PHASES_EVERY=<n>` writes them
+every `n` frames without changing the application. Without the feature the module does not
+exist and nothing is timed.
+
+### HTML: `@font-face` fonts are registered and drawn
+
+A font declared with `@font-face` in any of the document's stylesheets is registered with the
+renderer once as a font asset, and text whose `font-family` names it is measured and drawn in
+it, the `::before` letters of an icon font included. A `data:` source is decoded in place;
+any other URL is asked of the application through `ResourceResolver::font`, once per
+document. Of several faces of one family, the one CSS font matching picks for the text's
+`font-style` and `font-weight` is used. Rules inside a matching `@media` block or a true
+`@supports` block count. Each document uses its own faces. Not yet: rules from an `@import`ed
+sheet (the document does not load imported CSS), `font-stretch` and `unicode-range`.
+
+`ImageResolver` is now `ResourceResolver`, since it hands over fonts as well as images;
+`HtmlConfig::images` is `HtmlConfig::resources` and `HtmlDom::set_image_resolver` is
+`HtmlDom::set_resource_resolver`.
+
 ### HTML: motion through a 3D transform is played
 
 A `transform` transition or `@keyframes` animation with a 3D keyframe goes to the renderer
@@ -22,7 +76,7 @@ it: a `cubic-bezier()` at the same points, `linear` as it is, and `steps()` as o
 An `<svg>` written in the page is drawn in its box. Its markup is registered with the
 renderer as an SVG asset, with the SVG namespace added and every `currentColor` written as
 the colour of the element that uses it, so an inline icon follows the colour of its button.
-No `ImageResolver` is involved. At most 256 inline pictures stay registered; past that the
+No `ResourceResolver` is involved. At most 256 inline pictures stay registered; past that the
 one drawn longest ago is released.
 
 ### rsx: the Switch and Checkbox properties of compose-rust 519ffede
@@ -73,7 +127,7 @@ glyph.
 
 An SVG drawn by an `<img>` takes the element's CSS `color` wherever it says
 `currentColor`, so an icon follows the colour of its button the way it does in a browser.
-`ImageResolver::svg` hands over the SVG's source (it defaults to `None`). The page registers
+`ResourceResolver::svg` hands over the SVG's source (it defaults to `None`). The page registers
 it once per colour it is drawn in, with every `currentColor` written as that colour, and a
 change of `color` draws the registration for the new one. One SVG keeps at most 16 colours
 registered: a new colour past that releases the one drawn longest ago (never one the
@@ -82,7 +136,7 @@ bound, and a released colour drawn again is registered afresh. An SVG without `c
 and an image the resolver gives no source for, is still the asset `resolve` names.
 
 Breaking: `ReplacedImage` has a new public field, `color`, the element's computed `color`,
-so code that builds a `ReplacedImage` with a struct literal must set it. `ImageResolver`
+so code that builds a `ReplacedImage` with a struct literal must set it. `ResourceResolver`
 has a new method, `svg`, with a default that returns `None`, so an existing resolver
 compiles unchanged and keeps drawing what `resolve` names.
 

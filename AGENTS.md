@@ -41,6 +41,27 @@ dioxus-compose lets Rust code author declarative UI with **Dioxus** (`dioxus-cor
 5. When a requirement's acceptance criteria are verified, update its status (`Draft` → `Agreed` → `Done`) in the same change that proves it. A status is a statement about evidence, so this one follows the evidence rather than needing to be asked for; every other edit to those documents does.
 6. Resolved open questions are removed from `PROJECT.md` and recorded as decisions in INTENT/SPEC, once the question has actually been answered by the person who asked it.
 
+## No legacy or interim code
+
+Owner, 2026-11-29: "레거시 코드들 임시로 남겨둔것들 있던데 왜 일을 그딴식으로 하는거야? 이번에 정상적으로
+바로잡도록 하고, 그딴식으로 작업하게 허용한 규정 메모리 문서 전부 리바이즈 진행해".
+
+1. **Nothing temporary merges.** No legacy, interim, transitional, compatibility or parallel code
+   path, no "kept for now", no "removed in a later PR". A migration deletes the old path in the
+   same PR that adds the new one.
+2. **Toolkit bugs are fixed in the toolkit.** A bug in compose-rust, dioxus-compose or
+   compose-multiplatform-core-extended gets an issue there and is fixed there first. No workaround
+   for it merges in the code that uses the toolkit; that PR waits for the fix or lands with the new
+   pin. When a fix ships, the code that waited is cleaned in the next PR and checked on a display
+   then, never "kept until checked".
+3. **No stand-ins for a missing part.** A screen or client whose server side is missing gets the
+   server side built (SPEC first), not a local or demo stand-in in production code.
+4. **Old data formats** are migrated once, on read, by a tested migration that has a removal
+   date in the SPEC; no field is kept only "for backwards compatibility".
+5. Plans and reviews reject any step that schedules a leftover. An existing marker of this kind
+   (`TODO(server)`, `TODO(<toolkit>#N)`, "workaround kept until", "legacy", "transitional") is a
+   bug to fix, not a convention to copy.
+
 ## Branches
 
 `develop` is where work happens. `release` and `main` are produced from it by
@@ -286,7 +307,13 @@ Not everything can be automated. IME behaviour (§6) and accessibility (§7) are
 
 Never introduce anything that violates these. If a task seems to require it, stop and ask.
 
-- **No webview**: no WKWebView, WebView2, or WebKitGTK; no Tauri or wry.
+- **No UI drawn by a webview**: the toolkit's own UI and an application's UI are never drawn
+  by WKWebView, WebView2 or WebKitGTK, and there is no Tauri, wry or JCEF. A window may
+  *contain* web content as one widget: the `webview` element over the OS webview host in
+  compose-multiplatform-core-extended, behind the cargo feature `webview`, off by default, so
+  an application that does not turn it on links no webview. The owner's words, 2026-11-27:
+  "개들 UI 구현을 웹뷰로 하면 안된다는거지 웹뷰가 없어도 된다는 말이 아니잖아", and on JCEF,
+  "그런 JCEF는 너무 무거워서 싫어".
 - **No bundled JVM**: desktop ships as a GraalVM native-image shared library, iOS as Kotlin/Native. The JVM is allowed only for the development shell.
 - **No hand-written JNI or cinterop glue**: all boundary shims are generated from the Rust schema (FR-7).
 - **Type safety on the Rust side**: schema types are defined in Rust as the single source; Kotlin types are generated.

@@ -55,7 +55,7 @@ fn config() -> HtmlConfig {
 /// Names `cat.png` as asset 7, 40 by 30.
 struct Cat;
 
-impl ImageResolver for Cat {
+impl ResourceResolver for Cat {
     fn resolve(&mut self, url: &str) -> Option<AssetId> {
         (url == "cat.png").then_some(AssetId(7))
     }
@@ -67,7 +67,7 @@ impl ImageResolver for Cat {
 
 fn config_with_cat() -> HtmlConfig {
     HtmlConfig {
-        images: Some(Box::new(Cat)),
+        resources: Some(Box::new(Cat)),
         ..config()
     }
 }

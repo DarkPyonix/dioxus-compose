@@ -163,16 +163,29 @@ impl Runtime for DioxusRuntime {
         self.finalize_frame();
     }
 
-    fn render(&mut self, _frame_time_nanos: Option<u64>) {
-        self.dom.render_immediate(&mut self.renderer);
+    fn render(&mut self, frame_time_nanos: Option<u64>) {
+        let _call = frame_call!(Render);
+        // The HTML pages this tree holds run their layout motions on the frame's time.
+        crate::html::set_frame_time(frame_time_nanos);
+        {
+            let _span = frame_phase!(VirtualDom);
+            self.dom.render_immediate(&mut self.renderer);
+        }
         self.finalize_frame();
+        crate::html::set_frame_time(None);
     }
 
     fn handle_event(&mut self, event: &HostEvent<'_>) -> Result<i64, ProtocolError> {
-        if let Some(result) = crate::html_view::route_event(event) {
-            return result;
-        }
-        deliver_event(&mut self.dom, &self.renderer, event)
+        let _call = frame_call!(Event);
+        let result = {
+            let _span = frame_phase!(EventHandler);
+            match crate::html_view::route_event(event) {
+                Some(result) => result,
+                None => deliver_event(&mut self.dom, &self.renderer, event),
+            }
+        };
+        frame_event_failed!(result);
+        result
     }
 
     fn size_token(&self, node_id: u32) -> Option<u32> {
@@ -184,6 +197,11 @@ impl Runtime for DioxusRuntime {
     }
 
     fn poll_work(&mut self, context: &mut Context<'_>) -> Poll<()> {
+        let _call = frame_call!(Poll);
+        // The Host closes the batch after this call, and this is the last place the frame
+        // can see it.
+        frame_probe_batch!(self.renderer.batch_mut());
+        let _span = frame_phase!(PollWork);
         let future = self.dom.wait_for_work();
         let mut future = pin!(future);
         let outer = future.as_mut().poll(context);

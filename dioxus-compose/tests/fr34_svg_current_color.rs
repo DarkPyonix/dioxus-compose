@@ -10,7 +10,7 @@
 use dioxus_compose::Host;
 use dioxus_compose::html::prelude::*;
 use dioxus_compose::html::{
-    AssetId, HtmlConfig, ImageResolver, ImageSize, TextMeasureRequest, TextMeasurer, TextMetrics,
+    AssetId, HtmlConfig, ImageSize, ResourceResolver, TextMeasureRequest, TextMeasurer, TextMetrics,
 };
 use dioxus_compose::prelude::WritableExt;
 use dioxus_compose::protocol::{HostEvent, Mutation, PropertyValue, decode_batch};
@@ -38,7 +38,7 @@ impl TextMeasurer for FixedAdvance {
 
 struct Icons;
 
-impl ImageResolver for Icons {
+impl ResourceResolver for Icons {
     fn resolve(&mut self, url: &str) -> Option<AssetId> {
         (url == "run.svg").then_some(UNTINTED)
     }
@@ -56,7 +56,7 @@ fn config() -> HtmlConfig {
     HtmlConfig {
         stylesheets: vec!["html, body { margin: 0; padding: 0; }".to_string()],
         measurer: Some(Box::new(FixedAdvance)),
-        images: Some(Box::new(Icons)),
+        resources: Some(Box::new(Icons)),
         ..HtmlConfig::default()
     }
 }

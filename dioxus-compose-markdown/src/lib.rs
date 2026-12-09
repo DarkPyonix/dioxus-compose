@@ -74,6 +74,8 @@ pub fn Markdown(
     #[props(default)] options: MarkdownOptions,
     expanded: Option<Signal<BTreeSet<usize>>>,
 ) -> Element {
+    // In the browser build, wakes the highlight tasks waiting for this frame.
+    highlight::resume();
     let own = use_signal(BTreeSet::new);
     let expanded = expanded.unwrap_or(own);
     view::markdown(

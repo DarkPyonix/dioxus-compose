@@ -1,0 +1,584 @@
+//! A Dioxus tree inside a compose-rust composition: the composition is written with
+//! `#[Composable]` and launched with `composition_runtime`, and `DioxusView` holds a Dioxus
+//! app in a box of it, in the same Host and the same batch.
+
+use std::cell::RefCell;
+use std::ffi::c_int;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use compose_rust::runtime::{Composable, MutableState, mutable_state_of, remember};
+use dioxus_compose::boundary::{RendererApi, install_renderer_api};
+use dioxus_compose::measure::{MEASURE_RECORD_LEN, MeasureResult, RESULT_OK};
+use dioxus_compose::prelude::*;
+use dioxus_compose::protocol::{HostEvent, Mutation, PropertyValue, decode_batch};
+use dioxus_compose::schema::{EventPayload, Modifier as Mod, PropertyKind, WidgetKind};
+use dioxus_compose::window::reset_window_size;
+use dioxus_compose::{DioxusView, composition_runtime};
+
+/// Where the nodes of Dioxus trees in a composition start, and where the widget trees of
+/// HTML pages start, which is where the Dioxus trees' range ends.
+const TREE_NODES: std::ops::Range<u32> = 0x2000_0000..0x4000_0000;
+/// Where the handlers of Dioxus trees in a composition start.
+const TREE_HANDLERS: u64 = 1 << 56;
+
+extern "C" fn never_run() -> c_int {
+    0
+}
+
+extern "C" fn no_frames() {}
+
+/// A renderer that knows every node and says each one is 10 by 10.
+unsafe extern "C" fn measure_every_node(
+    _requests: *const u8,
+    length: u32,
+    count: u32,
+    results: *mut MeasureResult,
+) -> i32 {
+    assert!(length as usize >= count as usize * MEASURE_RECORD_LEN);
+    for index in 0..count as usize {
+        // SAFETY: the caller hands room for `count` results.
+        unsafe {
+            results.add(index).write(MeasureResult {
+                width: 10.0,
+                height: 10.0,
+                status: RESULT_OK,
+                ..MeasureResult::default()
+            });
+        }
+    }
+    0
+}
+
+fn install() {
+    let _ = install_renderer_api(RendererApi {
+        run: never_run,
+        request_frame: no_frames,
+        measure: measure_every_node,
+    });
+    reset_window_size();
+}
+
+fn texts<'a>(mutations: &'a [Mutation<'a>]) -> Vec<(u32, &'a str)> {
+    mutations
+        .iter()
+        .filter_map(|mutation| match mutation {
+            Mutation::SetProp {
+                node_id,
+                property: PropertyKind::Text,
+                value: PropertyValue::String(text),
+            } => Some((*node_id, *text)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The click handlers in a batch, as `(node, handler)`.
+fn clicks(mutations: &[Mutation<'_>]) -> Vec<(u32, u64)> {
+    mutations
+        .iter()
+        .filter_map(|mutation| match mutation {
+            Mutation::SetProp {
+                node_id,
+                property: PropertyKind::OnClick,
+                value: PropertyValue::Integer(handler),
+            } => Some((*node_id, *handler as u64)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The node the composition asked to have measured: the `DioxusView`'s box.
+fn observed_box(mutations: &[Mutation<'_>]) -> Option<u32> {
+    mutations.iter().find_map(|mutation| match mutation {
+        Mutation::SetModifier {
+            node_id,
+            modifier: Mod::ObserveSize { .. },
+            ..
+        } if !TREE_NODES.contains(node_id) => Some(*node_id),
+        _ => None,
+    })
+}
+
+fn window_nodes(mutations: &[Mutation<'_>]) -> Vec<u32> {
+    mutations
+        .iter()
+        .filter_map(|mutation| match mutation {
+            Mutation::Create {
+                node_id,
+                widget: WidgetKind::Window,
+            } => Some(*node_id),
+            _ => None,
+        })
+        .collect()
+}
+
+fn resize(width_dp: f32, height_dp: f32) -> EventPayload<'static> {
+    EventPayload::WindowSizeChanged {
+        width_dp,
+        height_dp,
+        class: WindowSizeClass::from_width_dp(width_dp),
+        height_class: WindowHeightClass::from_height_dp(height_dp),
+        safe_area_leading: 0.0,
+        safe_area_top: 0.0,
+        safe_area_trailing: 0.0,
+        safe_area_bottom: 0.0,
+    }
+}
+
+mod one_tree {
+    use super::*;
+
+    pub static COMPOSED: AtomicUsize = AtomicUsize::new(0);
+
+    pub fn counter() -> Element {
+        let mut count = use_signal(|| 0_i32);
+        rsx! {
+            Column {
+                Text { text: "n: {count}" }
+                Button { text: "bump", on_click: move |_| count += 1 }
+            }
+        }
+    }
+
+    #[Composable]
+    pub fn one_tree_shell() {
+        // The `ui` macros call by bare name, and the prelude has widgets of the same names.
+        use compose_rust::ui::{Column, Text};
+        COMPOSED.fetch_add(1, Ordering::SeqCst);
+        compose_rust::ui::Column!({
+            compose_rust::ui::Text!("shell");
+            DioxusView(counter, compose_rust::ui::Modifier.fill_max_width());
+        });
+    }
+}
+
+#[test]
+fn fr55_dioxus_tree_renders_and_handles_events_under_a_composable() {
+    install();
+    let mut host = compose_rust::Host::new(composition_runtime(one_tree::one_tree_shell));
+    let first = decode_batch(host.rebuild().unwrap()).unwrap();
+
+    let host_box = observed_box(&first).expect("the DioxusView's box is not measured");
+    let root = first
+        .iter()
+        .find_map(|mutation| match mutation {
+            Mutation::Insert {
+                parent_id, node_id, ..
+            } if *parent_id == host_box => Some(*node_id),
+            _ => None,
+        })
+        .expect("the Dioxus tree was not inserted under the DioxusView's box");
+    assert!(
+        TREE_NODES.contains(&root),
+        "the tree's root {root:#x} is not in the tree's own range",
+    );
+    let texts_first = texts(&first);
+    assert!(
+        texts_first.iter().any(|(_, text)| *text == "shell"),
+        "the composition around the tree was not written: {texts_first:?}",
+    );
+    assert!(
+        texts_first
+            .iter()
+            .any(|(node, text)| *text == "n: 0" && TREE_NODES.contains(node)),
+        "the tree's text was not written in its range: {texts_first:?}",
+    );
+
+    let (button, handler) = clicks(&first)
+        .into_iter()
+        .find(|(_, handler)| *handler >= TREE_HANDLERS)
+        .expect("the tree's button has no click handler in the tree's range");
+    let composed_before = one_tree::COMPOSED.load(Ordering::SeqCst);
+    let (batch, _) = host
+        .dispatch(HostEvent::new(button, handler, EventPayload::Clicked))
+        .unwrap();
+    let after = decode_batch(batch).unwrap();
+    assert!(
+        texts(&after).iter().any(|(_, text)| *text == "n: 1"),
+        "the click did not reach the tree's handler: {after:?}",
+    );
+    assert_eq!(
+        one_tree::COMPOSED.load(Ordering::SeqCst),
+        composed_before,
+        "a change inside the tree recomposed the composition around it",
+    );
+    assert!(
+        after.iter().all(|mutation| match mutation {
+            Mutation::SetProp { node_id, .. } | Mutation::SetModifier { node_id, .. } =>
+                TREE_NODES.contains(node_id),
+            _ => true,
+        }),
+        "the click wrote to nodes outside the tree: {after:?}",
+    );
+}
+
+mod two_windows {
+    use super::*;
+
+    pub fn sized() -> Element {
+        let size = use_window_size();
+        let window = current_window().id();
+        rsx! {
+            Text { text: "w{window}: {size.width_dp}" }
+        }
+    }
+
+    #[Composable]
+    pub fn two_windows_shell() {
+        // The `ui` macros call by bare name, and the prelude has widgets of the same names.
+        use compose_rust::ui::{Text, Window};
+        compose_rust::ui::Window!(|| {}, title = "Main", {
+            compose_rust::ui::Text!("main");
+        });
+        compose_rust::ui::Window!(|| {}, title = "Editor", {
+            DioxusView(sized, compose_rust::ui::Modifier.fill_max_width());
+        });
+    }
+}
+
+#[test]
+fn fr55_dioxus_tree_reads_the_window_it_is_in() {
+    install();
+    let mut host = compose_rust::Host::new(composition_runtime(two_windows::two_windows_shell));
+    host.set_window(dioxus_compose::schema::Window::new().with_windows());
+    let first = decode_batch(host.rebuild().unwrap()).unwrap();
+    let windows = window_nodes(&first);
+    assert_eq!(windows.len(), 2, "the composition opens two windows");
+    let (main, editor) = (windows[0], windows[1]);
+    assert!(
+        texts(&first)
+            .iter()
+            .any(|(_, text)| *text == format!("w{editor}: 0")),
+        "the tree does not name the window it is in: {:?}",
+        texts(&first),
+    );
+
+    let (batch, _) = host
+        .dispatch(HostEvent::new(main, 0, resize(1200.0, 800.0)))
+        .unwrap();
+    let after_main = decode_batch(batch).unwrap();
+    assert!(
+        texts(&after_main)
+            .iter()
+            .all(|(node, _)| !TREE_NODES.contains(node)),
+        "the tree woke for the other window's size: {after_main:?}",
+    );
+
+    let (batch, _) = host
+        .dispatch(HostEvent::new(editor, 0, resize(1000.0, 700.0)))
+        .unwrap();
+    let after_editor = decode_batch(batch).unwrap();
+    assert!(
+        texts(&after_editor)
+            .iter()
+            .any(|(_, text)| *text == format!("w{editor}: 1000")),
+        "the tree did not read its own window's size: {after_editor:?}",
+    );
+}
+
+mod closing {
+    use super::*;
+
+    pub static DROPPED: AtomicUsize = AtomicUsize::new(0);
+    pub static BUILT: AtomicUsize = AtomicUsize::new(0);
+
+    thread_local! {
+        pub static OPEN: RefCell<Option<MutableState<bool>>> = const { RefCell::new(None) };
+    }
+
+    pub fn editor() -> Element {
+        use_hook(|| BUILT.fetch_add(1, Ordering::SeqCst));
+        dioxus_core::use_drop(|| {
+            DROPPED.fetch_add(1, Ordering::SeqCst);
+        });
+        rsx! {
+            Text { text: "editor" }
+        }
+    }
+
+    #[Composable]
+    pub fn closing_shell() {
+        // The `ui` macros call by bare name, and the prelude has widgets of the same names.
+        use compose_rust::ui::{Button, Window};
+        let open = remember(|| mutable_state_of(true));
+        OPEN.with(|slot| *slot.borrow_mut() = Some(open));
+        compose_rust::ui::Window!(|| {}, title = "Main", {
+            compose_rust::ui::Button!("open", move || open.set(true));
+        });
+        if open.get() {
+            compose_rust::ui::Window!(move || open.set(false), title = "Editor", {
+                DioxusView(editor, compose_rust::ui::Modifier.fill_max_width());
+            });
+        }
+    }
+}
+
+#[test]
+fn fr55_closing_the_window_frees_the_dioxus_tree() {
+    install();
+    let mut host = compose_rust::Host::new(composition_runtime(closing::closing_shell));
+    host.set_window(dioxus_compose::schema::Window::new().with_windows());
+    let first = decode_batch(host.rebuild().unwrap()).unwrap();
+    let windows = window_nodes(&first);
+    let editor = windows[1];
+    let first_root = first
+        .iter()
+        .find_map(|mutation| match mutation {
+            Mutation::Insert { node_id, .. } if TREE_NODES.contains(node_id) => Some(*node_id),
+            _ => None,
+        })
+        .expect("the editor's tree was not inserted");
+    let close = first
+        .iter()
+        .find_map(|mutation| match mutation {
+            Mutation::SetProp {
+                node_id,
+                property: PropertyKind::OnWindowCloseRequested,
+                value: PropertyValue::Integer(handler),
+            } if *node_id == editor => Some(*handler as u64),
+            _ => None,
+        })
+        .expect("the editor window has no close handler");
+    let (open_button, open_handler) = clicks(&first)[0];
+    assert_eq!(closing::BUILT.load(Ordering::SeqCst), 1);
+
+    let (batch, _) = host
+        .dispatch(HostEvent::new(
+            editor,
+            close,
+            EventPayload::WindowCloseRequested,
+        ))
+        .unwrap();
+    let closed = decode_batch(batch).unwrap();
+    assert!(
+        closed.contains(&Mutation::Remove { node_id: editor }),
+        "the editor window was not removed: {closed:?}",
+    );
+    // Effects that leave run when the frame that removed them ends.
+    let _ = host.render_frame(0).unwrap();
+    assert_eq!(
+        closing::DROPPED.load(Ordering::SeqCst),
+        1,
+        "the editor's tree was not dropped with its window",
+    );
+
+    let (batch, _) = host
+        .dispatch(HostEvent::new(
+            open_button,
+            open_handler,
+            EventPayload::Clicked,
+        ))
+        .unwrap();
+    let reopened = decode_batch(batch).unwrap();
+    assert_eq!(
+        closing::BUILT.load(Ordering::SeqCst),
+        2,
+        "opening the window again did not build a new tree",
+    );
+    assert!(
+        reopened.iter().any(|mutation| matches!(
+            mutation,
+            Mutation::Insert { node_id, .. } if TREE_NODES.contains(node_id)
+        )),
+        "the new tree was not inserted: {reopened:?}",
+    );
+    let _ = first_root;
+}
+
+mod html_inside {
+    use super::*;
+
+    thread_local! {
+        pub static LOG: RefCell<Vec<&'static str>> = const { RefCell::new(Vec::new()) };
+    }
+
+    pub mod page {
+        use super::LOG;
+        use dioxus_compose::html::prelude::*;
+
+        pub fn app() -> Element {
+            rsx! {
+                div {
+                    style: "width: 200px; height: 40px",
+                    onclick: move |_| LOG.with(|log| log.borrow_mut().push("page")),
+                    "go"
+                }
+            }
+        }
+    }
+
+    pub fn tree() -> Element {
+        rsx! {
+            Column {
+                HtmlView { app: page::app, height: 200.0 }
+            }
+        }
+    }
+
+    #[Composable]
+    pub fn html_inside_shell() {
+        DioxusView(tree, compose_rust::ui::Modifier.fill_max_width());
+    }
+}
+
+#[test]
+fn fr55_html_view_works_inside_a_dioxus_tree() {
+    install();
+    html_inside::LOG.with(|log| log.borrow_mut().clear());
+    let mut host = compose_rust::Host::new(composition_runtime(html_inside::html_inside_shell));
+    let mut mutations = decode_batch(host.rebuild().unwrap()).unwrap();
+    // The page is laid out once its box has a size, which takes a frame or two.
+    let mut click = None;
+    for _ in 0..4 {
+        click = mutations.iter().find_map(|mutation| match mutation {
+            Mutation::SetModifier {
+                node_id,
+                modifier: Mod::Clickable { handler_id },
+                ..
+            } if (1 << 40..1 << 48).contains(handler_id) => Some((*node_id, *handler_id)),
+            _ => None,
+        });
+        if click.is_some() {
+            break;
+        }
+        mutations = decode_batch(host.render_frame(0).unwrap()).unwrap();
+    }
+    let (node, handler) = click.expect("the page inside the tree drew no clickable box");
+    host.dispatch(HostEvent::new(node, handler, EventPayload::Clicked))
+        .unwrap();
+    assert_eq!(
+        html_inside::LOG.with(|log| log.borrow().clone()),
+        vec!["page"],
+        "a click on the page inside the tree did not reach its handler",
+    );
+}
+
+mod plain {
+    use super::*;
+
+    #[Composable]
+    pub fn plain_shell() {
+        // The `ui` macros call by bare name, and the prelude has widgets of the same names.
+        use compose_rust::ui::{Column, Text};
+        compose_rust::ui::Column!({
+            compose_rust::ui::Text!("plain");
+        });
+    }
+}
+
+#[test]
+fn fr55_composable_app_without_dioxus_view_unchanged() {
+    install();
+    let mut plain =
+        compose_rust::Host::new(compose_rust::runtime::recomposer_for(plain::plain_shell));
+    let expected = plain.rebuild().unwrap().to_vec();
+    let mut wrapped = compose_rust::Host::new(composition_runtime(plain::plain_shell));
+    let actual = wrapped.rebuild().unwrap().to_vec();
+    assert_eq!(
+        actual, expected,
+        "a composition with no DioxusView wrote different bytes under the composition runtime",
+    );
+}
+
+mod two_pages {
+    use super::*;
+
+    thread_local! {
+        /// The window each page named, as it drew and as its click handler ran.
+        pub static DREW: RefCell<Vec<u32>> = const { RefCell::new(Vec::new()) };
+        pub static CLICKED: RefCell<Vec<u32>> = const { RefCell::new(Vec::new()) };
+    }
+
+    pub mod page {
+        use super::{CLICKED, DREW};
+        use dioxus_compose::html::prelude::*;
+
+        pub fn app() -> Element {
+            let window = dioxus_compose::current_window().id();
+            DREW.with(|drew| drew.borrow_mut().push(window));
+            rsx! {
+                div {
+                    style: "width: 200px; height: 40px",
+                    onclick: move |_| {
+                        let window = dioxus_compose::current_window().id();
+                        CLICKED.with(|clicked| clicked.borrow_mut().push(window));
+                    },
+                    "go"
+                }
+            }
+        }
+    }
+
+    pub fn tree() -> Element {
+        rsx! {
+            Column {
+                HtmlView { app: page::app, height: 200.0 }
+            }
+        }
+    }
+
+    #[Composable]
+    pub fn two_pages_shell() {
+        // The `ui` macros call by bare name, and the prelude has widgets of the same names.
+        use compose_rust::ui::Window;
+        compose_rust::ui::Window!(|| {}, title = "First", {
+            DioxusView(tree, compose_rust::ui::Modifier.fill_max_width());
+        });
+        compose_rust::ui::Window!(|| {}, title = "Second", {
+            DioxusView(tree, compose_rust::ui::Modifier.fill_max_width());
+        });
+    }
+}
+
+/// Two windows each hold a Dioxus tree with an HTML page in it, as two editor windows of one
+/// application do. Each page, as it draws and in its handlers, is in its own window.
+#[test]
+fn fr55_html_view_inside_a_dioxus_tree_reads_the_window_it_is_in() {
+    install();
+    two_pages::DREW.with(|drew| drew.borrow_mut().clear());
+    two_pages::CLICKED.with(|clicked| clicked.borrow_mut().clear());
+    let mut host = compose_rust::Host::new(composition_runtime(two_pages::two_pages_shell));
+    host.set_window(dioxus_compose::schema::Window::new().with_windows());
+    let mut mutations = decode_batch(host.rebuild().unwrap()).unwrap();
+    let windows = window_nodes(&mutations);
+    assert_eq!(windows.len(), 2, "the composition opens two windows");
+    let mut both: Vec<u32> = windows.clone();
+    both.sort_unstable();
+
+    let mut seen_clicks: Vec<(u32, u64)> = Vec::new();
+    for _ in 0..6 {
+        for mutation in &mutations {
+            if let Mutation::SetModifier {
+                node_id,
+                modifier: Mod::Clickable { handler_id },
+                ..
+            } = mutation
+                && (1 << 40..1 << 48).contains(handler_id)
+                && !seen_clicks.iter().any(|(_, h)| h == handler_id)
+            {
+                seen_clicks.push((*node_id, *handler_id));
+            }
+        }
+        if seen_clicks.len() == 2 {
+            break;
+        }
+        mutations = decode_batch(host.render_frame(0).unwrap()).unwrap();
+    }
+
+    let mut drew = two_pages::DREW.with(|drew| drew.borrow().clone());
+    drew.sort_unstable();
+    drew.dedup();
+    assert_eq!(drew, both, "each page must draw in its own window");
+
+    assert_eq!(seen_clicks.len(), 2, "both pages draw a clickable box");
+    for (node, handler) in seen_clicks {
+        host.dispatch(HostEvent::new(node, handler, EventPayload::Clicked))
+            .unwrap();
+    }
+    let mut clicked = two_pages::CLICKED.with(|clicked| clicked.borrow().clone());
+    clicked.sort_unstable();
+    assert_eq!(
+        clicked, both,
+        "each page's handler must run in its own window"
+    );
+}
