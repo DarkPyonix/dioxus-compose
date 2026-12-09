@@ -15,8 +15,8 @@ use dioxus_compose::html::prelude::dioxus_elements::point_interaction::Modifiers
 use dioxus_compose::html::prelude::*;
 use dioxus_compose::html::{
     HtmlConfig, HtmlDom, KeyInput, LiteralColours, OverflowWrap, PlanBridge, RendererMeasurer,
-    TextLineHeight, TextMeasureRequest, TextMeasurer, TextMetrics, TextStyle, TextWhiteSpace,
-    WidthConstraint, WordBreak,
+    TextInputPhase, TextLineHeight, TextMeasureRequest, TextMeasurer, TextMetrics, TextStyle,
+    TextWhiteSpace, WidthConstraint, WordBreak,
 };
 use dioxus_compose::measure::{
     MEASURE_RECORD_LEN, MEASURE_TEXT, MeasureResult, RESULT_OK, RESULT_UNKNOWN_NODE,
@@ -973,5 +973,358 @@ fn fr34_5_composition_events_reach_focused_element() {
             "update:하".to_string(),
             "end:한".to_string()
         ]
+    );
+}
+
+thread_local! {
+    static BOX_LOG: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    static BOX_SHOWN: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+    static BOX_LISTENS: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+}
+
+fn box_log(entry: String) {
+    BOX_LOG.with(|log| log.borrow_mut().push(entry));
+}
+
+fn take_box_log() -> Vec<String> {
+    BOX_LOG.with(|log| std::mem::take(&mut *log.borrow_mut()))
+}
+
+/// A page that draws its own text in a focusable box, the way a terminal does, among
+/// elements that miss one of the two things that make a box take text input.
+fn composing_page() -> Element {
+    let shown = BOX_SHOWN.with(std::cell::Cell::get);
+    rsx! {
+        div {
+            id: "outer",
+            oncompositionend: move |evt| box_log(format!("outer end:{}", evt.data().data())),
+            onkeydown: move |evt| box_log(format!("down:{}", evt.is_composing())),
+            onkeyup: move |evt| box_log(format!("up:{}", evt.is_composing())),
+            if shown {
+                div {
+                    id: "terminal",
+                    tabindex: "0",
+                    style: "width: 200px; height: 40px",
+                    oncompositionstart: move |evt| box_log(format!("start:{}", evt.data().data())),
+                    oncompositionupdate: move |evt| box_log(format!("update:{}", evt.data().data())),
+                    oncompositionend: move |evt| box_log(format!("end:{}", evt.data().data())),
+                    oninput: move |evt| box_log(format!("input:{}", evt.value())),
+                }
+            }
+            div {
+                id: "scripted",
+                tabindex: "-1",
+                oncompositionupdate: move |evt| box_log(format!("scripted update:{}", evt.data().data())),
+            }
+            div { id: "plain", tabindex: "0", "Focusable, no composition listener" }
+            div {
+                id: "untabbed",
+                oncompositionupdate: move |evt| box_log(format!("untabbed update:{}", evt.data().data())),
+                oninput: move |evt| box_log(format!("untabbed input:{}", evt.value())),
+            }
+            input {
+                id: "field",
+                tabindex: "0",
+                oncompositionstart: move |evt| box_log(format!("field start:{}", evt.data().data())),
+            }
+        }
+    }
+}
+
+/// The same box with and without a composition listener, as `BOX_LISTENS` says.
+fn toggled_listener() -> Element {
+    if BOX_LISTENS.with(std::cell::Cell::get) {
+        rsx! {
+            div {
+                id: "terminal",
+                tabindex: "0",
+                oncompositionend: move |evt| box_log(format!("end:{}", evt.data().data())),
+            }
+        }
+    } else {
+        rsx! {
+            div { id: "terminal", tabindex: "0" }
+        }
+    }
+}
+
+fn composing_dom() -> HtmlDom {
+    take_box_log();
+    BOX_SHOWN.with(|shown| shown.set(true));
+    let mut dom = HtmlDom::new(composing_page);
+    dom.layout(400.0, 300.0, 1.0);
+    dom
+}
+
+fn character(c: &str) -> KeyInput {
+    KeyInput::new(
+        Key::Character(c.to_string()),
+        Code::KeyA,
+        Modifiers::empty(),
+    )
+}
+
+#[test]
+fn fr34_5_focusable_box_with_composition_listener_is_a_text_input_target() {
+    use dioxus_compose::html::ClickTargets;
+
+    let dom = composing_dom();
+    let terminal = dom.element_by_id("terminal").unwrap();
+    let scripted = dom.element_by_id("scripted").unwrap();
+    assert!(
+        dom.takes_text_input(terminal),
+        "a box with tabindex and composition listeners takes text input"
+    );
+    assert!(
+        dom.takes_text_input(scripted),
+        "tabindex=-1 still makes a box focusable, so it takes text input too"
+    );
+    assert!(
+        ClickTargets::takes_text_input(&dom, terminal),
+        "the bridge is told the same thing the document says"
+    );
+
+    // The mark follows the listener: it appears with it and goes away with it.
+    take_box_log();
+    BOX_LISTENS.with(|listens| listens.set(true));
+    let mut dom = HtmlDom::new(toggled_listener);
+    dom.layout(400.0, 300.0, 1.0);
+    let terminal = dom.element_by_id("terminal").unwrap();
+    assert!(dom.takes_text_input(terminal));
+
+    BOX_LISTENS.with(|listens| listens.set(false));
+    dom.virtual_dom_mut().mark_dirty(dioxus_core::ScopeId::APP);
+    dom.render();
+    dom.layout(400.0, 300.0, 1.0);
+    let terminal = dom.element_by_id("terminal").unwrap();
+    assert!(
+        !dom.takes_text_input(terminal),
+        "without its composition listener the box takes no text input"
+    );
+
+    BOX_LISTENS.with(|listens| listens.set(true));
+    dom.virtual_dom_mut().mark_dirty(dioxus_core::ScopeId::APP);
+    dom.render();
+    dom.layout(400.0, 300.0, 1.0);
+    let terminal = dom.element_by_id("terminal").unwrap();
+    assert!(
+        dom.takes_text_input(terminal),
+        "the listener came back, and so does the mark"
+    );
+}
+
+#[test]
+fn fr34_5_box_without_composition_listener_or_tabindex_is_not_a_text_input_target() {
+    let mut dom = composing_dom();
+    let plain = dom.element_by_id("plain").unwrap();
+    let untabbed = dom.element_by_id("untabbed").unwrap();
+    let field = dom.element_by_id("field").unwrap();
+    let outer = dom.element_by_id("outer").unwrap();
+    assert!(
+        !dom.takes_text_input(plain),
+        "focusable, but nothing listens for composition"
+    );
+    assert!(
+        !dom.takes_text_input(untabbed),
+        "listens for composition, but cannot be focused"
+    );
+    assert!(
+        !dom.takes_text_input(outer),
+        "listens for compositionend, but has no tabindex"
+    );
+    assert!(
+        !dom.takes_text_input(field),
+        "a field runs its own input method"
+    );
+
+    // Neither gets composition events or committed text from a box report.
+    for node in [plain, untabbed, field] {
+        dom.focus(node);
+        assert_eq!(dom.text_input(node, TextInputPhase::Start, ""), None);
+        assert_eq!(dom.text_input(node, TextInputPhase::Update, "하"), None);
+        assert_eq!(dom.text_input(node, TextInputPhase::End, "한"), None);
+        assert_eq!(dom.text_input(node, TextInputPhase::Commit, "a"), None);
+        assert_eq!(dom.text_input_composing(), None);
+    }
+    assert_eq!(take_box_log(), Vec::<String>::new());
+}
+
+#[test]
+fn fr34_5_box_composition_events_reach_the_element_with_the_composed_text() {
+    let mut dom = composing_dom();
+    let terminal = dom.element_by_id("terminal").unwrap();
+    dom.focus(terminal);
+
+    assert_eq!(
+        dom.text_input(terminal, TextInputPhase::Start, ""),
+        Some(terminal)
+    );
+    assert_eq!(dom.text_input_composing(), Some(terminal));
+    dom.text_input(terminal, TextInputPhase::Update, "ㅎ");
+    dom.text_input(terminal, TextInputPhase::Update, "하");
+    dom.text_input(terminal, TextInputPhase::Update, "한");
+    dom.text_input(terminal, TextInputPhase::End, "한");
+    assert_eq!(dom.text_input_composing(), None);
+    assert_eq!(
+        take_box_log(),
+        vec![
+            "start:".to_string(),
+            "update:ㅎ".to_string(),
+            "update:하".to_string(),
+            "update:한".to_string(),
+            "end:한".to_string(),
+            "outer end:한".to_string(),
+        ],
+        "each phase reaches the box with the text being composed, and bubbles"
+    );
+
+    // A cancelled composition ends with nothing committed.
+    dom.text_input(terminal, TextInputPhase::Start, "");
+    dom.text_input(terminal, TextInputPhase::Update, "ㄱ");
+    dom.text_input(terminal, TextInputPhase::End, "");
+    assert_eq!(
+        take_box_log(),
+        vec![
+            "start:".to_string(),
+            "update:ㄱ".to_string(),
+            "end:".to_string(),
+            "outer end:".to_string(),
+        ]
+    );
+
+    // An update the start of which was not heard still opens with a start.
+    dom.text_input(terminal, TextInputPhase::Update, "ㅂ");
+    assert_eq!(dom.text_input_composing(), Some(terminal));
+    dom.text_input(terminal, TextInputPhase::End, "ㅂ");
+    assert_eq!(
+        take_box_log(),
+        vec![
+            "start:".to_string(),
+            "update:ㅂ".to_string(),
+            "end:ㅂ".to_string(),
+            "outer end:ㅂ".to_string(),
+        ]
+    );
+
+    // A box focused with tabindex=-1 composes the same way.
+    let scripted = dom.element_by_id("scripted").unwrap();
+    dom.focus(scripted);
+    assert_eq!(
+        dom.text_input(scripted, TextInputPhase::Update, "가"),
+        Some(scripted)
+    );
+    dom.text_input(scripted, TextInputPhase::End, "가");
+    assert_eq!(
+        take_box_log(),
+        vec!["scripted update:가".to_string(), "outer end:가".to_string()]
+    );
+}
+
+#[test]
+fn fr34_5_box_commit_without_composition_arrives_as_input() {
+    let mut dom = composing_dom();
+    let terminal = dom.element_by_id("terminal").unwrap();
+    dom.focus(terminal);
+
+    assert_eq!(
+        dom.text_input(terminal, TextInputPhase::Commit, "a"),
+        Some(terminal)
+    );
+    // Nothing is kept: the next commit carries only its own text.
+    dom.text_input(terminal, TextInputPhase::Commit, "b");
+    assert_eq!(
+        take_box_log(),
+        vec!["input:a".to_string(), "input:b".to_string()],
+        "committed text reaches the box as input, with no composition events"
+    );
+    assert_eq!(dom.text_input_composing(), None);
+}
+
+#[test]
+fn fr34_5_box_keys_are_composing_during_box_composition() {
+    let mut dom = composing_dom();
+    let terminal = dom.element_by_id("terminal").unwrap();
+    let plain = dom.element_by_id("plain").unwrap();
+    dom.focus(terminal);
+
+    dom.key_down_input(None, &character("a"));
+    dom.text_input(terminal, TextInputPhase::Start, "");
+    dom.key_down_input(None, &character("g"));
+    dom.key_up_input(None, &character("g"));
+    dom.text_input(terminal, TextInputPhase::Update, "ㅎ");
+    dom.text_input(terminal, TextInputPhase::End, "ㅎ");
+    dom.key_down_input(None, &character("b"));
+    assert_eq!(
+        take_box_log(),
+        vec![
+            "down:false".to_string(),
+            "start:".to_string(),
+            "down:true".to_string(),
+            "up:true".to_string(),
+            "update:ㅎ".to_string(),
+            "end:ㅎ".to_string(),
+            "outer end:ㅎ".to_string(),
+            "down:false".to_string(),
+        ],
+        "keys carry is_composing from the start of the box's composition to its end"
+    );
+
+    // Losing the focus ends the composition for the keys that follow.
+    dom.text_input(terminal, TextInputPhase::Start, "");
+    dom.focus(plain);
+    assert_eq!(dom.text_input_composing(), None);
+    dom.key_down_input(None, &character("c"));
+    dom.focus(terminal);
+    dom.text_input(terminal, TextInputPhase::Start, "");
+    dom.blur(terminal);
+    assert_eq!(dom.text_input_composing(), None);
+    dom.key_down_input(Some(terminal), &character("d"));
+    assert_eq!(
+        take_box_log(),
+        vec![
+            "start:".to_string(),
+            "down:false".to_string(),
+            "start:".to_string(),
+            "down:false".to_string(),
+        ]
+    );
+}
+
+#[test]
+fn fr34_5_box_composition_state_is_dropped_with_the_node() {
+    let mut dom = composing_dom();
+    let terminal = dom.element_by_id("terminal").unwrap();
+    let outer = dom.element_by_id("outer").unwrap();
+    dom.focus(terminal);
+    dom.text_input(terminal, TextInputPhase::Start, "");
+    dom.text_input(terminal, TextInputPhase::Update, "ㅎ");
+    assert_eq!(dom.text_input_composing(), Some(terminal));
+
+    BOX_SHOWN.with(|shown| shown.set(false));
+    dom.virtual_dom_mut().mark_dirty(dioxus_core::ScopeId::APP);
+    dom.render();
+    dom.layout(400.0, 300.0, 1.0);
+    assert_eq!(dom.element_by_id("terminal"), None);
+    assert_eq!(
+        dom.text_input_composing(),
+        None,
+        "the composition went with its box"
+    );
+    take_box_log();
+    dom.key_down_input(Some(outer), &character("a"));
+    assert_eq!(take_box_log(), vec!["down:false".to_string()]);
+
+    // A box in its place, whatever id it is given, starts with no composition.
+    BOX_SHOWN.with(|shown| shown.set(true));
+    dom.virtual_dom_mut().mark_dirty(dioxus_core::ScopeId::APP);
+    dom.render();
+    dom.layout(400.0, 300.0, 1.0);
+    let terminal = dom.element_by_id("terminal").unwrap();
+    assert_eq!(dom.text_input_composing(), None);
+    dom.focus(terminal);
+    dom.text_input(terminal, TextInputPhase::Update, "하");
+    assert_eq!(
+        take_box_log(),
+        vec!["start:".to_string(), "update:하".to_string()]
     );
 }
