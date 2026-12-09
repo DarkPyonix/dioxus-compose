@@ -300,8 +300,8 @@ else
 fi
 } | tee "$results/comparison.txt"
 echo
-echo "NFR-9's budget is p99 within +10% of the Compose baseline. The CPU columns show the"
-echo "overhead while both keep up with the turn, when the p99s cannot."
+echo "The budget: dioxus-compose's p99 frame time stays within +10% of the Compose baseline's."
+echo "The CPU columns show the overhead while both keep up with the turn, when the p99s cannot."
 echo "Results: $results"
 
 exit "$failed"
