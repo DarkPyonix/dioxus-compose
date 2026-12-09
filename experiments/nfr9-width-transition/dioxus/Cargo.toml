@@ -1,4 +1,4 @@
-# The dioxus-compose half of the NFR-9 width transition comparison. See ../README.md.
+# The dioxus-compose half of the width transition frame-time comparison. See ../README.md.
 #
 # A package of its own rather than a member of the repository's workspace: nothing outside
 # experiments/ may depend on an experiment, and the empty [workspace] table below keeps the

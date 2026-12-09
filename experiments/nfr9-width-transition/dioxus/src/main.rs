@@ -369,7 +369,7 @@ fn main() {
     dioxus_compose::LaunchBuilder::new()
         .with_window(
             dioxus_compose::schema::Window::new()
-                .with_title("NFR-9 dioxus-compose")
+                .with_title("Width transition: dioxus-compose")
                 .with_size(WINDOW_WIDTH, WINDOW_HEIGHT),
         )
         .with_html(config)

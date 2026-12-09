@@ -1,4 +1,4 @@
-// The pure Compose baseline for the NFR-9 width transition comparison: the page of
+// The pure Compose baseline for the frame-time comparison of a width transition: the page of
 // `fr34_html_frame/ticked_width_transition_300_rows` (dioxus-compose/benches/html_frame.rs)
 // written directly in Compose, in the same Kotlin/Native AppKit window the compose-rust
 // macOS renderer draws in, with the bar's width animated by Compose.
@@ -105,7 +105,7 @@ fun main() {
     application.setActivationPolicy(NSApplicationActivationPolicy.NSApplicationActivationPolicyRegular)
     if (pacing != "renderer" && pacing != "turn") fail("NFR9_PACING is `$pacing`; expected `renderer` or `turn`")
     val window = MacosWindow(
-        name = "NFR-9 Compose",
+        name = "Width transition: Compose",
         width = WINDOW_WIDTH,
         height = WINDOW_HEIGHT,
     )
