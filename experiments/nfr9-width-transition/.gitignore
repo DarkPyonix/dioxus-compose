@@ -1,0 +1,9 @@
+build/
+.kotlin/
+.amper/
+/compose/kotlin
+/dioxus/Cargo.lock
+results/profile/*.trace/
+results/profile/*.trace
+results/profile/*-time-profile.xml
+__pycache__/

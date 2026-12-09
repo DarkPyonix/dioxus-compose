@@ -1,0 +1,82 @@
+top 70 inclusive Kotlin/Rust symbols (ms/frame):
+    0.803  kfun:#main
+    0.423  kfun:androidx.compose.ui.node.NodeCoordinator#draw
+    0.423  kfun:androidx.compose.ui.node.NodeCoordinator#performDraw
+    0.422  kfun:androidx.compose.ui.node.LayoutModifierNodeCoordinator#performDraw
+    0.391  kfun:org.thisisthepy.compose.window.macos.MacosWindow#pumpHost
+    0.382  kfun:org.thisisthepy.compose.window.scene.ComposeWindowHost.turnOnce#internal
+    0.378  kfun:kotlin.Function0#invoke
+    0.364  kfun:org.thisisthepy.compose.window.WindowFrames#draw
+    0.360  kfun:androidx.compose.ui.node.OwnedLayer#updateDisplayList
+    0.360  kfun:androidx.compose.ui.platform.GraphicsLayerOwnerLayer#updateDisplayList
+    0.346  kfun:androidx.compose.ui.node.NodeCoordinator.NodeCoordinator$drawBlock$drawBlockCallToDrawModifiers$1.invoke#internal
+    0.313  kfun:org.thisisthepy.compose.window.scene.ComposeWindowHost.paint#internal
+    0.283  kfun:org.thisisthepy.compose.window.macos.MacosWindow.MacosWindow$5.MacosWindow$5$updateLayer$drew$$FUNCTION_REFERENCE_FOR$paintFrame$4.invo
+    0.282  kfun:org.thisisthepy.compose.window.scene.ComposeWindowHost#renderTo
+    0.256  kfun:androidx.compose.ui.node.DrawModifierNode#draw__at__androidx.compose.ui.graphics.drawscope.ContentDrawScope
+    0.223  kfun:androidx.compose.foundation.BackgroundNode.draw#internal
+    0.090  kfun:kotlin.Function1#invoke
+    0.086  kfun:androidx.compose.ui.graphics.Canvas#translate
+    0.083  kfun:androidx.compose.ui.graphics.SkiaBackedCanvas#translate
+    0.078  kfun:androidx.compose.ui.text.Paragraph#paint$default
+    0.077  kfun:androidx.compose.ui.node.RootNodeOwner.OwnedLayerManagerImpl.draw#internal
+    0.076  kfun:org.jetbrains.skiko.node.RenderNode#drawInto
+    0.072  kfun:androidx.compose.ui.text.SkiaParagraph#paint
+    0.069  kfun:androidx.compose.ui.scene.BaseComposeScene#doMeasureAndLayout
+    0.069  kfun:androidx.compose.ui.node.RootNodeOwner#measureAndLayout
+    0.068  kfun:org.jetbrains.skia.DirectContext#flushAndSubmit
+    0.067  kfun:org.jetbrains.skia.paragraph.Paragraph#paint
+    0.066  kfun:androidx.compose.runtime.BroadcastFrameClock#sendFrame
+    0.053  kfun:androidx.compose.runtime.SnapshotMutableStateImpl#<get-value>
+    0.039  kfun:kotlin.collections.ArrayList#<init>
+    0.039  kfun:kotlin.coroutines.native.internal.BaseContinuationImpl#invokeSuspend
+    0.035  kfun:org.jetbrains.skia.DirectContext#flushAndSubmit$default
+    0.033  kfun:org.jetbrains.skia.Surface#flushAndSubmit
+    0.033  kfun:androidx.compose.foundation.BackgroundNode.drawRect#internal
+    0.032  kfun:androidx.compose.ui.spatial.RectManager#dispatchCallbacks
+    0.031  kfun:kotlinx.coroutines.Job#cancel$default
+    0.031  kfun:androidx.compose.ui.node.LayoutNode#remeasure
+    0.031  kfun:androidx.compose.ui.node.LayoutNode#remeasure$default
+    0.031  kfun:kotlinx.coroutines#resume__at__kotlinx.coroutines.DispatchedTask<0:0>
+    0.031  kfun:kotlin.Function2#invoke
+    0.029  kfun:androidx.compose.ui.graphics.drawscope.DrawScope#drawRect
+    0.028  kfun:androidx.compose.ui.node.LayoutModifierNode#measure__at__androidx.compose.ui.layout.MeasureScope
+    0.028  kfun:androidx.compose.ui.layout.Measurable#measure
+    0.028  kfun:androidx.compose.ui.node.MeasurePassDelegate.MeasurePassDelegate$1.invoke#internal
+    0.027  kfun:kotlinx.coroutines.JobSupport#cancelInternal
+    0.026  kfun:kotlinx.coroutines.JobSupport.tryMakeCancelling#internal
+    0.025  kfun:kotlinx.coroutines.JobNode#invoke
+    0.025  kfun:androidx.compose.ui.node.NodeCoordinator.drawContainedDrawModifiers#internal
+    0.025  kfun:kotlinx.coroutines.CancellableContinuationImpl#cancel
+    0.023  kfun:androidx.compose.ui.graphics.Canvas#drawRect
+    0.022  kfun:androidx.compose.ui.graphics.SkiaBackedCanvas#drawRect
+    0.022  kfun:androidx.compose.foundation.text.modifiers#inheritedTextStyle__at__androidx.compose.ui.node.DelegatableNode
+    0.019  kfun:kotlin#throwOnFailure__at__kotlin.Result<*>
+    0.019  kfun:androidx.compose.ui.node.NodeCoordinator#onMeasureResultChanged
+    0.018  kfun:org.thisisthepy.compose.window.scene.WindowSurface#begin
+    0.018  kfun:androidx.compose.animation.core.animate$6.invoke#internal
+    0.017  kfun:org.thisisthepy.compose.window.macos.MetalWindowSurface#begin
+    0.017  kfun:org.thisisthepy.compose.window.macos.MacosWindowPlatform#caption
+    0.016  kfun:androidx.compose.ui.graphics.SkiaBackedPaint#<set-alphaMultiplier>
+    0.015  kfun:androidx.compose.ui.graphics.Canvas#restore
+    0.015  kfun:androidx.compose.ui.layout.MeasurePolicy#measure__at__androidx.compose.ui.layout.MeasureScope
+    0.015  kfun:androidx.compose.ui.graphics.SkiaBackedCanvas#restore
+    0.015  kfun:androidx.compose.runtime.ControlledComposition#recompose
+    0.015  kfun:androidx.compose.runtime.GapComposer#recompose
+    0.014  kfun:androidx.compose.runtime.snapshots.SnapshotStateObserver.ObservedScopeMap.recordRead#internal
+    0.014  kfun:org.jetbrains.skia.impl.InteropScope#release
+    0.013  kfun:androidx.compose.runtime.snapshots.SnapshotStateObserver.ObservedScopeMap.recordRead#internal.115
+    0.013  kfun:androidx.compose.foundation.layout#measure$default__at__androidx.compose.foundation.layout.RowColumnMeasurePolicy
+    0.013  kfun:androidx.compose.ui.platform.GlobalSnapshotManager.GlobalSnapshotManager$ensureStarted$2.invoke#internal
+    0.013  kfun:androidx.compose.runtime.snapshots#readable__at__0:0
+
+concerns, inclusive (ms/frame):
+    0.000 (outside render_frame   0.000)  semantics/accessibility
+    0.028 (outside render_frame   0.028)  Recomposer/recompose
+    0.000 (outside render_frame   0.000)  compose-rust applying records (interpreter/apply)
+    0.069 (outside render_frame   0.069)  MeasureAndLayoutDelegate/remeasure
+    0.569 (outside render_frame   0.569)  draw
+    0.382 (outside render_frame   0.382)  snapshot observer
+    0.078 (outside render_frame   0.078)  text layout (paragraph)
+    0.024 (outside render_frame   0.024)  GC/alloc on main
+    0.000 (outside render_frame   0.000)  render_frame

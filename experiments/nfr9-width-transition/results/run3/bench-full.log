@@ -1,0 +1,131 @@
+   Compiling zerocopy v0.8.57
+   Compiling zerocopy-derive v0.8.57
+   Compiling zmij v1.0.23
+   Compiling serde_json v1.0.151
+   Compiling clap_lex v1.1.1
+   Compiling regex-syntax v0.8.11
+   Compiling half v2.7.1
+   Compiling anstyle v1.0.14
+   Compiling memchr v2.8.3
+   Compiling ciborium-io v0.2.2
+   Compiling plotters-backend v0.3.7
+   Compiling plotters-svg v0.3.7
+   Compiling ciborium-ll v0.2.2
+   Compiling blitz-dom v0.2.4 (/Volumes/macMini/darkpyonix/dioxus-compose/.claude/worktrees/nfr9/.scratch/patched/blitz-dom-0.2.4)
+warning: value assigned to `*anonymous_block_id` is never read
+   --> .scratch/patched/blitz-dom-0.2.4/src/layout/construct.rs:521:21
+    |
+521 |                     *anonymous_block_id = None;
+    |                     ^^^^^^^^^^^^^^^^^^^^^^^^^^ this value is reassigned later and never used
+...
+525 |             *anonymous_block_id = None;
+    |             -------------------------- `*anonymous_block_id` is overwritten here before the previous value is read
+    |
+    = note: `#[warn(unused_assignments)]` (part of `#[warn(unused)]`) on by default
+
+   Compiling clap_builder v4.6.7
+   Compiling regex-automata v0.4.18
+   Compiling itertools v0.13.0
+   Compiling same-file v1.0.6
+   Compiling cast v0.3.0
+   Compiling criterion-plot v0.6.0
+   Compiling walkdir v2.5.0
+   Compiling blitz-html v0.2.0
+   Compiling regex v1.13.1
+   Compiling clap v4.6.7
+   Compiling tinytemplate v1.2.1
+   Compiling ciborium v0.2.2
+   Compiling plotters v0.3.7
+   Compiling oorandom v11.1.5
+   Compiling anes v0.1.6
+   Compiling criterion v0.7.0
+warning: `blitz-dom` (lib) generated 1 warning
+   Compiling dioxus-compose v0.0.1 (/Volumes/macMini/darkpyonix/dioxus-compose/.claude/worktrees/nfr9/dioxus-compose)
+    Finished `bench` profile [optimized] target(s) in 1m 14s
+     Running benches/html_frame.rs (target/nfr9-width-transition/release/deps/html_frame-489cc28e8cb93fbf)
+Gnuplot not found, using plotters backend
+html_frame steady_activitybar: one frame sends 0 of 52 display list entries, 0 removed, order changed: false, 0 plan changes
+html_frame steady_sidebar: one frame sends 0 of 194 display list entries, 0 removed, order changed: false, 0 plan changes
+html_frame steady_tabs: one frame sends 0 of 127 display list entries, 0 removed, order changed: false, 0 plan changes
+html_frame background_change_300_rows: one frame sends 1 of 303 display list entries, 0 removed, order changed: false, 1 plan changes
+html_frame ticked_width_transition_300_rows: one frame sends 2 of 306 display list entries, 0 removed, order changed: false, 2 plan changes
+Benchmarking fr34_html_frame/ticked_width_transition_300_rows/layout
+Benchmarking fr34_html_frame/ticked_width_transition_300_rows/layout: Warming up for 1.0000 s
+Benchmarking fr34_html_frame/ticked_width_transition_300_rows/layout: Collecting 20 samples in estimated 5.2317 s (4410 iterations)
+Benchmarking fr34_html_frame/ticked_width_transition_300_rows/layout: Analyzing
+fr34_html_frame/ticked_width_transition_300_rows/layout
+                        time:   [414.54 µs 421.97 µs 430.51 µs]
+Benchmarking fr34_html_frame/ticked_width_transition_300_rows/display_list_diff
+Benchmarking fr34_html_frame/ticked_width_transition_300_rows/display_list_diff: Warming up for 1.0000 s
+Benchmarking fr34_html_frame/ticked_width_transition_300_rows/display_list_diff: Collecting 20 samples in estimated 5.0001 s (4200 iterations)
+Benchmarking fr34_html_frame/ticked_width_transition_300_rows/display_list_diff: Analyzing
+fr34_html_frame/ticked_width_transition_300_rows/display_list_diff
+                        time:   [35.684 µs 36.007 µs 36.426 µs]
+Benchmarking fr34_html_frame/ticked_width_transition_300_rows/plan
+Benchmarking fr34_html_frame/ticked_width_transition_300_rows/plan: Warming up for 1.0000 s
+Benchmarking fr34_html_frame/ticked_width_transition_300_rows/plan: Collecting 20 samples in estimated 5.0275 s (4200 iterations)
+Benchmarking fr34_html_frame/ticked_width_transition_300_rows/plan: Analyzing
+fr34_html_frame/ticked_width_transition_300_rows/plan
+                        time:   [239.48 µs 241.05 µs 242.41 µs]
+Found 1 outliers among 20 measurements (5.00%)
+  1 (5.00%) high mild
+Benchmarking fr34_html_frame/ticked_width_transition_300_rows/plan_diff
+Benchmarking fr34_html_frame/ticked_width_transition_300_rows/plan_diff: Warming up for 1.0000 s
+Benchmarking fr34_html_frame/ticked_width_transition_300_rows/plan_diff: Collecting 20 samples in estimated 5.0793 s (4200 iterations)
+Benchmarking fr34_html_frame/ticked_width_transition_300_rows/plan_diff: Analyzing
+fr34_html_frame/ticked_width_transition_300_rows/plan_diff
+                        time:   [363.03 µs 364.31 µs 365.75 µs]
+Benchmarking fr34_html_frame/ticked_width_transition_300_rows/total
+Benchmarking fr34_html_frame/ticked_width_transition_300_rows/total: Warming up for 1.0000 s
+Benchmarking fr34_html_frame/ticked_width_transition_300_rows/total: Collecting 20 samples in estimated 5.0409 s (4200 iterations)
+Benchmarking fr34_html_frame/ticked_width_transition_300_rows/total: Analyzing
+fr34_html_frame/ticked_width_transition_300_rows/total
+                        time:   [1.0991 ms 1.1118 ms 1.1256 ms]
+
+html_frame viewport_resize_sidebar: one frame sends 3 of 194 display list entries, 0 removed, order changed: false, 2 plan changes
+html_frame sash_drag_sidebar: one frame sends 180 of 194 display list entries, 0 removed, order changed: false, 104 plan changes
+html_frame_p99 steady_activitybar_layout_ns=104333
+html_frame_p99 steady_activitybar_display_list_diff_ns=6542
+html_frame_p99 steady_activitybar_plan_ns=35417
+html_frame_p99 steady_activitybar_plan_diff_ns=41666
+html_frame_p99 steady_activitybar_total_ns=183125
+html_frame_p99 steady_activitybar: total 183125ns at p99 is within the 500000ns a frame may spend in the Host for one interaction
+html_frame_p99 steady_sidebar_layout_ns=663334
+html_frame_p99 steady_sidebar_display_list_diff_ns=26041
+html_frame_p99 steady_sidebar_plan_ns=205667
+html_frame_p99 steady_sidebar_plan_diff_ns=162833
+html_frame_p99 steady_sidebar_total_ns=1058666
+html_frame_p99 steady_sidebar: total 1058666ns at p99 is OVER the 500000ns a frame may spend in the Host for one interaction
+html_frame_p99 steady_tabs_layout_ns=416125
+html_frame_p99 steady_tabs_display_list_diff_ns=15500
+html_frame_p99 steady_tabs_plan_ns=147666
+html_frame_p99 steady_tabs_plan_diff_ns=112042
+html_frame_p99 steady_tabs_total_ns=690292
+html_frame_p99 steady_tabs: total 690292ns at p99 is OVER the 500000ns a frame may spend in the Host for one interaction
+html_frame_p99 background_change_300_rows_apply_ns=153750
+html_frame_p99 background_change_300_rows_layout_ns=502042
+html_frame_p99 background_change_300_rows_display_list_diff_ns=45875
+html_frame_p99 background_change_300_rows_plan_ns=268500
+html_frame_p99 background_change_300_rows_plan_diff_ns=397375
+html_frame_p99 background_change_300_rows_total_ns=1416750
+html_frame_p99 background_change_300_rows: total 1416750ns at p99 is OVER the 500000ns a frame may spend in the Host for one interaction
+html_frame_p99 ticked_width_transition_300_rows_layout_ns=513125
+html_frame_p99 ticked_width_transition_300_rows_display_list_diff_ns=43500
+html_frame_p99 ticked_width_transition_300_rows_plan_ns=266834
+html_frame_p99 ticked_width_transition_300_rows_plan_diff_ns=394958
+html_frame_p99 ticked_width_transition_300_rows_total_ns=1256167
+html_frame_p99 ticked_width_transition_300_rows: total 1256167ns at p99 is OVER the 500000ns a frame may spend in the Host for one interaction
+html_frame_p99 viewport_resize_sidebar_apply_ns=6083
+html_frame_p99 viewport_resize_sidebar_layout_ns=1897166
+html_frame_p99 viewport_resize_sidebar_display_list_diff_ns=29708
+html_frame_p99 viewport_resize_sidebar_plan_ns=213000
+html_frame_p99 viewport_resize_sidebar_plan_diff_ns=165958
+html_frame_p99 viewport_resize_sidebar_total_ns=2334500
+html_frame_p99 viewport_resize_sidebar: total 2334500ns at p99 is OVER the 500000ns a frame may spend in the Host for one interaction
+html_frame_p99 sash_drag_sidebar_apply_ns=5125
+html_frame_p99 sash_drag_sidebar_layout_ns=1874250
+html_frame_p99 sash_drag_sidebar_display_list_diff_ns=56875
+html_frame_p99 sash_drag_sidebar_plan_ns=215750
+html_frame_p99 sash_drag_sidebar_plan_diff_ns=174291
+html_frame_p99 sash_drag_sidebar_total_ns=2332708
+html_frame_p99 sash_drag_sidebar: total 2332708ns at p99 is OVER the 500000ns a frame may spend in the Host for one interaction
