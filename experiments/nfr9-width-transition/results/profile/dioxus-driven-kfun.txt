@@ -1,0 +1,82 @@
+top 70 inclusive Kotlin/Rust symbols (ms/frame):
+    3.739  kfun:dev.darkpyonix.composerust.ui.platform#runRenderer
+    3.739  _RNCINvNtCs7mRY9FNn263_3std2rt10lang_startuE0Cs2jrPiB7pjNf_11nfr9_dioxus
+    3.739  _RNvNtCs7mRY9FNn263_3std2rt19lang_start_internal
+    3.739  _RNvCs2jrPiB7pjNf_11nfr9_dioxus4main
+    3.739  _RNvMs4_NtCs4mblQHDgGWl_14dioxus_compose4hostNtB5_13LaunchBuilder6launch
+    3.739  _RNvNtCs33nWn3KnW51_12compose_rust8boundary10native_run
+    2.326  kfun:androidx.compose.ui.scene.BaseComposeScene#render
+    2.052  kfun:org.thisisthepy.compose.window.macos.MacosWindow.MacosWindow$5.updateLayer#internal
+    1.586  kfun:org.thisisthepy.compose.window.macos.MacosWindow#pumpHost
+    1.586  kfun:dev.darkpyonix.composerust.ui.platform.startSingleWindowTurns$timer$1.$<bridge-DNN>invoke
+    1.586  kfun:org.thisisthepy.compose.window.scene.ComposeWindowHost#turn
+    1.441  kfun:org.thisisthepy.compose.window.macos.MacosWindow.MacosWindow$5.MacosWindow$5$updateLayer$drew$$FUNCTION_REFERENCE_FOR$paintFrame$4.$<br
+    1.374  kfun:org.thisisthepy.compose.window.WindowFrames#draw
+    1.374  kfun:org.thisisthepy.compose.window.scene.ComposeWindowHost.ComposeWindowHost$open$3.$<bridge-DNUUU>invoke
+    1.328  kfun:androidx.compose.ui.scene.CanvasLayersComposeSceneImpl.draw#internal
+    1.304  kfun:androidx.compose.ui.node.NodeCoordinator.drawContainedDrawModifiers#internal
+    1.304  kfun:androidx.compose.ui.node.LayoutNode#draw
+    1.303  kfun:androidx.compose.ui.node.InnerNodeCoordinator#performDraw
+    1.303  kfun:androidx.compose.ui.node.NodeCoordinator#draw
+    1.302  kfun:androidx.compose.ui.node.LayoutModifierNodeCoordinator#performDraw
+    1.243  kfun:androidx.compose.runtime.snapshots.SnapshotStateObserver#observeReads
+    1.216  kfun:androidx.compose.ui.platform.GraphicsLayerOwnerLayer#updateDisplayList
+    1.216  kfun:androidx.compose.ui.graphics.layer.GraphicsLayer#record
+    1.199  kfun:androidx.compose.ui.platform.GraphicsLayerOwnerLayer.GraphicsLayerOwnerLayer$1.$<bridge-DNN>invoke
+    1.199  kfun:androidx.compose.ui.graphics.layer.GraphicsLayer.GraphicsLayer$record$1.invoke#internal
+    1.198  kfun:androidx.compose.ui.node.NodeCoordinator.NodeCoordinator$drawBlock$1.$<bridge-DNNN>invoke
+    1.194  kfun:androidx.compose.ui.node.NodeCoordinator.NodeCoordinator$drawBlock$drawBlockCallToDrawModifiers$1.$<bridge-DN>invoke
+    1.010  kfun:org.thisisthepy.compose.window.scene.ComposeWindowHost#describeForReaders
+    0.999  kfun:androidx.compose.ui.node.LayoutNodeDrawScope#drawDirect
+    0.973  kfun:androidx.compose.ui.draw.CacheDrawModifierNodeImpl.draw#internal
+    0.973  kfun:org.thisisthepy.compose.window.scene.ComposeWindowHost.ComposeWindowHost$2.invoke#internal
+    0.969  kfun:org.thisisthepy.compose.window.scene.describeTree#internal
+    0.968  kfun:androidx.compose.ui.draw.CacheDrawScope.CacheDrawScope$onDrawBehind$1.$<bridge-DNN>invoke
+    0.895  kfun:androidx.compose.runtime.internal.AwaiterQueue#flushAndDispatchAwaiters
+    0.895  kfun:androidx.compose.runtime.BroadcastFrameClock.BroadcastFrameClock$sendFrame$1.$<bridge-DNN>invoke
+    0.892  kfun:androidx.compose.runtime.Recomposer.Recomposer$runRecomposeAndApplyChanges$2.Recomposer$runRecomposeAndApplyChanges$2$invoke$2.$<bridge
+    0.859  kfun:dev.darkpyonix.composerust.ui.platform.startSingleWindowTurns$1.$<bridge-DNUU>invoke
+    0.809  kfun:androidx.compose.ui.node.LayoutNodeDrawScope#drawContent
+    0.715  kfun:org.thisisthepy.compose.window.scene#describe__at__androidx.compose.ui.semantics.SemanticsNode
+    0.599  kfun:dev.darkpyonix.composerust.ui.platform.serveFrameRequests$2.serveFrameRequests$2$emit$2.serveFrameRequests$2$emit$2$invoke$2.$<bridge-D
+    0.599  kfun:dev.darkpyonix.composerust.runtime.ComposeRustHost#renderFrame
+    0.599  kfun:dev.darkpyonix.composerust.runtime.ComposeRustTree$$inlined$cache$2.ComposeRustTree$$inlined$cache$2$invoke$$FUNCTION_REFERENCE_FOR$ren
+    0.596  kfun:dev.darkpyonix.composerust.runtime.ComposeRustHost.applyTransaction#internal
+    0.564  kfun:dev.darkpyonix.composerust.runtime.ComposeRustHost.ComposeRustHost$renderFrame$2.$<bridge-DNN>invoke
+    0.563  kfun:dev.darkpyonix.composerust.ui.platform.IosHostConnection#renderFrame
+    0.550  _RNvMs5_NtCs33nWn3KnW51_12compose_rust8boundaryNtB5_4Host12render_frame
+    0.530  _RNvXs1_NtNtCs4mblQHDgGWl_14dioxus_compose4html7runtimeNtB5_11HtmlRuntimeNtNtNtCs33nWn3KnW51_12compose_rust7runtime4seam7Runtime6render
+    0.498  _RNvMs_NtNtCs4mblQHDgGWl_14dioxus_compose4html7runtimeNtB4_11HtmlRuntime4draw
+    0.481  kfun:dev.darkpyonix.composerust.ui.platform.runRenderer$7.$<bridge-DNUU>invoke
+    0.443  _RNvMs_NtNtCs4mblQHDgGWl_14dioxus_compose4html7runtimeNtB4_11HtmlRuntime7plan_at
+    0.421  kfun:androidx.compose.foundation.text.modifiers.TextAnnotatedStringNode#draw__at__androidx.compose.ui.graphics.drawscope.ContentDrawScope
+    0.411  _RNvMs_NtCs4mblQHDgGWl_14dioxus_compose3domNtB4_7HtmlDom9layout_at
+    0.377  kfun:org.thisisthepy.compose.window.macos.MetalWindowSurface.MetalWindowSurface$begin$1.close#internal
+    0.352  kfun:androidx.compose.runtime.snapshots#readable__at__0:0
+    0.251  kfun:androidx.compose.ui.graphics.SkiaBackedCanvas#translate
+    0.233  kfun:androidx.collection.ScatterMap#get
+    0.217  kfun:androidx.compose.ui.text.MultiParagraph#paint
+    0.216  kfun:org.jetbrains.skia.Canvas#translate
+    0.187  _RNvNtCs4mblQHDgGWl_14dioxus_compose6layout26resolve_styles_incremental
+    0.183  kfun:androidx.compose.runtime.SnapshotMutableStateImpl#<get-value>
+    0.179  kfun:androidx.compose.runtime.snapshots.SnapshotStateObserver.SnapshotStateObserver$2.$<bridge-DNN>invoke
+    0.177  kfun:androidx.compose.ui.semantics.SemanticsNode#getChildren
+    0.161  kfun:androidx.compose.ui.node.RootNodeOwner.OwnerImpl.<get-showLayoutBounds>#internal
+    0.156  kfun:dev.darkpyonix.composerust.ui.animatedBackground$1.animatedBackground$1$invoke$1.$<bridge-DNN>invoke
+    0.151  kfun:androidx.compose.ui.layout#findRootCoordinates__at__androidx.compose.ui.layout.LayoutCoordinates
+    0.149  kfun:androidx.compose.ui.text.SkiaParagraph#paint
+    0.140  kfun:androidx.compose.ui.semantics.SemanticsNode.fillOneLayerOfSemanticsWrappers#internal
+    0.137  kfun:androidx.compose.ui.node.NodeCoordinator#localBoundingBoxOf
+    0.134  _RNvNtNtCs4mblQHDgGWl_14dioxus_compose5paint5build23build_display_list_from
+    0.133  kfun:dev.darkpyonix.composerust.ui.node.TextColor.invoke#internal
+
+concerns, inclusive (ms/frame):
+    0.917 (outside render_frame   0.915)  semantics/accessibility
+    0.900 (outside render_frame   0.349)  Recomposer/recompose
+    0.596 (outside render_frame   0.045)  compose-rust applying records (interpreter/apply)
+    0.097 (outside render_frame   0.097)  MeasureAndLayoutDelegate/remeasure
+    2.176 (outside render_frame   1.957)  draw
+    1.255 (outside render_frame   1.255)  snapshot observer
+    0.230 (outside render_frame   0.230)  text layout (paragraph)
+    0.148 (outside render_frame   0.147)  GC/alloc on main
+    0.551 (outside render_frame   0.000)  render_frame

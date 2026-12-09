@@ -1,0 +1,37 @@
+# The same 300-row page in pure Compose, on the same Compose, window and toolchain the
+# compose-rust macOS renderer is built with (compose-rust renderer/macos/module.yaml at the
+# rev dioxus-compose pins): the Compose fork 1.11.1-ext.6 from mavenLocal, its Kotlin/Native
+# AppKit and Metal window, Kotlin/Native for macosArm64.
+#
+# A library, like the renderer: the toolchain compiles the klib, and run.sh links it into an
+# optimised executable with konanc -opt, the way compose-rust's build-macos.sh --release
+# links the renderer archive. Built that way, both sides of the comparison come out of the
+# same compiler with the same optimisation.
+product:
+  type: lib
+  platforms: [ macosArm64 ]
+
+repositories:
+  - mavenLocal
+  - https://maven-central.storage-download.googleapis.com/maven2/
+
+# Compose's compiler plugin, exactly as compose-rust's renderer/compose.module-template.yaml
+# applies it. `compose: enabled` would add JetBrains' Compose beside the fork's.
+settings:
+  kotlin:
+    compilerPlugins:
+      - id: androidx.compose.compiler.plugins.kotlin
+        dependency: org.jetbrains.kotlin:kotlin-compose-compiler-plugin-embeddable:2.4.10
+        options:
+          generateFunctionKeyMetaAnnotations: "true"
+          sourceInformation: "true"
+    optIns:
+      - kotlinx.cinterop.ExperimentalForeignApi
+      - kotlinx.cinterop.BetaInteropApi
+
+dependencies:
+  - org.thisisthepy.compose.runtime:runtime:1.11.1-ext.6
+  - org.thisisthepy.compose.foundation:foundation:1.11.1-ext.6
+  - org.thisisthepy.compose.ui:ui:1.11.1-ext.6
+  - org.thisisthepy.compose.window:common:1.11.1-ext.6
+  - org.thisisthepy.compose.window:native-macos:1.11.1-ext.6
