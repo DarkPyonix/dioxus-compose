@@ -1,0 +1,16 @@
+diff -ru a/src/document.rs b/src/document.rs
+--- a/src/document.rs
++++ b/src/document.rs
+@@ -350,6 +350,12 @@
+ 
+     pub fn guard(&self) -> &SharedRwLock {
+         &self.guard
++    }
++
++    /// The device the stylist matches media queries against, so a caller reading a
++    /// stylesheet's rules itself can tell which `@media` blocks apply.
++    pub fn style_device(&self) -> &Device {
++        self.stylist.device()
+     }
+ 
+     pub fn tree(&self) -> &Slab<Node> {

@@ -38,12 +38,17 @@ native-renderer = ["compose-rust/native-renderer"]
 # not have that API: a consumer of the published crate gets blitz-dom as published. The
 # workspace's checks turn it on after scripts/apply-patches.sh has built the patched copy.
 patched-blitz = []
+# Times the Host's frame phases (VirtualDom, style, layout, display list, plan, records,
+# batch close) and the measure calls the renderer answers inside a frame, and exposes the
+# figures as `dioxus_compose::frame_phases`. Off by default: without it the module does not
+# exist and the timers compile to nothing. For breaking a frame-time measurement down.
+frame-phases = []
 
 [dependencies]
 # The boundary, the protocol, the schema and the renderer it links. Pinned to one tag,
 # because the records the Host writes and the renderer reads are versioned together: a
 # different compose-rust is a different wire format.
-compose-rust = { git = "https://github.com/DarkPyonix/compose-rust", rev = "9171cd5c2abc04e448a135acc1183236d0860097", default-features = false }
+compose-rust = { git = "https://github.com/DarkPyonix/compose-rust", rev = "8cf64810d341877c962fe99e897a13aff140f607", default-features = false }
 dioxus-core.workspace = true
 dioxus-core-macro.workspace = true
 dioxus-hooks.workspace = true
@@ -83,6 +88,10 @@ taffy = { version = "0.9", default-features = false, features = [
 # machine that records their numbers.
 [target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
 criterion = "0.7"
+# The tests of a Dioxus tree inside a compose-rust composition write the composition with
+# `#[Composable]`, which expands into paths that start at `::compose_rust`. The same rev as
+# the dependency above, so it is the same package, not a second copy.
+compose-rust = { git = "https://github.com/DarkPyonix/compose-rust", rev = "8cf64810d341877c962fe99e897a13aff140f607", default-features = false }
 
 [[bench]]
 name = "host"

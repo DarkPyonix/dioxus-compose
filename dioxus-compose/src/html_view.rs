@@ -90,6 +90,7 @@ struct IslandHandle {
 
 impl IslandHandle {
     fn register(token: u32, app: fn() -> Element, config: Option<fn() -> HtmlConfig>) -> Self {
+        let window = crate::dioxus_view::enclosing_tree_window();
         REGISTRY.with_borrow_mut(|registry| {
             if registry.islands.contains_key(&token) {
                 return;
@@ -102,6 +103,7 @@ impl IslandHandle {
                 config.map(|config| config()).unwrap_or_default(),
                 ISLAND_NODE_BASE + slot * ISLAND_NODE_SPAN,
                 ISLAND_HANDLER_BASE + u64::from(slot) * ISLAND_HANDLER_SPAN,
+                window,
             );
             registry.islands.insert(
                 token,
