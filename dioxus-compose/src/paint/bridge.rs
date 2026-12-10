@@ -471,6 +471,9 @@ pub struct PlanBridge {
     targets: HashMap<u32, AnimationTarget>,
     /// The animations the renderer reported as over, which no longer get a cancel event.
     finished: HashSet<u32>,
+    /// The transitions whose end is asked for only so the bridge knows when they are over,
+    /// because the page does not listen to them. Their end reaches no page.
+    quiet: HashSet<u32>,
     /// What happened to animations since the runtime last took it.
     host_moments: Vec<HostMoment>,
     /// The properties a node animates, which must have a modifier to play on. The renderer
@@ -529,6 +532,7 @@ impl PlanBridge {
             playing: HashMap::new(),
             targets: HashMap::new(),
             finished: HashSet::new(),
+            quiet: HashSet::new(),
             host_moments: Vec::new(),
             pins: HashMap::new(),
             canvas_source: None,
@@ -556,6 +560,13 @@ impl PlanBridge {
         animation_id: u32,
         ended: bool,
     ) -> Option<AnimationTarget> {
+        // The end of a transition the page did not ask to hear about only tells the bridge
+        // that it is over.
+        if ended && self.quiet.remove(&animation_id) {
+            self.finished.insert(animation_id);
+            self.targets.remove(&animation_id);
+            return None;
+        }
         let target = self.targets.get(&animation_id)?.clone();
         let on = |key: PlanKey| self.nodes.get(&key).map(|placed| placed.id) == Some(node_id);
         let on_canvas = self.canvas_source == Some(target.node)
@@ -585,6 +596,7 @@ impl PlanBridge {
     fn cancelled(&mut self, key: PlanKey, running: &Running, removed: bool) {
         let listened = self.targets.remove(&running.id).is_some();
         let ended = self.finished.remove(&running.id);
+        self.quiet.remove(&running.id);
         if let Some(node) = self.animated_element(key)
             && listened
             && !ended
@@ -1252,7 +1264,9 @@ impl PlanBridge {
         events
     }
 
-    /// Writes the `StartAnimation` for `animation`, in `slot` of the node `key`.
+    /// Writes the `StartAnimation` for `animation`, in `slot` of the node `key`. `carry_on`
+    /// is for a transition: one of the same property still plays there.
+    #[allow(clippy::too_many_arguments)]
     fn start(
         &mut self,
         batch: &mut Batch,
@@ -1261,6 +1275,7 @@ impl PlanBridge {
         animation: &CssAnimation,
         size: (f32, f32),
         clicks: &dyn ClickTargets,
+        carry_on: bool,
     ) -> Option<Running> {
         let node_id = self.nodes.get(&key)?.id;
         let transition = animation.name.is_none();
@@ -1268,8 +1283,20 @@ impl PlanBridge {
         self.next_animation_id = self.next_animation_id.checked_add(1).unwrap_or(1);
         let element = self.animated_element(key);
         let events = Self::events_for(clicks, element, transition);
-        let wire = animate::to_wire(node_id, id, slot, animation, size, events)?;
+        // The end of every transition is asked for, whether the page listens or not: the
+        // next transition of the property starts from what is on screen only while this one
+        // still plays, and the renderer's report is how the bridge learns it no longer does.
+        let quiet = transition && !events.contains(AnimationEvents::END);
+        let asked = if quiet {
+            events.union(AnimationEvents::END)
+        } else {
+            events
+        };
+        let wire = animate::to_wire(node_id, id, slot, animation, size, asked, carry_on)?;
         batch.write(Mutation::StartAnimation(wire));
+        if quiet {
+            self.quiet.insert(id);
+        }
         if events != AnimationEvents::NONE
             && let Some(node) = element
         {
@@ -1321,7 +1348,17 @@ impl PlanBridge {
         size: (f32, f32),
         clicks: &dyn ClickTargets,
     ) {
-        let Some(running) = self.start(batch, key, 0, animation, size, clicks) else {
+        // A transition of the property that has not ended is the one this replaces, and
+        // the new one carries on from what it shows. With none playing, the start is the
+        // first keyframe, the value before the change.
+        let carry_on = self.playing.get(&key).is_some_and(|list| {
+            list.iter().any(|other| {
+                other.transition
+                    && other.property == animation.property
+                    && !self.finished.contains(&other.id)
+            })
+        });
+        let Some(running) = self.start(batch, key, 0, animation, size, clicks, carry_on) else {
             return;
         };
         let list = self.playing.entry(key).or_default();
@@ -1401,7 +1438,7 @@ impl PlanBridge {
                 // The new one has the same key on the wire and replaces it.
                 self.cancelled(key, &running, false);
             }
-            if let Some(running) = self.start(batch, key, slot, animation, size, clicks) {
+            if let Some(running) = self.start(batch, key, slot, animation, size, clicks, false) {
                 next.push(running);
             }
         }

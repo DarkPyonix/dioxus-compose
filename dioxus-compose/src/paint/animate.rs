@@ -187,6 +187,13 @@ fn matrix_function(matrix: &Matrix2D) -> WireFunction {
 /// The wire record that plays `animation` on `node_id`, in `slot`. `size` is the node's
 /// border box, which a transform's origin is a fraction of. `events` says which moments
 /// come back. `None` when a number would not be a valid record.
+///
+/// `carry_on` says a transition of the same property is still playing on the node, so the
+/// new one starts from what the renderer shows (`from_presented`). Otherwise it starts from
+/// its own first keyframe: the renderer reads a presented value from the node's modifier
+/// when nothing animates the property, and the batch that starts a transition has already
+/// set that modifier to the end value, so a start taken from it would play from the end to
+/// the end and the change would land in one frame.
 pub(crate) fn to_wire(
     node_id: u32,
     animation_id: u32,
@@ -194,15 +201,16 @@ pub(crate) fn to_wire(
     animation: &Animation,
     size: (f32, f32),
     events: AnimationEvents,
+    carry_on: bool,
 ) -> Option<wire::Animation<'static>> {
     if animation.keyframes.len() < 2 {
         return None;
     }
     let (keyframes, origin) = if is_3d(animation) {
         // The origin is the node's 3D transform's, so the animation carries none.
-        (matrix_keyframes(animation, size)?, (0.0, 0.0))
+        (matrix_keyframes(animation, size, carry_on)?, (0.0, 0.0))
     } else {
-        function_keyframes(animation, size)?
+        function_keyframes(animation, size, carry_on)?
     };
     let iterations = match animation.iterations {
         Iterations::Count(count) => count,
@@ -251,6 +259,7 @@ pub(crate) fn to_wire(
 fn function_keyframes(
     animation: &Animation,
     size: (f32, f32),
+    carry_on: bool,
 ) -> Option<(Vec<wire::Keyframe>, (f32, f32))> {
     let count = animation.keyframes.len();
     let is_transition = animation.name.is_none();
@@ -299,7 +308,7 @@ fn function_keyframes(
                 Timing::Linear
             },
             // A transition that changes course carries on from where it was.
-            from_presented: is_transition && index == 0,
+            from_presented: is_transition && carry_on && index == 0,
             value,
         });
     }
@@ -337,7 +346,11 @@ struct Piece {
 
 /// The keyframes of a motion of `transform` with a 3D keyframe, as matrices about the
 /// origin of the node's 3D transform.
-fn matrix_keyframes(animation: &Animation, size: (f32, f32)) -> Option<Vec<wire::Keyframe>> {
+fn matrix_keyframes(
+    animation: &Animation,
+    size: (f32, f32),
+    carry_on: bool,
+) -> Option<Vec<wire::Keyframe>> {
     let is_transition = animation.name.is_none();
     let like = animation
         .keyframes
@@ -438,7 +451,10 @@ fn matrix_keyframes(animation: &Animation, size: (f32, f32)) -> Option<Vec<wire:
         }
     }
     // A transition that changes course carries on from where it was.
-    if is_transition && let Some(first) = out.first_mut() {
+    if is_transition
+        && carry_on
+        && let Some(first) = out.first_mut()
+    {
         first.from_presented = true;
     }
     let finite = out.iter().all(|keyframe| match &keyframe.value {
