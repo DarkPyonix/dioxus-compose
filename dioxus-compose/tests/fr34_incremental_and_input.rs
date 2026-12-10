@@ -1395,10 +1395,10 @@ fn fr34_6_resize_across_a_min_width_breakpoint_lays_out_as_a_fresh_document() {
     // Opened at 1000px and left there for a few frames, so whatever the incremental path
     // keeps between frames has settled at the narrow size.
     let mut resized = new_dom();
-    let mut narrow = resized.layout(1000.0, 900.0, 1.0).clone();
     for _ in 0..2 {
-        narrow = resized.layout(1000.0, 900.0, 1.0).clone();
+        resized.layout(1000.0, 900.0, 1.0);
     }
+    let narrow = resized.layout(1000.0, 900.0, 1.0).clone();
     let find = resized.element_by_id("find").expect("the find pill");
     let narrow_find = narrow.get(find).expect("the find pill is drawn").rect.width;
     assert!(
