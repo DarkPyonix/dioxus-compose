@@ -70,6 +70,11 @@ blitz-traits = "=0.3.0-beta.7"
 # The versions blitz-dom 0.3.0-beta.7 resolves. Named here because the layout pass reads
 # Parley's lines and stylo's computed values directly.
 parley = "=0.14.0"
+# Parley finds system fonts on Linux through fontconfig. Loading libfontconfig at run time
+# keeps its development headers out of the build, so a machine without them still builds
+# this crate; when the library is missing at run time, fontique finds no system fonts
+# instead of failing.
+fontique = { version = "=0.14.0", default-features = false, features = ["fontconfig-dlopen"] }
 style = { package = "stylo", version = "=0.25.0" }
 # blitz-dom 0.3 no longer keeps a Taffy style on each node: it reads stylo's computed values
 # through stylo_taffy when Taffy asks. The layout pass keeps its own Taffy styles (it writes

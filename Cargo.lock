@@ -662,6 +662,7 @@ dependencies = [
  "dioxus-hooks",
  "dioxus-html",
  "dioxus-signals",
+ "fontique",
  "parley",
  "stylo",
  "stylo_taffy",
