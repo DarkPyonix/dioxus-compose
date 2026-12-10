@@ -33,7 +33,7 @@ bench = false
 default = ["native-renderer"]
 mock-renderer = ["compose-rust/mock-renderer"]
 native-renderer = ["compose-rust/native-renderer"]
-# Calls the blitz-dom API that scripts/patches/blitz-dom-0.3.0-beta.6/ adds, so `:focus-visible`
+# Calls the blitz-dom API that scripts/patches/blitz-dom-0.3.0-beta.7/ adds, so `:focus-visible`
 # follows where the focus came from and `resolve` leaves out the layout pass the HTML path
 # lays over with its own. Off by default because the release on crates.io does
 # not have that API: a consumer of the published crate gets blitz-dom as published. The
@@ -63,20 +63,20 @@ dioxus-html = { version = "0.7.10", default-features = false }
 # exactly, so a later release cannot move a box without anyone noticing: the box
 # tolerances in the layout tests are measured against this release. 0.3.0 is still in
 # beta, and the pin moves to the final release once it is published.
-blitz-dom = "=0.3.0-beta.6"
-blitz-html = "=0.3.0-beta.6"
-blitz-traits = "=0.3.0-beta.6"
-# The versions blitz-dom 0.3.0-beta.6 resolves. Named here because the layout pass reads
+blitz-dom = "=0.3.0-beta.7"
+blitz-html = "=0.3.0-beta.7"
+blitz-traits = "=0.3.0-beta.7"
+# The versions blitz-dom 0.3.0-beta.7 resolves. Named here because the layout pass reads
 # Parley's lines and stylo's computed values directly.
-parley = "=0.13.0"
-style = { package = "stylo", version = "=0.24.0" }
+parley = "=0.14.0"
+style = { package = "stylo", version = "=0.25.0" }
 # blitz-dom 0.3 no longer keeps a Taffy style on each node: it reads stylo's computed values
 # through stylo_taffy when Taffy asks. The layout pass keeps its own Taffy styles (it writes
 # measured intrinsic sizes into them), and converts them with the same stylo_taffy release.
-stylo_taffy = "=0.3.0-beta.6"
+stylo_taffy = "=0.3.0-beta.7"
 # `ToCss`, which writes a computed transform back as CSS for the warning that names a 3D
 # transform the display list leaves out.
-style_traits = { package = "stylo_traits", version = "=0.24.0" }
+style_traits = { package = "stylo_traits", version = "=0.25.0" }
 # The same Taffy blitz-dom drives, with the same algorithms switched on: the layout pass
 # implements Taffy's tree traits over blitz-dom's nodes.
 taffy = { version = "0.16", default-features = false, features = [

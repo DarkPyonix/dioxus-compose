@@ -1,7 +1,7 @@
-diff -ru a/src/document.rs b/src/document.rs
---- a/src/document.rs	2026-12-01 02:26:32
-+++ b/src/document.rs	2026-12-01 02:26:54
-@@ -328,6 +328,9 @@
+diff -ruN a/src/document.rs b/src/document.rs
+--- a/src/document.rs	2026-12-11 04:15:21
++++ b/src/document.rs	2026-12-11 04:15:21
+@@ -343,6 +343,9 @@
      pub(crate) pointer_captures: SmallVec<[(BlitzPointerId, NodeId); 2]>,
      /// The node which is currently focussed (if any)
      pub(crate) focus_node_id: Option<NodeId>,
@@ -11,7 +11,7 @@ diff -ru a/src/document.rs b/src/document.rs
      /// The node which is currently active (if any)
      pub(crate) active_node_id: Option<NodeId>,
      /// The node which recieved a mousedown event (if any)
-@@ -558,6 +561,7 @@
+@@ -579,6 +582,7 @@
              hover_node_is_text: false,
              last_client_pointer_position: None,
              focus_node_id: None,
@@ -19,13 +19,13 @@ diff -ru a/src/document.rs b/src/document.rs
              active_node_id: None,
              mousedown_node_id: None,
              has_active_animations: false,
-@@ -1944,15 +1948,27 @@
-     pub fn focus_next_node(&mut self) -> Option<NodeId> {
+@@ -2030,10 +2034,19 @@
+     pub(crate) fn focus_next_node_at(&mut self, timestamp: Timestamp) -> Option<NodeId> {
          let focussed_node_id = self.get_focussed_node_id()?;
          let id = self.next_node(&self.nodes[focussed_node_id], |node| node.is_focussable())?;
 +        let previous = self.focus_from_keyboard;
 +        self.focus_from_keyboard = true;
-         self.set_focus_to(id);
+         self.set_focus_to_at(id, timestamp);
 +        self.focus_from_keyboard = previous;
          Some(id)
      }
@@ -38,16 +38,19 @@ diff -ru a/src/document.rs b/src/document.rs
 +
      /// Move focus to the previous focussable node in the document
      pub fn focus_prev_node(&mut self) -> Option<NodeId> {
+         self.focus_prev_node_at(self.frame_time())
+@@ -2042,7 +2055,10 @@
+     pub(crate) fn focus_prev_node_at(&mut self, timestamp: Timestamp) -> Option<NodeId> {
          let focussed_node_id = self.get_focussed_node_id()?;
          let id = self.prev_node(&self.nodes[focussed_node_id], |node| node.is_focussable())?;
 +        let previous = self.focus_from_keyboard;
 +        self.focus_from_keyboard = true;
-         self.set_focus_to(id);
+         self.set_focus_to_at(id, timestamp);
 +        self.focus_from_keyboard = previous;
          Some(id)
      }
  
-@@ -2009,10 +2025,18 @@
+@@ -2107,10 +2123,18 @@
          }
  
          // Focus the new node
@@ -67,9 +70,9 @@ diff -ru a/src/document.rs b/src/document.rs
          );
  
          // Update :focus-within on the ancestor chains (shared prefix stays)
-diff -ru a/src/stylo/dom.rs b/src/stylo/dom.rs
---- a/src/stylo/dom.rs	2026-12-01 02:26:32
-+++ b/src/stylo/dom.rs	2026-12-01 02:26:49
+diff -ruN a/src/stylo/dom.rs b/src/stylo/dom.rs
+--- a/src/stylo/dom.rs	2026-12-11 04:15:21
++++ b/src/stylo/dom.rs	2026-12-11 04:15:21
 @@ -291,7 +291,7 @@
              NonTSPseudoClass::FocusWithin => {
                  self.element_state().contains(ElementState::FOCUS_WITHIN)

@@ -1,7 +1,7 @@
-diff -ru c/src/layout/mod.rs d/src/layout/mod.rs
---- c/src/layout/mod.rs	2026-12-01 02:27:23
-+++ d/src/layout/mod.rs	2026-12-01 02:28:16
-@@ -576,9 +576,11 @@
+diff -ruN a/src/layout/mod.rs b/src/layout/mod.rs
+--- a/src/layout/mod.rs	2026-12-11 04:15:21
++++ b/src/layout/mod.rs	2026-12-11 04:15:21
+@@ -574,9 +574,11 @@
                      };
                      let context = Arc::clone(context);
  
@@ -13,9 +13,9 @@ diff -ru c/src/layout/mod.rs d/src/layout/mod.rs
                      };
                      let mut output = compute_grid_layout(&mut table_wrapper, node_id, inputs);
  
-diff -ru c/src/layout/table.rs d/src/layout/table.rs
---- c/src/layout/table.rs	2026-12-01 02:27:23
-+++ d/src/layout/table.rs	2026-12-01 02:28:20
+diff -ruN a/src/layout/table.rs b/src/layout/table.rs
+--- a/src/layout/table.rs	2026-12-11 04:15:21
++++ b/src/layout/table.rs	2026-12-11 04:15:21
 @@ -22,8 +22,8 @@
  };
  use style_traits::values::specified::AllowedNumericType;
@@ -143,7 +143,7 @@ diff -ru c/src/layout/table.rs d/src/layout/table.rs
          },
          layout_children,
      )
-@@ -804,7 +890,7 @@
+@@ -810,7 +896,7 @@
      type CustomIdent = Atom;
  
      fn get_core_container_style(&self, _node_id: taffy::NodeId) -> &taffy::Style<Atom> {

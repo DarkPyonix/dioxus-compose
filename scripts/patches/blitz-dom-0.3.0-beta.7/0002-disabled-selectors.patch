@@ -1,16 +1,16 @@
-diff -ru b/src/document.rs c/src/document.rs
---- b/src/document.rs	2026-12-01 02:26:54
-+++ c/src/document.rs	2026-12-01 02:27:23
-@@ -33,7 +33,7 @@
- use blitz_traits::shell::{DummyShellProvider, ShellProvider, Viewport};
+diff -ruN a/src/document.rs b/src/document.rs
+--- a/src/document.rs	2026-12-11 04:15:21
++++ b/src/document.rs	2026-12-11 04:15:21
+@@ -35,7 +35,7 @@
+ use blitz_traits::time::Timestamp;
  use cursor_icon::CursorIcon;
  use linebender_resource_handle::Blob;
 -use markup5ever::{LocalName, local_name};
 +use markup5ever::{LocalName, local_name, ns};
  use parley::{FontContext, PlainEditorDriver};
+ use parley_web::InlineBuilderScratch;
  use selectors::matching::QuirksMode;
- use smallvec::SmallVec;
-@@ -331,6 +331,8 @@
+@@ -346,6 +346,8 @@
      /// Whether the next focus change comes from keyboard navigation, which is what
      /// `:focus-visible` follows.
      pub(crate) focus_from_keyboard: bool,
@@ -19,7 +19,7 @@ diff -ru b/src/document.rs c/src/document.rs
      /// The node which is currently active (if any)
      pub(crate) active_node_id: Option<NodeId>,
      /// The node which recieved a mousedown event (if any)
-@@ -562,6 +564,7 @@
+@@ -583,6 +585,7 @@
              last_client_pointer_position: None,
              focus_node_id: None,
              focus_from_keyboard: false,
@@ -27,8 +27,8 @@ diff -ru b/src/document.rs c/src/document.rs
              active_node_id: None,
              mousedown_node_id: None,
              has_active_animations: false,
-@@ -1970,6 +1973,100 @@
-         self.set_focus_to(id);
+@@ -2039,6 +2042,100 @@
+         self.set_focus_to_at(id, timestamp);
          self.focus_from_keyboard = previous;
          Some(id)
 +    }
@@ -127,10 +127,10 @@ diff -ru b/src/document.rs c/src/document.rs
 +        self.form_control_walk = walk;
      }
  
-     /// Clear the focussed node, queueing blur and focusout events for it
-diff -ru b/src/stylo/traversal.rs c/src/stylo/traversal.rs
---- b/src/stylo/traversal.rs	2026-12-01 02:26:32
-+++ c/src/stylo/traversal.rs	2026-12-01 02:27:23
+     /// Say whether the focus changes that follow come from the keyboard. A focused
+diff -ruN a/src/stylo/traversal.rs b/src/stylo/traversal.rs
+--- a/src/stylo/traversal.rs	2026-12-11 04:15:21
++++ b/src/stylo/traversal.rs	2026-12-11 04:15:21
 @@ -38,6 +38,9 @@
  
  impl crate::document::BaseDocument {

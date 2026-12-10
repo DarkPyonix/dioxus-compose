@@ -440,9 +440,9 @@ impl LayoutState {
 /// Runs stylo's cascade and blitz-dom's box construction: everything layout reads before
 /// [`run_layout`] lays the document out.
 ///
-/// blitz-dom 0.3 makes the steps of `BaseDocument::resolve` between the cascade and its own
-/// layout private (device changes, damage propagation, background images, the paint tree,
-/// clearing damage), so the whole of `resolve` runs. With the `patched-blitz` feature the
+/// blitz-dom 0.3 makes the steps of `BaseDocument::resolve_at_frame_time` between the
+/// cascade and its own layout private (device changes, damage propagation, background
+/// images, the paint tree, clearing damage), so the whole of it runs. With the `patched-blitz` feature the
 /// workspace's blitz-dom patch lets it leave its own layout pass out, which
 /// [`run_layout`] would only lay over; without it that pass runs too, and costs a full
 /// layout of the document every frame.
@@ -454,7 +454,27 @@ pub(crate) fn resolve_styles(doc: &mut BaseDocument, now: f64) {
     note_styled!(nodes_in_document(doc));
     #[cfg(feature = "patched-blitz")]
     doc.set_skip_layout_in_resolve(true);
-    doc.resolve(now);
+    set_document_time(doc, now);
+    doc.resolve_at_frame_time();
+}
+
+/// Puts the document's animation clock at `now` seconds since its time origin.
+///
+/// blitz-dom keeps a frame time that only moves forward through `set_frame_time`, but this
+/// crate resolves some frames ahead of the clock (past the end of the transitions it
+/// describes, and a thousandth of a second on to see whether layout moves) and then goes
+/// back to the frame's own time. `rebase_clock` takes the document to an earlier time:
+/// it moves the time origin back by the time already elapsed and saturates at zero, so on a
+/// document whose origin is zero, as every document here is, the clock reads `now` after
+/// it.
+fn set_document_time(doc: &mut BaseDocument, now: f64) {
+    let elapsed = std::time::Duration::from_secs_f64(now.max(0.0));
+    let at = doc.time_origin() + elapsed;
+    if at >= doc.frame_time() {
+        doc.set_frame_time(at);
+    } else {
+        doc.rebase_clock(at);
+    }
 }
 
 #[cfg(not(feature = "patched-blitz"))]
@@ -784,6 +804,7 @@ fn same_computed_values(
         && a.get_effects() == b.get_effects()
         && a.get_font() == b.get_font()
         && a.get_inherited_box() == b.get_inherited_box()
+        && a.get_inherited_svg() == b.get_inherited_svg()
         && a.get_inherited_table() == b.get_inherited_table()
         && a.get_inherited_text() == b.get_inherited_text()
         && a.get_inherited_ui() == b.get_inherited_ui()
@@ -791,11 +812,13 @@ fn same_computed_values(
         && a.get_margin() == b.get_margin()
         && a.get_outline() == b.get_outline()
         && a.get_padding() == b.get_padding()
+        && a.get_page() == b.get_page()
         && a.get_position() == b.get_position()
         && a.get_svg() == b.get_svg()
         && a.get_table() == b.get_table()
         && a.get_text() == b.get_text()
         && a.get_ui() == b.get_ui()
+        && a.get_xul() == b.get_xul()
 }
 
 /// Counts `nodes` styled by a pass outside this module, for the work counters the
@@ -2673,7 +2696,9 @@ fn prepare_inline(doc: &BaseDocument, root: DomId) -> Option<Option<PreparedText
     let node = doc.get_node(root)?;
     let element = node.element_data()?;
     let layout = element.inline_layout_data.as_ref()?;
-    if layout.layout.inline_boxes().len() != 0 {
+    // Every box inside the context counts: an in-flow inline box, and also a float or an
+    // absolutely positioned box, which blitz-dom keeps out of Parley's inline boxes.
+    if layout.boxes_in_document_order().next().is_some() {
         return None;
     }
 

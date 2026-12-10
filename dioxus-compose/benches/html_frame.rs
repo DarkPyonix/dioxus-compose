@@ -445,7 +445,8 @@ impl Frames for FixtureFrames {
 fn blitz_resolve_phases(doc: &mut BaseDocument) {
     #[cfg(feature = "patched-blitz")]
     doc.set_skip_layout_in_resolve(true);
-    doc.resolve(0.0);
+    // Every pass resolves at the document's own frame time, which nothing here moves on.
+    doc.resolve_at_frame_time();
     for (_, node) in doc.tree().iter() {
         if let Some(style) = node.primary_styles() {
             black_box(stylo_taffy::to_taffy_style(&style));

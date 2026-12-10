@@ -1,7 +1,7 @@
-diff -ru e/src/layout/inline/layout.rs f/src/layout/inline/layout.rs
---- e/src/layout/inline/layout.rs	2026-12-01 04:20:52
-+++ f/src/layout/inline/layout.rs	2026-12-01 05:18:14
-@@ -46,6 +46,9 @@
+diff -ruN a/src/layout/inline/layout.rs b/src/layout/inline/layout.rs
+--- a/src/layout/inline/layout.rs	2026-12-11 04:15:22
++++ b/src/layout/inline/layout.rs	2026-12-11 04:15:22
+@@ -47,6 +47,9 @@
      child_inputs: LayoutInput,
  ) -> LayoutInput {
      let mut inputs = inline_box_inputs(width_style, margin, child_inputs);
@@ -11,7 +11,7 @@ diff -ru e/src/layout/inline/layout.rs f/src/layout/inline/layout.rs
      inputs.available_space.height = AvailableSpace::MaxContent;
      inputs
  }
-@@ -53,12 +56,19 @@
+@@ -54,12 +57,19 @@
  /// Layout inputs for an atomic inline box, with any sizing keyword on its `width` style
  /// (`min-content`, `max-content`, `fit-content`, `fit-content(...)`, `stretch`) resolved
  /// into the available space or known width the box is measured with.

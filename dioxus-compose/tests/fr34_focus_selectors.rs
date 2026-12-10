@@ -1,11 +1,11 @@
 //! Focus-state selectors, `color-mix()` and `:has()` in the HTML and CSS path.
 //!
-//! The pinned blitz-dom (0.3.0-beta.6) and stylo (0.24.0) decide what can hold here:
+//! The pinned blitz-dom (0.3.0-beta.7) and stylo (0.25.0) decide what can hold here:
 //! - `:focus` follows the focus state `HtmlDom::focus` and `blur` set on the node.
 //! - `:focus-within` follows it too: blitz-dom sets the state on the focused node's
 //!   ancestors itself.
 //! - blitz-dom answers `false` for `:focus-visible` whatever the focus state is. The patch
-//!   under scripts/patches/blitz-dom-0.3.0-beta.6/ makes it follow keyboard focus, and the
+//!   under scripts/patches/blitz-dom-0.3.0-beta.7/ makes it follow keyboard focus, and the
 //!   test for it needs the `patched-blitz` feature.
 //! - stylo's servo selector parser has `:has()` switched off, so a rule using it is dropped.
 //! - `color-mix()` is parsed by stylo and resolved when the colour is converted.
@@ -109,7 +109,7 @@ fn fr34_color_mix_resolves() {
 
 #[test]
 fn fr34_has_selector_is_not_parsed_by_pinned_stylo() {
-    // Pinned: stylo 0.24.0's servo selector parser reads `parse_has` from the
+    // Pinned: stylo 0.25.0's servo selector parser reads `parse_has` from the
     // `layout.css.has-selector.enabled` pref, which is off by default and which blitz-dom
     // does not turn on, so the `:has(> .x)` rule is dropped and the parent keeps its base background even though
     // it has a matching child.
