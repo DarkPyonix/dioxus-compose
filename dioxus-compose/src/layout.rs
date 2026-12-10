@@ -437,6 +437,17 @@ impl LayoutState {
     }
 }
 
+/// Turns on the stylo preferences the HTML path needs beyond the ones blitz-dom sets.
+///
+/// `@custom-media` is off by default, and with it off stylo drops the rule when it parses
+/// the sheet and fails to parse a `@media` query that names a custom condition, so every
+/// rule inside one is lost, `@font-face` included. The preference is read while a sheet is
+/// parsed, so this runs before a document parses any. It is process-wide, like the ones
+/// blitz-dom sets, and only ever turns a feature on.
+pub(crate) fn enable_style_preferences() {
+    style_config::set_pref!("layout.css.custom-media.enabled", true);
+}
+
 /// Runs stylo's cascade and blitz-dom's box construction: everything layout reads before
 /// [`run_layout`] lays the document out.
 ///

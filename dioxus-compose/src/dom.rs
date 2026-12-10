@@ -465,6 +465,7 @@ impl HtmlDom {
         window: Option<crate::dioxus_view::TreeWindow>,
     ) -> Self {
         register_event_converter();
+        crate::layout::enable_style_preferences();
         // A base that relative URLs cannot be resolved against (`data:`, `about:blank`)
         // would make blitz-dom panic on the first relative `<img src>`.
         let base_url = config

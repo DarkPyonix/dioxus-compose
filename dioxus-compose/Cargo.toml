@@ -83,6 +83,10 @@ stylo_taffy = "=0.3.0-beta.7"
 # `ToCss`, which writes a computed transform back as CSS for the warning that names a 3D
 # transform the display list leaves out.
 style_traits = { package = "stylo_traits", version = "=0.25.0" }
+# stylo's runtime preferences, the ones blitz-dom sets for itself. `@custom-media` is off
+# there, so stylo would drop the rule and any `@media` query that names one; the HTML
+# path turns it on before it parses a stylesheet.
+style_config = { package = "stylo_static_prefs", version = "=0.25.0" }
 # The same Taffy blitz-dom drives, with the same algorithms switched on: the layout pass
 # implements Taffy's tree traits over blitz-dom's nodes.
 taffy = { version = "0.16", default-features = false, features = [
