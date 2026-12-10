@@ -972,7 +972,7 @@ impl HtmlDom {
             // size would read as a style change on every such box.
             for (id, node) in self.doc.tree().iter() {
                 if (node.flags.is_in_document() || node.layout_parent.get().is_some())
-                    && let Some(style) = taffy_style(node)
+                    && let Some(style) = crate::layout::taffy_style(node)
                 {
                     self.layout_state.styles.insert(id, style);
                 }
