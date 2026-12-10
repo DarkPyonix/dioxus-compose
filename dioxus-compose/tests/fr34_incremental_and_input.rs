@@ -1329,39 +1329,78 @@ fn fr34_5_box_composition_state_is_dropped_with_the_node() {
     );
 }
 
+thread_local! {
+    static TOP_BAR_LEADING: std::cell::Cell<u32> = const { std::cell::Cell::new(70) };
+}
+
 /// A window opened below a `min-width` breakpoint, laid out there for a few frames, and
-/// then resized above it lays its flex row out as a document opened at the final size does.
-/// Below the breakpoint the find pill may shrink (`min-width: 0`);
-/// above it the pill is `flex: none; width: 300px` and its label is whole.
+/// then resized above it lays its top bar out as a document opened at the final size does.
 ///
-/// Nothing in the sheet changes `display`, `position` or a text-shaping property across
-/// the breakpoint, so the resize restyles the row without building any box again: only
-/// the flex properties and the width of the pill and its label box change.
+/// The bar is Ember's editor top bar: its rules and its element structure, with the theme's
+/// custom properties written out as the values they hold and the icons as fixed-size boxes.
+/// The bar's leading padding follows the window controls the window reports, and that report
+/// arrives with the resize: the frame that crosses the breakpoint also changes the bar's
+/// `style` attribute, and only in a property that does not inherit.
+///
+/// A change to a property that does not inherit lets the restyle leave the element's other
+/// children out of the tree while stylo runs, and a new size restyles the whole document.
+/// A resize has to restyle those children as well: the find pill takes `flex: none;
+/// width: 300px`, its label comes back from `display: none`, and the run configuration's
+/// label is no longer held to 110px.
 #[test]
 fn fr34_6_resize_across_a_min_width_breakpoint_lays_out_as_a_fresh_document() {
-    const SHEET: &str = "html, body { margin: 0; padding: 0; } \
-         .ed-top { display: flex; width: 100%; height: 30px; } \
-         .ed-brand { flex: none; width: 400px; } \
-         .ed-find { display: flex; flex: 1 1 auto; min-width: 0; overflow: hidden; } \
-         .ed-findbox { flex: 1 1 auto; min-width: 0; overflow: hidden; white-space: nowrap; \
-                       text-overflow: ellipsis; } \
-         .ed-key { flex: none; } \
-         .ed-run { flex: 0 1 auto; min-width: 0; overflow: hidden; white-space: nowrap; \
-                   text-overflow: ellipsis; } \
-         .ed-tail { flex: none; width: 450px; } \
+    const SHEET: &str = "html, body { margin: 0; padding: 0; font-size: 13px; } \
+         button { font: inherit; color: inherit; } \
+         .spacer { flex: 1; min-width: 0; } \
+         .logo { width: 32px; height: 32px; flex: none; } \
+         .ed-top { display: flex; align-items: center; gap: 8px; padding: 0 12px; \
+                   min-width: 0; height: 48px; border-bottom: 1px solid #ddd; } \
+         .ed-top .logo { width: 28px; height: 28px; } \
+         .ed-pj { display: inline-flex; align-items: center; gap: 6px; height: 28px; \
+                  padding: 0 12px; border: 0; background: none; white-space: nowrap; \
+                  min-width: 0; } \
+         .ed-find { display: flex; align-items: center; gap: 8px; height: 28px; \
+                    padding: 0 12px; border: 1px solid #ddd; min-width: 0; width: 300px; } \
+         .ed-find .ed-sc { margin-left: auto; } \
+         .ed-runcfg { display: flex; align-items: center; gap: 2px; margin: 0 8px; } \
+         .ed-ib { width: 28px; height: 28px; border: 0; background: none; display: grid; \
+                  flex: none; padding: 0; } \
+         .ed-debug-picker { display: flex; align-items: center; gap: 2px; position: relative; } \
+         .ed-debug-picker > .ed-pj { max-width: 160px; } \
+         .ed-sc { padding: 0 5px; border: 1px solid #ddd; } \
+         .i { display: inline-block; width: 16px; height: 16px; flex: none; } \
+         @media (max-width: 1100px) { .ed-find { width: auto; } } \
+         @media (max-width: 900px) { .hide-md { display: none !important; } \
+                                     .ed-debug-picker > .ed-pj { max-width: 110px; } } \
+         @media (max-width: 560px) { .ed-find { display: none; } } \
          @media (min-width: 1101px) { .ed-top .ed-find { flex: none; width: 300px; } } \
+         .ed-findbox { position: relative; z-index: 40; display: flex; min-width: 0; } \
          @media (min-width: 1101px) { .ed-top .ed-findbox { flex: none; } }";
 
     fn app() -> Element {
+        let leading = TOP_BAR_LEADING.with(|leading| leading.get());
         rsx! {
-            div { class: "ed-top",
-                div { class: "ed-brand", "brand" }
-                div { id: "find", class: "ed-find",
-                    span { class: "ed-findbox", "Search files and symbols" }
-                    span { class: "ed-key", "Cmd P" }
+            header { class: "ed-top", style: "padding-left:{leading}px;",
+                img { class: "logo", width: "28", height: "28", alt: "Ember" }
+                button { class: "ed-pj", "ember" span { class: "i" } }
+                button { class: "ed-pj", span { class: "i" } "develop" span { class: "i" } }
+                div { class: "spacer" }
+                div { class: "ed-findbox",
+                    button { id: "find", class: "ed-find",
+                        span { class: "i" }
+                        span { class: "hide-md", "파일, 동작, 기호 찾기" }
+                        kbd { class: "ed-sc", "⌘P" }
+                    }
                 }
-                div { id: "run", class: "ed-run", "실행 구성" }
-                div { class: "ed-tail", "tail" }
+                div { class: "ed-runcfg",
+                    div { class: "ed-debug-picker",
+                        button { id: "run", class: "ed-pj", "실행 구성" span { class: "i" } }
+                    }
+                    button { class: "ed-ib", span { class: "i" } }
+                    button { class: "ed-ib", span { class: "i" } }
+                }
+                button { class: "ed-ib", span { class: "i" } }
+                button { class: "ed-ib", span { class: "i" } }
             }
         }
     }
@@ -1392,21 +1431,34 @@ fn fr34_6_resize_across_a_min_width_breakpoint_lays_out_as_a_fresh_document() {
             .collect::<Vec<_>>()
     };
 
-    // Opened at 1000px and left there for a few frames, so whatever the incremental path
+    // Opened at 800px and left there for a few frames, so whatever the incremental path
     // keeps between frames has settled at the narrow size.
+    TOP_BAR_LEADING.with(|leading| leading.set(70));
     let mut resized = new_dom();
     for _ in 0..2 {
-        resized.layout(1000.0, 900.0, 1.0);
+        resized.layout(800.0, 900.0, 1.0);
     }
-    let narrow = resized.layout(1000.0, 900.0, 1.0).clone();
+    let narrow = resized.layout(800.0, 900.0, 1.0).clone();
     let find = resized.element_by_id("find").expect("the find pill");
     let narrow_find = narrow.get(find).expect("the find pill is drawn").rect.width;
     assert!(
         narrow_find < 300.0,
         "below the breakpoint the pill shrinks, it is {narrow_find}px wide"
     );
+    assert!(
+        !runs(&narrow)
+            .iter()
+            .any(|(text, _, _)| text == "파일, 동작, 기호 찾기"),
+        "below 900px the pill's label is hidden"
+    );
 
-    // The same size, scale and scheme, only wider.
+    // The window controls report a new inset with the resize: the bar's leading padding
+    // changes in the frame that crosses the breakpoint. Same scale, same scheme.
+    TOP_BAR_LEADING.with(|leading| leading.set(76));
+    resized
+        .virtual_dom_mut()
+        .mark_dirty(dioxus_core::ScopeId::APP);
+    resized.render();
     let wide = resized.layout(1440.0, 900.0, 1.0).clone();
     let mut fresh = new_dom();
     let fresh_list = fresh.layout(1440.0, 900.0, 1.0).clone();
@@ -1416,7 +1468,7 @@ fn fr34_6_resize_across_a_min_width_breakpoint_lays_out_as_a_fresh_document() {
         pill.rect.width, 300.0,
         "above the breakpoint the pill is flex: none and 300px wide after a resize"
     );
-    for text in ["Search files and symbols", "실행 구성"] {
+    for text in ["파일, 동작, 기호 찾기", "실행 구성"] {
         let run = runs(&wide)
             .into_iter()
             .find(|(drawn, _, _)| drawn == text)
