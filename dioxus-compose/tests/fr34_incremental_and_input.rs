@@ -1328,3 +1328,108 @@ fn fr34_5_box_composition_state_is_dropped_with_the_node() {
         vec!["start:".to_string(), "update:하".to_string()]
     );
 }
+
+/// A window opened below a `min-width` breakpoint and then resized above it lays its flex
+/// row out as a document opened at the final size does. Below the breakpoint the find pill
+/// may shrink and loses its label; above it the pill is `flex: none; width: 300px`, the
+/// label is back, and nothing in the row is cut with an ellipsis.
+#[test]
+fn fr34_6_resize_across_a_min_width_breakpoint_lays_out_as_a_fresh_document() {
+    const SHEET: &str = "html, body { margin: 0; padding: 0; } \
+         .ed-top { display: flex; width: 100%; height: 30px; } \
+         .ed-brand { flex: none; width: 400px; } \
+         .ed-find { display: flex; flex: 1 1 auto; min-width: 0; overflow: hidden; } \
+         .ed-findbox { flex: 1 1 auto; min-width: 0; overflow: hidden; white-space: nowrap; \
+                       text-overflow: ellipsis; } \
+         .ed-key { flex: none; } \
+         .ed-run { flex: 0 1 auto; min-width: 0; overflow: hidden; white-space: nowrap; \
+                   text-overflow: ellipsis; } \
+         .ed-tail { flex: none; width: 450px; } \
+         @media (max-width: 1100px) { .ed-top .ed-label { display: none; } } \
+         @media (min-width: 1101px) { .ed-top .ed-find { flex: none; width: 300px; } } \
+         @media (min-width: 1101px) { .ed-top .ed-findbox { flex: none; } }";
+
+    fn app() -> Element {
+        rsx! {
+            div { class: "ed-top",
+                div { class: "ed-brand", "brand" }
+                div { id: "find", class: "ed-find",
+                    span { class: "ed-findbox",
+                        span { class: "ed-label", "Search files" }
+                    }
+                    span { class: "ed-key", "Cmd P" }
+                }
+                div { id: "run", class: "ed-run", "실행 구성" }
+                div { class: "ed-tail", "tail" }
+            }
+        }
+    }
+
+    let dom_at = |width: f32| {
+        let mut dom = HtmlDom::with_config(
+            app,
+            HtmlConfig {
+                stylesheets: vec![SHEET.to_string()],
+                measurer: Some(Box::new(CountingMeasurer::new(Rc::new(RefCell::new(
+                    Vec::new(),
+                ))))),
+                ..HtmlConfig::default()
+            },
+        );
+        dom.layout(width, 900.0, 1.0);
+        dom
+    };
+
+    let mut resized = dom_at(900.0);
+    let narrow_find = {
+        let list = resized.display_list().expect("laid out");
+        let find = resized.element_by_id("find").expect("the find pill");
+        list.get(find).expect("the find pill is drawn").rect.width
+    };
+    assert!(
+        narrow_find < 300.0,
+        "below the breakpoint the pill shrinks, it is {narrow_find}px wide"
+    );
+
+    let resized_list = resized.layout(1440.0, 900.0, 1.0).clone();
+    let fresh = dom_at(1440.0);
+    let fresh_list = fresh.display_list().expect("laid out").clone();
+
+    let find = resized.element_by_id("find").expect("the find pill");
+    let pill = resized_list.get(find).expect("the find pill is drawn");
+    assert_eq!(
+        pill.rect.width, 300.0,
+        "above the breakpoint the pill is flex: none and 300px wide after a resize"
+    );
+    let runs = |list: &dioxus_compose::html::DisplayList| {
+        list.entries
+            .iter()
+            .flat_map(|entry| entry.texts.iter())
+            .map(|run| (run.text.clone(), run.rect, run.ellipsis))
+            .collect::<Vec<_>>()
+    };
+    for text in ["Search files", "실행 구성"] {
+        let run = runs(&resized_list)
+            .into_iter()
+            .find(|(drawn, _, _)| drawn == text)
+            .unwrap_or_else(|| panic!("{text:?} is drawn after the resize"));
+        assert_eq!(run.2, None, "{text:?} is not cut after the resize: {run:?}");
+    }
+
+    let boxes = |list: &dioxus_compose::html::DisplayList| {
+        list.entries
+            .iter()
+            .map(|entry| (entry.tag.clone(), entry.rect))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        boxes(&resized_list),
+        boxes(&fresh_list),
+        "the boxes after a resize across the breakpoint are the boxes of a fresh layout"
+    );
+    assert_eq!(
+        runs(&resized_list),
+        runs(&fresh_list),
+        "the text after a resize across the breakpoint is the text of a fresh layout"
+    );
+}
