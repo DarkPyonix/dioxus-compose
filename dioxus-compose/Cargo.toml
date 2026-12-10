@@ -34,8 +34,9 @@ default = ["native-renderer"]
 mock-renderer = ["compose-rust/mock-renderer"]
 native-renderer = ["compose-rust/native-renderer"]
 # Calls the blitz-dom API that scripts/patches/blitz-dom-0.3.0-beta.7/ adds, so `:focus-visible`
-# follows where the focus came from and `resolve` leaves out the layout pass the HTML path
-# lays over with its own. Off by default because the release on crates.io does
+# follows where the focus came from, `resolve` leaves out the layout pass the HTML path
+# lays over with its own, and `@font-face` rules inside a `@media` block that names a
+# `@custom-media` condition are read against the cascade's definitions. Off by default because the release on crates.io does
 # not have that API: a consumer of the published crate gets blitz-dom as published. The
 # workspace's checks turn it on after scripts/apply-patches.sh has built the patched copy.
 patched-blitz = []

@@ -876,27 +876,7 @@ impl HtmlDom {
             self.pointer.kinds.borrow_mut().take();
             self.state.listeners_dirty = false;
         }
-        // The fonts the stylesheets declare are read before anything is measured, so the
-        // first measure of a text in a declared family already names the face.
-        // A viewport change can change which `@media` blocks apply, and so which faces.
-        if stylesheet_dirty || tree_dirty || viewport_changed || !self.layout_state.initialized {
-            let resolver = self
-                .images
-                .as_deref_mut()
-                .map(|images| images as &mut dyn ResourceResolver);
-            if self.font_faces.collect(&mut self.doc, resolver) && self.layout_state.initialized {
-                self.layout_state.invalidate_all();
-            }
-        }
-        // The measurer builds its font lists against this document's faces for the rest of
-        // this pass, and whatever was current before is current again when the pass ends.
-        let _fonts = font_face::enter_layout(self.font_faces.families());
         let now = self.now;
-        let resolver = self
-            .images
-            .as_deref_mut()
-            .map(|images| images as &mut dyn ResourceResolver);
-        let mut lookup = ImageLookup::new(resolver, Some(&self.base_url));
         let was_initialized = self.layout_state.initialized;
         let mut invalidated = resolve_styles_incremental(
             &mut self.doc,
@@ -908,6 +888,29 @@ impl HtmlDom {
             &non_inherited_style_nodes,
             &mut self.layout_state,
         );
+        // The fonts the stylesheets declare are read after the cascade, whose data holds
+        // the `@custom-media` definitions a `@media` block around a face may name, and
+        // before anything is measured, so the first measure of a text in a declared family
+        // already names the face. A viewport change can change which `@media` blocks
+        // apply, and so which faces.
+        if stylesheet_dirty || tree_dirty || viewport_changed || !was_initialized {
+            let resolver = self
+                .images
+                .as_deref_mut()
+                .map(|images| images as &mut dyn ResourceResolver);
+            if self.font_faces.collect(&mut self.doc, resolver) && was_initialized {
+                self.layout_state.invalidate_all();
+                styles_only = false;
+            }
+        }
+        // The measurer builds its font lists against this document's faces for the rest of
+        // this pass, and whatever was current before is current again when the pass ends.
+        let _fonts = font_face::enter_layout(self.font_faces.families());
+        let resolver = self
+            .images
+            .as_deref_mut()
+            .map(|images| images as &mut dyn ResourceResolver);
+        let mut lookup = ImageLookup::new(resolver, Some(&self.base_url));
         styles_only = styles_only && !self.layout_state.boxes_rebuilt;
         let scan = self.motion.scan(&self.doc, now);
         styles_only = styles_only && scan.catch_up == 0;

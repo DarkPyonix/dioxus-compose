@@ -10,7 +10,9 @@ stylo 0.8, parley 0.6 and taffy 0.9. The minimum Rust version is 1.96, which
 blitz-dom 0.3.0-beta.7 declares. `html::NodeId` is blitz-dom's versioned `NodeId` rather than a `usize`. The
 workspace patches are rebased onto the new release: `:focus-visible` follows where the
 focus came from, the fieldset, optgroup and option rules of `:disabled` and `:enabled`
-apply, and fixed-width table columns share a wider table's width. blitz-dom 0.3 matches
+apply, fixed-width table columns share a wider table's width, and the document lends out
+its stylist, so an `@font-face` inside a `@media` block that names a `@custom-media`
+condition counts when the condition matches. blitz-dom 0.3 matches
 `:focus-within` and keeps comments out of layout by itself, so the patches no longer do
 either.
 The pin stays on the beta until 0.3.0 is released.

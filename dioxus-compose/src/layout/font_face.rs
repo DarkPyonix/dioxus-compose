@@ -192,15 +192,36 @@ impl FontFaces {
         // device be borrowed from the document while the rules are read under it.
         let lock = doc.guard().clone();
         let guard = lock.read();
+        // A `@media` block may name a `@custom-media` condition. The cascade keeps the
+        // definitions it collected for each origin, and a sheet's queries are evaluated
+        // against its own origin's, as the cascade evaluates them. blitz-dom keeps its
+        // stylist private, and the workspace patch is what lends it out; without the patch
+        // no definitions are known and a query that names one does not match.
+        //
+        // `stylist_device` brings the device up to date with any viewport or preference
+        // change first.
+        #[cfg(not(feature = "patched-blitz"))]
         let device = doc.stylist_device();
-        // `@custom-media` names are not resolved here: a query that names one does not
-        // match, which leaves its rules out as a browser without the definition would.
-        let custom_media = CustomMediaMap::default();
+        #[cfg(feature = "patched-blitz")]
+        let (stylist, device) = {
+            doc.stylist_device();
+            let doc: &BaseDocument = doc;
+            (doc.stylist(), doc.stylist().device())
+        };
+        #[cfg(not(feature = "patched-blitz"))]
+        let no_custom_media = CustomMediaMap::default();
 
         let mut families: Vec<(String, Vec<Face>)> = Vec::new();
         for (_, sheet) in &sheets {
             let contents = sheet.0.contents(&guard);
-            for rule in contents.effective_rules(device, &custom_media, &guard) {
+            #[cfg(feature = "patched-blitz")]
+            let custom_media: &CustomMediaMap = stylist
+                .cascade_data()
+                .borrow_for_origin(contents.origin)
+                .custom_media_map();
+            #[cfg(not(feature = "patched-blitz"))]
+            let custom_media: &CustomMediaMap = &no_custom_media;
+            for rule in contents.effective_rules(device, custom_media, &guard) {
                 let CssRule::FontFace(face) = rule else {
                     continue;
                 };
