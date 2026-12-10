@@ -2433,9 +2433,14 @@ impl HtmlDom {
                 scale,
                 self.color_scheme,
             ));
-            if scheme_changed {
-                self.layout_state.invalidate_all();
-            }
+            // A new size or scheme can change which `@media` blocks apply, and a box whose
+            // rules change that way has to be laid out as a fresh document would lay it out.
+            // The incremental path keeps boxes, flushed styles and parked subtrees from the
+            // last size, and a flex item could keep the width it was shrunk to below a
+            // breakpoint after a resize took the window above it. Stylo restyles the whole
+            // document on a device change and every box is measured again at a new size
+            // anyway, so starting from scratch costs only the boxes being built again.
+            self.layout_state.invalidate_all();
             return true;
         }
         false
