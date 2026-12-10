@@ -1329,10 +1329,14 @@ fn fr34_5_box_composition_state_is_dropped_with_the_node() {
     );
 }
 
-/// A window opened below a `min-width` breakpoint and then resized above it lays its flex
-/// row out as a document opened at the final size does. Below the breakpoint the find pill
-/// may shrink and loses its label; above it the pill is `flex: none; width: 300px`, the
-/// label is back, and nothing in the row is cut with an ellipsis.
+/// A window opened below a `min-width` breakpoint, laid out there for a few frames, and
+/// then resized above it lays its flex row out as a document opened at the final size does.
+/// Below the breakpoint the find pill may shrink (`min-width: 0`);
+/// above it the pill is `flex: none; width: 300px` and its label is whole.
+///
+/// Nothing in the sheet changes `display`, `position` or a text-shaping property across
+/// the breakpoint, so the resize restyles the row without building any box again: only
+/// the flex properties and the width of the pill and its label box change.
 #[test]
 fn fr34_6_resize_across_a_min_width_breakpoint_lays_out_as_a_fresh_document() {
     const SHEET: &str = "html, body { margin: 0; padding: 0; } \
@@ -1345,7 +1349,6 @@ fn fr34_6_resize_across_a_min_width_breakpoint_lays_out_as_a_fresh_document() {
          .ed-run { flex: 0 1 auto; min-width: 0; overflow: hidden; white-space: nowrap; \
                    text-overflow: ellipsis; } \
          .ed-tail { flex: none; width: 450px; } \
-         @media (max-width: 1100px) { .ed-top .ed-label { display: none; } } \
          @media (min-width: 1101px) { .ed-top .ed-find { flex: none; width: 300px; } } \
          @media (min-width: 1101px) { .ed-top .ed-findbox { flex: none; } }";
 
@@ -1354,9 +1357,7 @@ fn fr34_6_resize_across_a_min_width_breakpoint_lays_out_as_a_fresh_document() {
             div { class: "ed-top",
                 div { class: "ed-brand", "brand" }
                 div { id: "find", class: "ed-find",
-                    span { class: "ed-findbox",
-                        span { class: "ed-label", "Search files" }
-                    }
+                    span { class: "ed-findbox", "Search files and symbols" }
                     span { class: "ed-key", "Cmd P" }
                 }
                 div { id: "run", class: "ed-run", "실행 구성" }
@@ -1365,8 +1366,8 @@ fn fr34_6_resize_across_a_min_width_breakpoint_lays_out_as_a_fresh_document() {
         }
     }
 
-    let dom_at = |width: f32| {
-        let mut dom = HtmlDom::with_config(
+    let new_dom = || {
+        HtmlDom::with_config(
             app,
             HtmlConfig {
                 stylesheets: vec![SHEET.to_string()],
@@ -1375,32 +1376,8 @@ fn fr34_6_resize_across_a_min_width_breakpoint_lays_out_as_a_fresh_document() {
                 ))))),
                 ..HtmlConfig::default()
             },
-        );
-        dom.layout(width, 900.0, 1.0);
-        dom
+        )
     };
-
-    let mut resized = dom_at(900.0);
-    let narrow_find = {
-        let list = resized.display_list().expect("laid out");
-        let find = resized.element_by_id("find").expect("the find pill");
-        list.get(find).expect("the find pill is drawn").rect.width
-    };
-    assert!(
-        narrow_find < 300.0,
-        "below the breakpoint the pill shrinks, it is {narrow_find}px wide"
-    );
-
-    let resized_list = resized.layout(1440.0, 900.0, 1.0).clone();
-    let fresh = dom_at(1440.0);
-    let fresh_list = fresh.display_list().expect("laid out").clone();
-
-    let find = resized.element_by_id("find").expect("the find pill");
-    let pill = resized_list.get(find).expect("the find pill is drawn");
-    assert_eq!(
-        pill.rect.width, 300.0,
-        "above the breakpoint the pill is flex: none and 300px wide after a resize"
-    );
     let runs = |list: &dioxus_compose::html::DisplayList| {
         list.entries
             .iter()
@@ -1408,27 +1385,58 @@ fn fr34_6_resize_across_a_min_width_breakpoint_lays_out_as_a_fresh_document() {
             .map(|run| (run.text.clone(), run.rect, run.ellipsis))
             .collect::<Vec<_>>()
     };
-    for text in ["Search files", "실행 구성"] {
-        let run = runs(&resized_list)
-            .into_iter()
-            .find(|(drawn, _, _)| drawn == text)
-            .unwrap_or_else(|| panic!("{text:?} is drawn after the resize"));
-        assert_eq!(run.2, None, "{text:?} is not cut after the resize: {run:?}");
-    }
-
     let boxes = |list: &dioxus_compose::html::DisplayList| {
         list.entries
             .iter()
             .map(|entry| (entry.tag.clone(), entry.rect))
             .collect::<Vec<_>>()
     };
+
+    // Opened at 1000px and left there for a few frames, so whatever the incremental path
+    // keeps between frames has settled at the narrow size.
+    let mut resized = new_dom();
+    let mut narrow = resized.layout(1000.0, 900.0, 1.0).clone();
+    for _ in 0..2 {
+        narrow = resized.layout(1000.0, 900.0, 1.0).clone();
+    }
+    let find = resized.element_by_id("find").expect("the find pill");
+    let narrow_find = narrow.get(find).expect("the find pill is drawn").rect.width;
+    assert!(
+        narrow_find < 300.0,
+        "below the breakpoint the pill shrinks, it is {narrow_find}px wide"
+    );
+
+    // The same size, scale and scheme, only wider.
+    let wide = resized.layout(1440.0, 900.0, 1.0).clone();
+    let mut fresh = new_dom();
+    let fresh_list = fresh.layout(1440.0, 900.0, 1.0).clone();
+
+    let pill = wide.get(find).expect("the find pill is drawn");
     assert_eq!(
-        boxes(&resized_list),
+        pill.rect.width, 300.0,
+        "above the breakpoint the pill is flex: none and 300px wide after a resize"
+    );
+    for text in ["Search files and symbols", "실행 구성"] {
+        let run = runs(&wide)
+            .into_iter()
+            .find(|(drawn, _, _)| drawn == text)
+            .unwrap_or_else(|| panic!("{text:?} is drawn after the resize"));
+        assert_eq!(run.2, None, "{text:?} is not cut after the resize: {run:?}");
+        // The test measurer gives every character 8px.
+        let whole = text.chars().count() as f32 * 8.0;
+        assert!(
+            run.1.width >= whole,
+            "{text:?} is drawn {}px wide after the resize, its whole width is {whole}px",
+            run.1.width
+        );
+    }
+    assert_eq!(
+        boxes(&wide),
         boxes(&fresh_list),
         "the boxes after a resize across the breakpoint are the boxes of a fresh layout"
     );
     assert_eq!(
-        runs(&resized_list),
+        runs(&wide),
         runs(&fresh_list),
         "the text after a resize across the breakpoint is the text of a fresh layout"
     );
