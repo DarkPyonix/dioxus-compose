@@ -49,6 +49,7 @@
 pub(crate) mod background;
 pub(crate) mod convert;
 mod flex_intrinsic;
+pub(crate) mod font_face;
 pub(crate) mod image;
 pub(crate) mod inline_spans;
 pub(crate) mod list;
@@ -320,6 +321,71 @@ fn clear_cache(node: &mut Node) {
     node.clear_layout_cache();
 }
 
+/// How much of the document one layout touched: a count of nodes, not of time, so a test
+/// can tell work that follows a change from work that follows the size of the page. Only
+/// with the `frame-phases` feature; without it nothing is counted.
+#[cfg(feature = "frame-phases")]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LayoutWork {
+    /// Nodes whose styles were resolved again or flushed to the layout tree. A resolve of
+    /// the whole document counts every node in it.
+    pub styled: usize,
+    /// Nodes Taffy laid out without a cached answer, counted once for each time.
+    pub laid_out: usize,
+}
+
+#[cfg(feature = "frame-phases")]
+thread_local! {
+    static WORK: std::cell::Cell<LayoutWork> = const {
+        std::cell::Cell::new(LayoutWork { styled: 0, laid_out: 0 })
+    };
+}
+
+/// Starts counting a layout's work from nothing.
+#[cfg(feature = "frame-phases")]
+pub(crate) fn reset_work() {
+    WORK.with(|work| work.set(LayoutWork::default()));
+}
+
+/// The work counted since [`reset_work`].
+#[cfg(feature = "frame-phases")]
+pub(crate) fn work() -> LayoutWork {
+    WORK.with(std::cell::Cell::get)
+}
+
+/// Counts `nodes` restyled. The count is only taken with the `frame-phases` feature, and
+/// `nodes` is only computed then.
+macro_rules! note_styled {
+    ($nodes:expr) => {
+        #[cfg(feature = "frame-phases")]
+        {
+            let nodes: usize = $nodes;
+            WORK.with(|work| {
+                let mut counted = work.get();
+                counted.styled += nodes;
+                work.set(counted);
+            });
+        }
+    };
+}
+
+#[cfg(feature = "frame-phases")]
+fn note_laid_out() {
+    WORK.with(|work| {
+        let mut counted = work.get();
+        counted.laid_out += 1;
+        work.set(counted);
+    });
+}
+
+#[cfg(feature = "frame-phases")]
+fn nodes_in_document(doc: &BaseDocument) -> usize {
+    doc.tree()
+        .iter()
+        .filter(|(_, node)| node.flags.is_in_document())
+        .count()
+}
+
 /// State kept between incremental layout passes on an [`HtmlDom`](crate::html::HtmlDom).
 #[derive(Default)]
 pub(crate) struct LayoutState {
@@ -335,6 +401,14 @@ pub(crate) struct LayoutState {
     pub(crate) display_modes: HashMap<DomId, StyloDisplay>,
     pub(crate) positions: HashMap<DomId, Position>,
     pub(crate) viewport: Option<(u32, u32, u32)>,
+    /// The nodes whose computed values the last [`resolve_styles_incremental`] found
+    /// changed, compared value by value rather than by the identity of the values.
+    pub(crate) restyled: Vec<DomId>,
+    /// Those of `restyled` whose text style, colour or text decoration changed: the ones
+    /// whose change can reach the text the boxes inside them draw without restyling them.
+    pub(crate) text_restyled: Vec<DomId>,
+    /// Whether the last [`resolve_styles_incremental`] built the layout boxes again.
+    pub(crate) boxes_rebuilt: bool,
 }
 
 impl LayoutState {
@@ -377,6 +451,7 @@ impl LayoutState {
 /// transition or animation starts at the time of the resolve that first sees it, and a
 /// document resolved at 0 every time never moves past its first values.
 pub(crate) fn resolve_styles(doc: &mut BaseDocument, now: f64) {
+    note_styled!(nodes_in_document(doc));
     #[cfg(feature = "patched-blitz")]
     doc.set_skip_layout_in_resolve(true);
     doc.resolve(now);
@@ -463,6 +538,13 @@ pub(crate) fn resolve_styles_incremental(
     // The nodes in the document whose computed values are new this frame. Only their Taffy
     // styles can have changed: the conversion reads nothing but the computed values.
     let mut restyled: HashSet<DomId> = HashSet::new();
+    // Of those, the ones whose values differ from the ones they had: stylo hands out new
+    // computed values for elements a change did not reach, and only a real change can
+    // reach what the display list draws.
+    let mut value_restyled: Vec<DomId> = Vec::new();
+    // Whether blitz-dom built boxes again below some node this frame: the tree changed, or
+    // a `display`, `position` or text-shaping property did.
+    let mut boxes_rebuilt = !state.initialized || tree_dirty;
     for (id, node) in doc.tree().iter() {
         if !node.flags.is_in_document() {
             continue;
@@ -479,16 +561,33 @@ pub(crate) fn resolve_styles_incremental(
         {
             continue;
         }
+        // Stylo hands out new computed values for elements a change did not reach (a class
+        // change can restyle much of the document to the values it had), so whether the
+        // values themselves changed is decided by comparing them.
+        let values_changed = !state.initialized
+            || state
+                .computed_ptrs
+                .get(&id)
+                .is_none_or(|kept| !same_computed_values(kept, &held));
+        if values_changed {
+            value_restyled.push(id);
+        }
         state.computed_ptrs.insert(id, held);
         restyled.insert(id);
 
         let disp = primary.slow_clone_display();
         let pos = primary.slow_clone_position();
-        if state.display_modes.insert(id, disp) != Some(disp) && state.initialized {
-            box_style_changed_nodes.insert(id);
+        if state.display_modes.insert(id, disp) != Some(disp) {
+            if state.initialized {
+                box_style_changed_nodes.insert(id);
+            }
+            boxes_rebuilt = true;
         }
-        if state.positions.insert(id, pos) != Some(pos) && state.initialized {
-            box_style_changed_nodes.insert(id);
+        if state.positions.insert(id, pos) != Some(pos) {
+            if state.initialized {
+                box_style_changed_nodes.insert(id);
+            }
+            boxes_rebuilt = true;
         }
         let ts = (
             convert::text_style(&primary),
@@ -500,10 +599,23 @@ pub(crate) fn resolve_styles_incremental(
         if state.text_styles.get(&id) != Some(&ts) {
             if state.initialized {
                 text_style_changed_nodes.insert(id);
+                if state
+                    .text_styles
+                    .get(&id)
+                    .is_some_and(|prev| prev.0 != ts.0 || prev.1 != ts.1)
+                {
+                    boxes_rebuilt = true;
+                }
             }
             state.text_styles.insert(id, ts);
         }
     }
+
+    note_styled!(if boxes_rebuilt {
+        nodes_in_document(doc)
+    } else {
+        restyled.len()
+    });
 
     // Box construction may have made new anonymous blocks and pseudo-elements, which are
     // not in the document, so their computed values are compared here by address as well.
@@ -651,8 +763,47 @@ pub(crate) fn resolve_styles_incremental(
     for &id in &invalidated {
         state.texts.texts.remove(&id);
     }
+    state.restyled = value_restyled;
+    state.text_restyled = text_style_changed_nodes.iter().copied().collect();
+    state.boxes_rebuilt = boxes_rebuilt;
     state.initialized = true;
     invalidated
+}
+
+/// Whether two computed styles hold the same values, style struct by style struct. Every
+/// struct this style engine computes is compared, so no property can change unseen.
+fn same_computed_values(
+    a: &style::properties::ComputedValues,
+    b: &style::properties::ComputedValues,
+) -> bool {
+    a.get_background() == b.get_background()
+        && a.get_border() == b.get_border()
+        && a.get_box() == b.get_box()
+        && a.get_column() == b.get_column()
+        && a.get_counters() == b.get_counters()
+        && a.get_effects() == b.get_effects()
+        && a.get_font() == b.get_font()
+        && a.get_inherited_box() == b.get_inherited_box()
+        && a.get_inherited_table() == b.get_inherited_table()
+        && a.get_inherited_text() == b.get_inherited_text()
+        && a.get_inherited_ui() == b.get_inherited_ui()
+        && a.get_list() == b.get_list()
+        && a.get_margin() == b.get_margin()
+        && a.get_outline() == b.get_outline()
+        && a.get_padding() == b.get_padding()
+        && a.get_position() == b.get_position()
+        && a.get_svg() == b.get_svg()
+        && a.get_table() == b.get_table()
+        && a.get_text() == b.get_text()
+        && a.get_ui() == b.get_ui()
+}
+
+/// Counts `nodes` styled by a pass outside this module, for the work counters the
+/// `frame-phases` feature keeps.
+pub(crate) fn note_styled_nodes(nodes: usize) {
+    #[cfg(not(feature = "frame-phases"))]
+    let _ = nodes;
+    note_styled!(nodes);
 }
 
 /// Lays the document out at its current viewport. Returns the text measured on the way,
@@ -3076,6 +3227,8 @@ impl LayoutPartialTree for MeasuredTree<'_> {
 
     fn compute_child_layout(&mut self, node_id: NodeId, inputs: LayoutInput) -> LayoutOutput {
         compute_cached_layout(self, node_id, inputs, |tree, node_id, inputs| {
+            #[cfg(feature = "frame-phases")]
+            note_laid_out();
             let id = dom_node_id(node_id);
             let route = tree.route(id);
             // blitz-dom's own implementation lays out the out-of-flow boxes its subtree

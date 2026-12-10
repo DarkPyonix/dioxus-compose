@@ -1,0 +1,3 @@
+# The pure Compose half of the width transition frame-time comparison. See ../README.md.
+modules:
+  - app

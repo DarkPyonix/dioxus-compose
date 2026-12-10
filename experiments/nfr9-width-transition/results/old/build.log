@@ -1,0 +1,317 @@
+date: 2026-11-30T22:10:15Z
+dioxus-compose: 7d5680f711fea36090ec70f7200bfaf311474d1f
+macOS: 26.5.1 (25F80)
+machine: Macmini9,1 Apple M1
+memory_bytes: 17179869184
+load: { 3.17 2.86 2.75 }
+power: Now drawing from 'AC Power'
+displays:
+  Resolution: 2560 x 1440 (QHD/WQHD - Wide Quad High Definition)
+  UI Looks like: 2560 x 1440 @ 75.00Hz
+  Main Display: Yes
+rustc: rustc 1.98.0 (88d9e12ae 2026-08-18)
+frames: 1800 warmup: 120 turn_hz: 60 display_hz: 75.00
+==> patched blitz-dom
+apply-patches: blitz-dom-0.2.4 is already patched
+==> cargo build --release (dioxus-compose app)
+   Compiling proc-macro2 v1.0.107
+   Compiling unicode-ident v1.0.26
+   Compiling quote v1.0.47
+   Compiling serde_core v1.0.229
+   Compiling syn v3.0.6
+   Compiling syn v2.0.119
+   Compiling smallvec v1.16.1
+   Compiling serde v1.0.229
+   Compiling serde_derive v1.0.229
+   Compiling libc v0.2.189
+   Compiling cfg-if v1.0.5
+   Compiling stable_deref_trait v1.2.1
+   Compiling rand_core v0.6.4
+   Compiling siphasher v1.0.4
+   Compiling phf_shared v0.11.3
+   Compiling rand v0.8.8
+   Compiling synstructure v0.14.0
+   Compiling phf_generator v0.11.3
+   Compiling zerofrom-derive v0.1.8
+   Compiling yoke-derive v0.8.4
+   Compiling scopeguard v1.2.0
+   Compiling zerofrom v0.1.8
+   Compiling parking_lot_core v0.9.12
+   Compiling yoke v0.8.3
+   Compiling lock_api v0.4.14
+   Compiling zerovec-derive v0.11.6
+   Compiling parking_lot v0.12.5
+   Compiling zerovec v0.11.8
+   Compiling displaydoc v0.2.7
+   Compiling bitflags v2.13.2
+   Compiling fnv v1.0.7
+   Compiling writeable v0.6.4
+   Compiling ident_case v1.0.1
+   Compiling tinystr v0.8.4
+   Compiling bytemuck_derive v1.12.1
+   Compiling litemap v0.8.3
+   Compiling new_debug_unreachable v1.0.6
+   Compiling libm v0.2.16
+   Compiling icu_locale_core v2.3.0
+   Compiling bytemuck v1.25.2
+   Compiling phf_codegen v0.11.3
+   Compiling version_check v0.9.5
+   Compiling phf_macros v0.11.3
+   Compiling precomputed-hash v0.1.1
+   Compiling rustversion v1.0.23
+   Compiling log v0.4.34
+   Compiling autocfg v1.5.1
+   Compiling num-traits v0.2.19
+   Compiling string_cache v0.8.9
+   Compiling phf v0.11.3
+   Compiling core_maths v0.1.1
+   Compiling potential_utf v0.1.6
+   Compiling zerotrie v0.2.5
+   Compiling string_cache_codegen v0.5.4
+   Compiling once_cell v1.21.4
+   Compiling icu_provider v2.3.1
+   Compiling utf8_iter v1.0.4
+   Compiling icu_collections v2.3.0
+   Compiling darling_core v0.20.11
+   Compiling rustc-hash v2.1.3
+   Compiling icu_normalizer_data v2.3.0
+   Compiling itoa v1.0.18
+   Compiling icu_properties_data v2.3.0
+   Compiling memmap2 v0.9.11
+   Compiling synstructure v0.13.2
+   Compiling dtoa v1.0.11
+   Compiling darling_macro v0.20.11
+   Compiling dtoa-short v0.3.5
+   Compiling darling v0.20.11
+   Compiling slotmap v1.1.1
+   Compiling cssparser-macros v0.6.1
+   Compiling crossbeam-utils v0.8.23
+   Compiling cssparser v0.35.0
+   Compiling icu_properties v2.3.0
+   Compiling icu_normalizer v2.3.0
+   Compiling web_atoms v0.1.3
+   Compiling selectors v0.32.0
+   Compiling servo_arc v0.4.3
+   Compiling derive_more-impl v2.1.1
+   Compiling arrayvec v0.7.8
+   Compiling thin-vec v0.2.20
+   Compiling smallbitvec v2.6.1
+   Compiling crossbeam-epoch v0.9.21
+   Compiling to_shmem v0.2.0
+   Compiling derive_more v2.1.1
+   Compiling idna_adapter v1.2.2
+   Compiling to_shmem_derive v0.1.0
+   Compiling euclid v0.22.14
+   Compiling rayon-core v1.13.0
+   Compiling percent-encoding v2.3.2
+   Compiling pin-project-lite v0.2.17
+   Compiling equivalent v1.0.2
+   Compiling crossbeam-deque v0.8.8
+   Compiling icu_locale_fallback_data v2.3.0
+   Compiling form_urlencoded v1.2.2
+   Compiling idna v1.1.0
+   Compiling app_units v0.7.8
+   Compiling tracing-core v0.1.36
+   Compiling stylo_atoms v0.8.0
+   Compiling font-types v0.10.1
+   Compiling tracing-attributes v0.1.31
+   Compiling same-file v1.0.6
+   Compiling slab v0.4.12
+   Compiling mac v0.1.1
+   Compiling crc32fast v1.5.2
+   Compiling thiserror v2.0.20
+   Compiling objc2 v0.6.4
+   Compiling void v1.0.2
+   Compiling icu_segmenter_data v2.3.0
+   Compiling stylo_malloc_size_of v0.8.0
+   Compiling tracing v0.1.44
+   Compiling futf v0.1.5
+   Compiling walkdir v2.5.0
+   Compiling read-fonts v0.35.0
+   Compiling url v2.5.8
+   Compiling encoding_rs v0.8.42
+   Compiling font-types v0.12.6
+   Compiling thiserror-impl v2.0.20
+   Compiling lazy_static v1.5.1
+   Compiling futures-core v0.3.34
+   Compiling simd-adler32 v0.3.10
+   Compiling bytes v1.12.1
+   Compiling anyhow v1.0.104
+   Compiling either v1.18.0
+   Compiling konst_macro_rules v0.2.19
+   Compiling utf-8 v0.7.6
+   Compiling objc2-encode v4.1.0
+   Compiling unicode-xid v0.2.6
+   Compiling adler2 v2.0.1
+   Compiling miniz_oxide v0.9.1
+   Compiling const_format_proc_macros v0.2.34
+   Compiling tendril v0.4.3
+   Compiling konst v0.2.20
+   Compiling stylo v0.8.0
+   Compiling read-fonts v0.41.0
+   Compiling icu_locale_fallback v2.3.0
+   Compiling malloc_size_of_derive v0.1.3
+   Compiling ttf-parser v0.25.1
+   Compiling proc-macro2-diagnostics v0.10.1
+   Compiling darling_core v0.21.3
+   Compiling objc2-core-foundation v0.3.2
+   Compiling subsecond-types v0.7.10
+   Compiling libloading v0.8.9
+   Compiling pin-project-internal v1.1.13
+   Compiling allocator-api2 v0.2.21
+   Compiling hashbrown v0.17.1
+   Compiling float-cmp v0.9.0
+   Compiling futures-task v0.3.34
+   Compiling unicode-segmentation v1.13.3
+   Compiling simdutf8 v0.1.5
+   Compiling foldhash v0.1.5
+   Compiling multiversion_no_op v1.0.0
+   Compiling hashbrown v0.15.5
+   Compiling keyboard-types v0.7.0
+   Compiling futures-util v0.3.34
+   Compiling strict-num v0.1.1
+   Compiling indexmap v2.14.2
+   Compiling pin-project v1.1.13
+   Compiling subsecond v0.7.10
+   Compiling objc2-core-text v0.3.2
+   Compiling darling_macro v0.21.3
+   Compiling stylo_traits v0.8.0
+   Compiling icu_segmenter v2.3.0
+   Compiling flate2 v1.1.10
+   Compiling rayon v1.12.0
+   Compiling skrifa v0.44.0
+   Compiling const_format v0.2.36
+   Compiling markup5ever v0.35.0
+   Compiling objc2-foundation v0.3.2
+   Compiling itertools v0.14.0
+   Compiling futures-channel v0.3.34
+   Compiling generational-box v0.7.10
+   Compiling stylo_dom v0.8.0
+   Compiling kurbo v0.11.3
+   Compiling uluru v3.1.0
+   Compiling stylo_derive v0.8.0
+   Compiling num-integer v0.1.47
+   Compiling num_cpus v1.17.0
+   Compiling warnings-macro v0.2.0
+   Compiling num-derive v0.4.2
+   Compiling grid v1.0.1
+   Compiling linebender_resource_handle v0.1.1
+   Compiling longest-increasing-subsequence v0.1.0
+   Compiling mime v0.3.17
+   Compiling dioxus-core-types v0.7.10
+   Compiling unicode-properties v0.1.4
+   Compiling unicode-ccc v0.4.0
+   Compiling unicode-script v0.5.8
+   Compiling matches v0.1.10
+   Compiling byteorder v1.5.0
+   Compiling atomic_refcell v0.1.14
+   Compiling stylo_config v0.8.0
+   Compiling alloc-no-stdlib v2.0.4
+   Compiling stylo_static_prefs v0.8.0
+   Compiling tinyvec v1.13.3
+   Compiling static_assertions v1.1.0
+   Compiling unicode-bidi-mirroring v0.4.0
+   Compiling arrayref v0.3.9
+   Compiling tiny-skia-path v0.11.4
+   Compiling rustybuzz v0.20.1
+   Compiling fontdb v0.23.0
+   Compiling brotli-decompressor v5.0.3
+   Compiling convert_case v0.8.0
+   Compiling dioxus-core v0.7.10
+   Compiling fontique v0.6.0
+   Compiling taffy v0.9.2
+   Compiling warnings v0.2.1
+   Compiling svgtypes v0.15.3
+   Compiling swash v0.2.10
+   Compiling darling v0.21.3
+   Compiling http v1.5.0
+   Compiling skrifa v0.37.0
+   Compiling harfrust v0.3.2
+   Compiling simplecss v0.2.2
+   Compiling smol_str v0.2.2
+   Compiling base64 v0.22.1
+   Compiling unicode-vo v0.1.0
+   Compiling unicode-bidi v0.3.18
+   Compiling cursor-icon v1.2.0
+   Compiling data-url v0.3.2
+   Compiling imagesize v0.13.0
+   Compiling pico-args v0.5.0
+   Compiling roxmltree v0.20.0
+   Compiling byteorder-lite v0.1.0
+   Compiling xmlwriter v0.1.0
+   Compiling usvg v0.45.1
+   Compiling image v0.25.6
+   Compiling blitz-traits v0.2.0
+   Compiling parley v0.6.0
+   Compiling enumset_derive v0.15.0
+   Compiling dioxus-rsx v0.7.10
+   Compiling dioxus-signals v0.7.10
+   Compiling stylo_taffy v0.2.0
+   Compiling wuff v0.2.9
+   Compiling match_token v0.35.0
+   Compiling accesskit v0.17.1
+   Compiling fastrand v2.5.0
+   Compiling compose-rust v0.0.12 (https://github.com/DarkPyonix/compose-rust?rev=8cf64810d341877c962fe99e897a13aff140f607#8cf64810)
+   Compiling html-escape v0.2.15
+   Compiling debug_timer v0.1.3
+   Compiling color v0.3.3
+   Compiling blitz-dom v0.2.4 (/Volumes/macMini/darkpyonix/dioxus-compose/.claude/worktrees/nfr9/.scratch/patched/blitz-dom-0.2.4)
+warning: value assigned to `*anonymous_block_id` is never read
+   --> /Volumes/macMini/darkpyonix/dioxus-compose/.claude/worktrees/nfr9/.scratch/patched/blitz-dom-0.2.4/src/layout/construct.rs:521:21
+    |
+521 |                     *anonymous_block_id = None;
+    |                     ^^^^^^^^^^^^^^^^^^^^^^^^^^ this value is reassigned later and never used
+...
+525 |             *anonymous_block_id = None;
+    |             -------------------------- `*anonymous_block_id` is overwritten here before the previous value is read
+    |
+    = note: `#[warn(unused_assignments)]` (part of `#[warn(unused)]`) on by default
+
+   Compiling html5ever v0.35.0
+   Compiling dioxus-hooks v0.7.10
+   Compiling dioxus-core-macro v0.7.10
+   Compiling enumset v1.1.14
+   Compiling dioxus-html-internal-macro v0.7.10
+   Compiling xml5ever v0.35.0
+   Compiling compose-rust-macros v0.0.12 (https://github.com/DarkPyonix/compose-rust?rev=8cf64810d341877c962fe99e897a13aff140f607#8cf64810)
+   Compiling async-trait v0.1.92
+   Compiling dioxus-html v0.7.10
+warning: `blitz-dom` (lib) generated 1 warning
+   Compiling blitz-html v0.2.0
+   Compiling dioxus-compose v0.0.1 (/Volumes/macMini/darkpyonix/dioxus-compose/.claude/worktrees/nfr9/dioxus-compose)
+   Compiling nfr9-width-transition-dioxus v0.0.0 (/Volumes/macMini/darkpyonix/dioxus-compose/.claude/worktrees/nfr9/experiments/nfr9-width-transition/dioxus)
+    Finished `release` profile [optimized] target(s) in 3m 28s
+==> compose-rust toolchain wrapper from /Users/ibrew/.cargo/git/checkouts/compose-rust-318c38be91b74dab/8cf6481 (rev 8cf6481)
+==> kotlin build -m app (macosArm64)
+==> konanc -produce program -opt (macos_arm64)
+==> running compose (stopped after 188s if it has not finished)
+nfr9: wrote /Volumes/macMini/darkpyonix/dioxus-compose/.claude/worktrees/nfr9/experiments/nfr9-width-transition/results/compose.json
+==> running dioxus-compose (driven) (stopped after 188s if it has not finished)
+compose-rust: a measure call was refused with status -5: the Renderer has nothing to measure with yet (no first frame, or no renderer). Every size in it is zero and the layout carried on.
+2026-12-01 07:16:19.737 nfr9-dioxus[93880:2265027] compose-rust: a window of our own, 400x800 at 1.0x, with no toolkit in it
+2026-12-01 07:16:19.738 nfr9-dioxus[93880:2265027] compose-rust: Compose scene created, main dispatcher kotlinx.coroutines.DarwinMainDispatcher (compose.main.dispatcher=unset), window 400x800 at 1.0x
+2026-12-01 07:16:19.865 nfr9-dioxus[93880:2265027] compose-rust: first frame drawn, 400x800
+nfr9: wrote /Volumes/macMini/darkpyonix/dioxus-compose/.claude/worktrees/nfr9/experiments/nfr9-width-transition/results/dioxus-driven.json
+==> running dioxus-compose (css) (stopped after 188s if it has not finished)
+compose-rust: a measure call was refused with status -5: the Renderer has nothing to measure with yet (no first frame, or no renderer). Every size in it is zero and the layout carried on.
+2026-12-01 07:16:45.631 nfr9-dioxus[93922:2266101] compose-rust: a window of our own, 400x800 at 1.0x, with no toolkit in it
+2026-12-01 07:16:45.631 nfr9-dioxus[93922:2266101] compose-rust: Compose scene created, main dispatcher kotlinx.coroutines.DarwinMainDispatcher (compose.main.dispatcher=unset), window 400x800 at 1.0x
+2026-12-01 07:16:45.744 nfr9-dioxus[93922:2266101] compose-rust: first frame drawn, 400x800
+nfr9: wrote /Volumes/macMini/darkpyonix/dioxus-compose/.claude/worktrees/nfr9/experiments/nfr9-width-transition/results/dioxus-css.json
+==> cargo bench html_frame (the Host's share of a frame, no window)
+
+turn: 60 Hz (period the missed turns are counted against), display: 75.00 Hz
+app                p50 ms   p95 ms   p99 ms   max ms  missed  p99 over   cpu/frm  cpu over    ui/frm   ui over
+compose           16.6653  18.3723  18.6470  18.7853       0         -    4.1568         -    3.0890         -
+dioxus-css         8.3669  18.6500  19.3028  19.8745       0     +3.5%    5.8800    +41.5%    3.9350    +27.4%
+dioxus-driven      7.6772  19.3937  19.7568  20.1135       0     +6.0%   10.4948   +152.5%    6.7592   +118.8%
+
+cpu/frm: process CPU time (user + system, all threads) per measured frame, ms.
+ui/frm:  CPU time of the UI thread, which runs the Host and Compose, per measured frame, ms.
+Host only (bench, no window, p99 per frame): 1.2646 ms; see bench.txt for the stages.
+
+NFR-9's budget is p99 within +10% of the Compose baseline. The CPU columns show the
+overhead while both keep up with the turn, when the p99s cannot.
+Results: /Volumes/macMini/darkpyonix/dioxus-compose/.claude/worktrees/nfr9/experiments/nfr9-width-transition/results
+==> deleting build outputs
+EXIT 0

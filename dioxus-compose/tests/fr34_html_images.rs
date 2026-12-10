@@ -2,7 +2,7 @@
 //! the display list and in the plan.
 //!
 //! Nothing here is ever fetched. The application answers for images through an
-//! `ImageResolver`; these tests use one that knows a fixed list of URLs and records every
+//! `ResourceResolver`; these tests use one that knows a fixed list of URLs and records every
 //! question it is asked. Expected numbers follow from the CSS in each fixture and the
 //! natural sizes the resolver answers, worked out by hand.
 
@@ -17,8 +17,8 @@ use blitz_traits::shell::{ColorScheme, Viewport};
 use dioxus_compose::html::prelude::*;
 use dioxus_compose::html::{
     AssetId, BackgroundImage, BackgroundLayer, BaseDocument, DisplayList, GradientStop, HtmlConfig,
-    HtmlDom, ImageFallback, ImageResolver, ImageSize, LiteralColours, ModifierSlot, NodeEntry,
-    NodeId, Plan, PlanChange, PlanKey, PlanKind, PlanModifier, Rect, Rgba, TextMeasureRequest,
+    HtmlDom, ImageFallback, ImageSize, LiteralColours, ModifierSlot, NodeEntry, NodeId, Plan,
+    PlanChange, PlanKey, PlanKind, PlanModifier, Rect, ResourceResolver, Rgba, TextMeasureRequest,
     TextMeasurer, TextMetrics, TileRepeat, diff, element_by_id, layout_document_with,
     plan_from_images,
 };
@@ -39,7 +39,7 @@ impl TextMeasurer for FakeMeasurer {
     }
 }
 
-/// Every question an [`ImageResolver`] was asked, in order.
+/// Every question an [`ResourceResolver`] was asked, in order.
 #[derive(Default, Debug)]
 struct Questions {
     sizes: Vec<String>,
@@ -67,7 +67,7 @@ impl KnownImages {
     }
 }
 
-impl ImageResolver for KnownImages {
+impl ResourceResolver for KnownImages {
     fn resolve(&mut self, url: &str) -> Option<AssetId> {
         self.questions.borrow_mut().assets.push(url.to_string());
         self.find(url).map(|(_, _, asset)| *asset)
@@ -84,7 +84,7 @@ struct NoImages {
     questions: Rc<RefCell<Questions>>,
 }
 
-impl ImageResolver for NoImages {
+impl ResourceResolver for NoImages {
     fn resolve(&mut self, url: &str) -> Option<AssetId> {
         self.questions.borrow_mut().assets.push(url.to_string());
         None
@@ -130,7 +130,10 @@ fn assert_stops(actual: &[GradientStop], expected: &[(f32, Rgba)]) {
 }
 
 /// Parses and lays out `html` in an 800 by 600 viewport, with natural sizes from `images`.
-fn layout_html(html: &str, images: Option<&mut dyn ImageResolver>) -> (BaseDocument, DisplayList) {
+fn layout_html(
+    html: &str,
+    images: Option<&mut dyn ResourceResolver>,
+) -> (BaseDocument, DisplayList) {
     let config = DocumentConfig {
         viewport: Some(Viewport::new(800, 600, 1.0, ColorScheme::Light)),
         ..DocumentConfig::default()
@@ -158,11 +161,11 @@ fn only_layer(entry: &NodeEntry) -> &BackgroundLayer {
     &entry.backgrounds[0]
 }
 
-fn margin_free(images: Option<Box<dyn ImageResolver>>) -> HtmlConfig {
+fn margin_free(images: Option<Box<dyn ResourceResolver>>) -> HtmlConfig {
     HtmlConfig {
         stylesheets: vec!["html, body { margin: 0; padding: 0; }".to_string()],
         measurer: Some(Box::new(FakeMeasurer)),
-        images,
+        resources: images,
         ..HtmlConfig::default()
     }
 }
@@ -764,7 +767,7 @@ fn assert_fallback_plan(plan: &Plan, img: NodeId, content: Rect, text: &str, at:
 #[test]
 fn fr34_unresolved_img_with_alt_takes_the_room_of_its_icon_and_alt_text() {
     let questions = Rc::new(RefCell::new(Questions::default()));
-    let resolvers: [Option<Box<dyn ImageResolver>>; 2] = [
+    let resolvers: [Option<Box<dyn ResourceResolver>>; 2] = [
         None,
         Some(Box::new(NoImages {
             questions: questions.clone(),

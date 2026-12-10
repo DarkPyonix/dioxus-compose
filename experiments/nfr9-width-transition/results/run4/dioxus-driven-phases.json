@@ -1,0 +1,24 @@
+{
+  "frames": 1800,
+  "unit": "ns",
+  "unattributed_total": 44649405,
+  "phases": {
+    "host_frame": { "frames": 1800, "total": 4959750908, "mean": 2755417.2, "min": 2493458, "max": 3155375, "p50": 2883583, "p90": 2883583, "p99": 3145727 },
+    "event_handler": { "frames": 1800, "total": 0, "mean": 0.0, "min": 0, "max": 0, "p50": 0, "p90": 0, "p99": 0 },
+    "virtual_dom": { "frames": 1800, "total": 55733369, "mean": 30963.0, "min": 24417, "max": 56625, "p50": 30719, "p90": 36863, "p99": 40959 },
+    "style_resolve": { "frames": 1800, "total": 528311392, "mean": 293506.3, "min": 244333, "max": 443958, "p50": 294911, "p90": 327679, "p99": 393215 },
+    "layout": { "frames": 1800, "total": 111712923, "mean": 62062.7, "min": 53042, "max": 98417, "p50": 65535, "p90": 73727, "p99": 81919 },
+    "display_list": { "frames": 1800, "total": 533870792, "mean": 296594.9, "min": 262875, "max": 387416, "p50": 294911, "p90": 327679, "p99": 360447 },
+    "plan": { "frames": 1800, "total": 721040221, "mean": 400577.9, "min": 357459, "max": 522875, "p50": 425983, "p90": 425983, "p99": 458751 },
+    "bridge_apply": { "frames": 1800, "total": 2952084883, "mean": 1640047.2, "min": 1506417, "max": 1880167, "p50": 1703935, "p90": 1835007, "p99": 1835007 },
+    "batch_finish": { "frames": 1800, "total": 503877, "mean": 279.9, "min": 41, "max": 5041, "p50": 255, "p90": 447, "p99": 575 },
+    "poll_work": { "frames": 1800, "total": 11844046, "mean": 6580.0, "min": 4042, "max": 15458, "p50": 6655, "p90": 9215, "p99": 10239 },
+    "measure_wait": { "frames": 1800, "total": 0, "mean": 0.0, "min": 0, "max": 0, "p50": 0, "p90": 0, "p99": 0 }
+  },
+  "counters": {
+    "measure_calls": { "frames": 1800, "total": 0, "mean": 0.0, "min": 0, "max": 0, "p50": 0, "p90": 0, "p99": 0 },
+    "measured_items": { "frames": 1800, "total": 0, "mean": 0.0, "min": 0, "max": 0, "p50": 0, "p90": 0, "p99": 0 },
+    "batch_records": { "frames": 1800, "total": 3600, "mean": 2.0, "min": 2, "max": 2, "p50": 2, "p90": 2, "p99": 2 },
+    "batch_bytes": { "frames": 1800, "total": 122400, "mean": 68.0, "min": 68, "max": 68, "p50": 68, "p90": 68, "p99": 68 }
+  }
+}

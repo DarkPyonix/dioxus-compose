@@ -13,7 +13,7 @@
 //!
 //! Nothing is fetched. An `<img src>` or a CSS `url()` is recorded as written, resolved
 //! against the document's base URL when there is one, and what it draws is up to the
-//! application's [`ImageResolver`]: it names the asset for a URL when the plan is built,
+//! application's [`ResourceResolver`]: it names the asset for a URL when the plan is built,
 //! and may tell layout an image's natural size. Without one, an image draws nothing.
 //!
 //! Text is sized by a [`TextMeasurer`], so the engine that draws the text can also be the
@@ -85,11 +85,11 @@ pub type NodeId = blitz_dom::NodeId;
 
 pub use crate::dom::{
     AppRegion, ClipboardEventData, Cursor, DialogElement, HtmlConfig, HtmlDom, KeyInput,
-    PointerInput, PointerKind, PointerSubscription, PointerType, ScrollPosition,
+    PointerInput, PointerKind, PointerSubscription, PointerType, ScrollPosition, TextInputPhase,
     TransitionEventData, UserSelect, WheelMode, element_by_id,
 };
 pub use crate::html_widget::{WidgetView, WidgetViewProps};
-pub use crate::layout::image::{AssetId, ImageResolver, ImageSize};
+pub use crate::layout::image::{AssetId, ImageSize, ResourceResolver};
 pub use crate::layout::measure::{
     OverflowWrap, ParleyMeasurer, SpanRun, TextLineHeight, TextMeasureRequest, TextMeasurer,
     TextMetrics, TextStyle, TextWhiteSpace, WhiteSpaceCollapse, WidthConstraint, WordBreak,
@@ -108,9 +108,10 @@ pub use crate::paint::display_list::{
     TileRepeat, Transform2D, Transform3D, TransformFunction, TransformFunction3D, TransitionStart,
 };
 pub use crate::paint::plan::{
-    BorderSide, Brush, BrushId, ColourResolver, ColourUse, LiteralColours, ModifierSlot, Plan,
-    PlanChange, PlanDropdown, PlanImage, PlanKey, PlanKind, PlanModifier, PlanNode, PlanText,
-    PlanTextField, diff, plan_from, plan_from_images, plan_from_with,
+    BorderSide, Brush, BrushId, ColourResolver, ColourUse, IncrementalPlan, LiteralColours,
+    ModifierSlot, Plan, PlanChange, PlanDropdown, PlanImage, PlanKey, PlanKind, PlanModifier,
+    PlanNode, PlanStats, PlanText, PlanTextField, diff, plan_from, plan_from_images,
+    plan_from_with,
 };
 pub use blitz_dom::BaseDocument;
 pub use blitz_traits::shell::ColorScheme;
@@ -118,7 +119,7 @@ pub use motion_events::{
     onanimationcancel, ontransitioncancel, ontransitionrun, ontransitionstart, transition,
 };
 pub use runtime::{HtmlRuntime, launch, runtime_for};
-pub(crate) use runtime::{css_extent, page_zoom};
+pub(crate) use runtime::{css_extent, page_zoom, set_frame_time};
 
 /// Adds the user-agent rules this crate relies on for form controls to a document that
 /// did not come from an [`HtmlDom`]: a `<select>` is a box of its own, and its options are
@@ -150,7 +151,7 @@ pub fn layout_document(doc: &mut BaseDocument, measurer: &mut dyn TextMeasurer) 
 pub fn layout_document_with(
     doc: &mut BaseDocument,
     measurer: &mut dyn TextMeasurer,
-    images: Option<&mut dyn ImageResolver>,
+    images: Option<&mut dyn ResourceResolver>,
     base_url: Option<&str>,
 ) -> DisplayList {
     let mut lookup = image::ImageLookup::new(images, base_url);
@@ -170,9 +171,9 @@ pub fn layout_document_with(
 /// takes one or the other.
 pub mod prelude {
     pub use super::{
-        AssetId, ClipboardEventData, DialogElement, HtmlConfig, HtmlDom, ImageResolver, ImageSize,
-        KeyInput, TransitionEventData, WidgetView, launch, onanimationcancel, ontransitioncancel,
-        ontransitionrun, ontransitionstart, transition,
+        AssetId, ClipboardEventData, DialogElement, HtmlConfig, HtmlDom, ImageSize, KeyInput,
+        ResourceResolver, TransitionEventData, WidgetView, launch, onanimationcancel,
+        ontransitioncancel, ontransitionrun, ontransitionstart, transition,
     };
     pub use crate::hooks::use_zoom;
     pub use compose_rust::{Zoom, ZoomHandle};

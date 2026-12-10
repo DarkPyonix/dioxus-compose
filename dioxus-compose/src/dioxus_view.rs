@@ -407,18 +407,27 @@ impl Runtime for CompositionRuntime {
     }
 
     fn render(&mut self, frame_time_nanos: Option<u64>) {
+        let _call = frame_call!(Render);
+        crate::html::set_frame_time(frame_time_nanos);
         Runtime::render(&mut self.composition, frame_time_nanos);
         self.finish();
+        crate::html::set_frame_time(None);
     }
 
     fn handle_event(&mut self, event: &HostEvent<'_>) -> Result<i64, ProtocolError> {
-        if let Some(result) = crate::html_view::route_event(event) {
-            return result;
-        }
-        if let Some(result) = route_event(event) {
-            return result;
-        }
-        self.composition.handle_event(event)
+        let _call = frame_call!(Event);
+        let result = {
+            let _span = frame_phase!(EventHandler);
+            if let Some(result) = crate::html_view::route_event(event) {
+                result
+            } else if let Some(result) = route_event(event) {
+                result
+            } else {
+                self.composition.handle_event(event)
+            }
+        };
+        frame_event_failed!(result);
+        result
     }
 
     fn size_token(&self, node_id: u32) -> Option<u32> {
@@ -430,6 +439,11 @@ impl Runtime for CompositionRuntime {
     }
 
     fn poll_work(&mut self, context: &mut Context<'_>) -> Poll<()> {
+        let _call = frame_call!(Poll);
+        // The Host closes the batch after this call, and this is the last place the frame
+        // can see it.
+        frame_probe_batch!(self.composition.batch_mut());
+        let _span = frame_phase!(PollWork);
         let outer = self.composition.poll_work(context);
         // Every tree and island is polled whether or not the composition has work, so
         // each one has registered the waker.
