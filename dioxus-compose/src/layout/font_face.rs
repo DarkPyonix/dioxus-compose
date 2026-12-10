@@ -22,8 +22,9 @@ use std::rc::Rc;
 use blitz_dom::BaseDocument;
 use blitz_dom::node::SpecialElementData;
 use compose_rust::schema::AssetKind;
-use style::font_face::{ComputedFontStyleDescriptor, Source};
-use style::stylesheets::{CssRule, StylesheetInDocument};
+use style::font_face::Source;
+use style::stylesheets::{CssRule, CustomMediaMap, StylesheetInDocument};
+use style::values::computed::font::FontStyle;
 
 use super::image::{ResourceResolver, as_written};
 
@@ -192,15 +193,21 @@ impl FontFaces {
         let lock = doc.guard().clone();
         let guard = lock.read();
         let device = doc.stylist_device();
+        // `@custom-media` names are not resolved here: a query that names one does not
+        // match, which leaves its rules out as a browser without the definition would.
+        let custom_media = CustomMediaMap::default();
 
         let mut families: Vec<(String, Vec<Face>)> = Vec::new();
         for (_, sheet) in &sheets {
-            for rule in sheet.0.effective_rules(device, &guard) {
+            let contents = sheet.0.contents(&guard);
+            for rule in contents.effective_rules(device, &custom_media, &guard) {
                 let CssRule::FontFace(face) = rule else {
                     continue;
                 };
                 let face = face.read_with(&guard);
-                let (Some(family), Some(sources)) = (&face.family, &face.sources) else {
+                let descriptors = &face.descriptors;
+                let (Some(family), Some(sources)) = (&descriptors.font_family, &descriptors.src)
+                else {
                     continue;
                 };
                 let name: &str = family.name.as_ref();
@@ -218,24 +225,27 @@ impl FontFaces {
                 let Some(id) = id else {
                     continue;
                 };
-                let weight = face
-                    .weight
+                // A range whose bounds are a `calc()` that cannot be resolved here counts as
+                // absent, so the face takes the descriptor's initial value.
+                let weight = descriptors
+                    .font_weight
                     .as_ref()
-                    .map(|range| {
-                        let (a, b) = (range.0.compute().value(), range.1.compute().value());
-                        (a.min(b), a.max(b))
-                    })
+                    .and_then(|range| range.compute())
+                    .map(|range| (range.0.value(), range.1.value()))
                     .unwrap_or((400.0, 400.0));
-                let slant = match face.style.as_ref().map(|style| style.compute()) {
+                let slant = match descriptors
+                    .font_style
+                    .as_ref()
+                    .and_then(|style| style.compute())
+                {
                     None => Slant::Normal,
-                    Some(ComputedFontStyleDescriptor::Italic) => Slant::Italic,
-                    Some(ComputedFontStyleDescriptor::Oblique(min, max)) => {
-                        if min == 0.0 && max == 0.0 {
-                            Slant::Normal
-                        } else {
-                            Slant::Oblique
-                        }
+                    Some(range) if range.0 == FontStyle::ITALIC => Slant::Italic,
+                    Some(range)
+                        if range.0.oblique_degrees() == 0.0 && range.1.oblique_degrees() == 0.0 =>
+                    {
+                        Slant::Normal
                     }
+                    Some(_) => Slant::Oblique,
                 };
                 let entry = Face { id, weight, slant };
                 match families

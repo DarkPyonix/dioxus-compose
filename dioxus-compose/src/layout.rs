@@ -791,7 +791,7 @@ pub(crate) fn resolve_styles_incremental(
 }
 
 /// Whether two computed styles hold the same values, style struct by style struct. Every
-/// struct this style engine computes is compared, so no property can change unseen.
+/// struct stylo's servo build computes is compared, so no property can change unseen.
 fn same_computed_values(
     a: &style::properties::ComputedValues,
     b: &style::properties::ComputedValues,
@@ -812,13 +812,11 @@ fn same_computed_values(
         && a.get_margin() == b.get_margin()
         && a.get_outline() == b.get_outline()
         && a.get_padding() == b.get_padding()
-        && a.get_page() == b.get_page()
         && a.get_position() == b.get_position()
         && a.get_svg() == b.get_svg()
         && a.get_table() == b.get_table()
         && a.get_text() == b.get_text()
         && a.get_ui() == b.get_ui()
-        && a.get_xul() == b.get_xul()
 }
 
 /// Counts `nodes` styled by a pass outside this module, for the work counters the
