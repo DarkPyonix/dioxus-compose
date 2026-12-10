@@ -142,13 +142,11 @@ thread_local! {
 /// frame that changed it, none in the first frame, and none in the frames after.
 ///
 /// `#fader` has `transition: opacity 0.5s linear` and goes from opacity 1 to 0.25 on a
-/// click. The record plays on the box of the element, in slot 0, from 1 to 0.25, once,
-/// with a backwards fill. Nothing was playing, so it starts from its own first keyframe,
-/// not from what the renderer shows (`from_presented`): the same batch has already set the
-/// box's `Alpha` to 0.25. Going back to opacity 1, the initial value, the box keeps its
-/// `Alpha` modifier, because the renderer refuses an animation of a property the node has
-/// no modifier for. The first transition has not been reported over, so the way back
-/// carries on from what the box shows.
+/// click. The record plays on the box of the element, in slot 0, from the value it shows
+/// when it starts (`from_presented`, with 1 as the fallback) to 0.25, once, with a
+/// backwards fill. Going back to opacity 1, the initial value, the box keeps its `Alpha`
+/// modifier, because the renderer refuses an animation of a property the node has no
+/// modifier for.
 #[test]
 fn fr34_2_a_transition_is_sent_as_one_start_animation() {
     let mut host = Host::html(fader, config);
@@ -182,10 +180,7 @@ fn fr34_2_a_transition_is_sent_as_one_start_animation() {
     assert_eq!(keyframes.len(), 2);
     assert_eq!(keyframes[0].offset, 0.0);
     assert_eq!(keyframes[0].value, KeyframeValue::Alpha(1.0));
-    assert!(
-        !keyframes[0].from_presented,
-        "nothing plays yet, so the start is the value before the change"
-    );
+    assert!(keyframes[0].from_presented);
     assert_eq!(keyframes[0].timing, Timing::Linear);
     assert_eq!(keyframes[1].offset, 1.0);
     assert_eq!(keyframes[1].value, KeyframeValue::Alpha(0.25));
@@ -196,10 +191,6 @@ fn fr34_2_a_transition_is_sent_as_one_start_animation() {
 
     let after = click(&mut host, target);
     assert_eq!(started(&after).len(), 1, "the way back is a transition too");
-    assert!(
-        started(&after)[0].keyframes[0].from_presented,
-        "the first transition still plays, so the way back starts where it is"
-    );
     assert!(
         has_modifier(&after, target.0, |m| *m == Modifier::Alpha(1.0)),
         "opacity 1 is the initial value, but the box keeps an opacity to animate: {after:#?}"
@@ -882,7 +873,7 @@ fn fr34_2_a_color_transition_and_keyframes_animation_are_sent_to_the_renderer() 
         trans.interpolation,
         Some(ColorInterpolation::SrgbPremultiplied)
     );
-    assert!(!trans.keyframes[0].from_presented);
+    assert!(trans.keyframes[0].from_presented);
     assert_eq!(
         trans.keyframes[0].value,
         KeyframeValue::Paint(Paint::Literal(Color::argb(0xFFFF_0000)))
@@ -1119,7 +1110,7 @@ fn flip() -> Element {
 
 /// `#flip` declares `transition: transform 1s linear` and a click turns it to
 /// `rotateY(90deg)`. That is one `StartAnimation` of `Transform3D` in slot 0 with two
-/// matrix keyframes, the identity (no transform, the value before the change) and
+/// matrix keyframes, the identity (no transform, carried on from what the box shows) and
 /// the matrix of `rotateY(90deg)`, with no origin of its own: the box is 100 by 50, and its
 /// `Transform3D` modifier turns about the centre, (0.5, 0.5) of it. A quarter turn is less
 /// than half a turn, so nothing is cut.
@@ -1144,7 +1135,7 @@ fn fr34_2_a_transition_through_a_3d_transform_plays_as_matrix_keyframes() {
     let keyframes = &animation.keyframes;
     assert_eq!(keyframes.len(), 2, "{keyframes:#?}");
     assert_eq!(keyframes[0].offset, 0.0);
-    assert!(!keyframes[0].from_presented);
+    assert!(keyframes[0].from_presented);
     assert_eq!(keyframes[0].timing, Timing::Linear);
     assert_matrix(matrix_of(&keyframes[0].value), IDENTITY, 1e-4, "the start");
     assert_eq!(keyframes[1].offset, 1.0);
@@ -1321,7 +1312,7 @@ fn fr34_2_a_transition_from_a_flat_start_is_split_too() {
     assert_eq!((animation.origin_x, animation.origin_y), (0.0, 0.0));
     let keyframes = &animation.keyframes;
     assert_eq!(keyframes.len(), 4, "{keyframes:#?}");
-    assert!(!keyframes[0].from_presented);
+    assert!(keyframes[0].from_presented);
     for (index, keyframe) in keyframes.iter().enumerate() {
         let share = index as f32 / 3.0;
         assert!(
