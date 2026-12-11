@@ -1,43 +1,37 @@
---- a/src/document.rs
-+++ b/src/document.rs
-@@ -25,7 +25,7 @@
+diff -ruN a/src/document.rs b/src/document.rs
+--- a/src/document.rs	2026-12-11 04:15:21
++++ b/src/document.rs	2026-12-11 04:15:21
+@@ -35,7 +35,7 @@
+ use blitz_traits::time::Timestamp;
  use cursor_icon::CursorIcon;
- use debug_timer::debug_timer;
  use linebender_resource_handle::Blob;
--use markup5ever::local_name;
-+use markup5ever::{local_name, ns};
- use parley::{FontContext, LayoutContext};
- use selectors::{Element, matching::QuirksMode};
- use slab::Slab;
-@@ -42,6 +42,7 @@
- use style::animation::DocumentAnimationSet;
- use style::attr::{AttrIdentifier, AttrValue};
- use style::data::{ElementData as StyloElementData, ElementStyles};
-+use style::invalidation::element::restyle_hints::RestyleHint;
- use style::media_queries::MediaType;
- use style::properties::ComputedValues;
- use style::properties::style_structs::Font;
-@@ -138,6 +139,8 @@
+-use markup5ever::{LocalName, local_name};
++use markup5ever::{LocalName, local_name, ns};
+ use parley::{FontContext, PlainEditorDriver};
+ use parley_web::InlineBuilderScratch;
+ use selectors::matching::QuirksMode;
+@@ -346,6 +346,8 @@
      /// Whether the next focus change comes from keyboard navigation, which is what
      /// `:focus-visible` follows.
      pub(crate) focus_from_keyboard: bool,
 +    /// The walk `update_form_control_states` reuses, so it allocates nothing once warm.
-+    form_control_walk: Vec<(usize, bool)>,
++    form_control_walk: Vec<(NodeId, bool)>,
      /// The node which is currently active (if any)
-     pub(crate) active_node_id: Option<usize>,
+     pub(crate) active_node_id: Option<NodeId>,
      /// The node which recieved a mousedown event (if any)
-@@ -277,6 +280,7 @@
-             hover_node_id: None,
+@@ -583,6 +585,7 @@
+             last_client_pointer_position: None,
              focus_node_id: None,
              focus_from_keyboard: false,
 +            form_control_walk: Vec::new(),
              active_node_id: None,
              mousedown_node_id: None,
              has_active_animations: false,
-@@ -915,7 +919,94 @@
-             }
-         }
-     }
+@@ -2039,6 +2042,100 @@
+         self.set_focus_to_at(id, timestamp);
+         self.focus_from_keyboard = previous;
+         Some(id)
++    }
 +
 +    /// Set the `:disabled` and `:enabled` state of every form control from the document.
 +    ///
@@ -47,6 +41,8 @@
 +    /// attribute, and an `option` by its own or by its parent `optgroup`'s. Every other
 +    /// such element is enabled, and an element that is none of these is neither.
 +    ///
++    /// The mutator already sets the state of a `button`, `input`, `select` or `textarea`
++    /// from its own attribute; this adds the fieldset, optgroup and option rules on top.
 +    /// Stylo compares element state when it shares styles between siblings and when it
 +    /// invalidates, so the state lives on the node rather than being read from the
 +    /// attribute while matching. `resolve_stylist` runs this first; an element whose state
@@ -59,16 +55,16 @@
 +                _ => None,
 +            }
 +        }
- 
++
 +        let both = ElementState::DISABLED_STATES;
 +        let mut walk = std::mem::take(&mut self.form_control_walk);
 +        walk.clear();
-+        walk.push((0, false));
++        walk.push((self.root_node_id, false));
 +        while let Some((id, in_disabled_fieldset)) = walk.pop() {
 +            let node = &self.nodes[id];
-+            let mut wanted = ElementState::empty();
 +            let mut inner = in_disabled_fieldset;
 +            let mut exempt_legend = None;
++            let mut change = None;
 +            if let Some(element) = html_element(node) {
 +                let local = &element.name.local;
 +                let own = element.attr(local_name!("disabled")).is_some();
@@ -101,11 +97,14 @@
 +                } else {
 +                    None
 +                };
-+                wanted = match disabled {
++                let wanted = match disabled {
 +                    Some(true) => ElementState::DISABLED,
 +                    Some(false) => ElementState::ENABLED,
 +                    None => ElementState::empty(),
 +                };
++                if element.element_state & both != wanted {
++                    change = Some(wanted);
++                }
 +            }
 +            for &child in node.children.iter() {
 +                let flag = if Some(child) == exempt_legend {
@@ -115,23 +114,24 @@
 +                };
 +                walk.push((child, flag));
 +            }
-+            if node.element_state & both != wanted {
-+                self.snapshot_node_and(id, |node| {
-+                    node.element_state.remove(both);
-+                    node.element_state.insert(wanted);
++            if let Some(wanted) = change {
++                self.snapshot_node_and(id, both, |node| {
++                    if let Some(data) = node.element_data_mut() {
++                        data.element_state.remove(both);
++                        data.element_state.insert(wanted);
++                    }
 +                    node.set_restyle_hint(RestyleHint::restyle_subtree());
 +                });
 +            }
 +        }
 +        self.form_control_walk = walk;
-+    }
-+
-     /// Clear the focussed node
-     pub fn clear_focus(&mut self) {
-         if let Some(id) = self.focus_node_id {
---- a/src/stylo.rs
-+++ b/src/stylo.rs
-@@ -54,6 +54,9 @@
+     }
+ 
+     /// Say whether the focus changes that follow come from the keyboard. A focused
+diff -ruN a/src/stylo/traversal.rs b/src/stylo/traversal.rs
+--- a/src/stylo/traversal.rs	2026-12-11 04:15:21
++++ b/src/stylo/traversal.rs	2026-12-11 04:15:21
+@@ -38,6 +38,9 @@
  
  impl crate::document::BaseDocument {
      pub fn resolve_stylist(&mut self, now: f64) {
@@ -141,14 +141,3 @@
          style::thread_state::enter(ThreadState::LAYOUT);
  
          let guard = &self.guard;
-@@ -409,8 +412,8 @@
-             NonTSPseudoClass::Valid => false,
-             NonTSPseudoClass::Invalid => false,
-             NonTSPseudoClass::Defined => false,
--            NonTSPseudoClass::Disabled => false,
--            NonTSPseudoClass::Enabled => false,
-+            NonTSPseudoClass::Disabled => self.element_state.contains(ElementState::DISABLED),
-+            NonTSPseudoClass::Enabled => self.element_state.contains(ElementState::ENABLED),
-             NonTSPseudoClass::Focus => self.element_state.contains(ElementState::FOCUS),
-             NonTSPseudoClass::FocusWithin => self.element_state.contains(ElementState::FOCUS_WITHIN),
-             NonTSPseudoClass::FocusVisible => self.element_state.contains(ElementState::FOCUSRING),

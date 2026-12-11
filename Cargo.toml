@@ -27,9 +27,8 @@ resolver = "2"
 [workspace.package]
 edition = "2024"
 license = "Apache-2.0"
-# The HTML and CSS path pulls in stylo, whose icu_* 2.3 crates and encoding_rs 0.8.42
-# declare 1.88 (blitz-dom 0.2.4 itself declares 1.86).
-rust-version = "1.88"
+# The HTML and CSS path pulls in blitz-dom 0.3.0-beta.7, which declares 1.96.
+rust-version = "1.96"
 
 [workspace.dependencies]
 # For everything in this workspace written with rsx!: the samples and the Dioxus baseline
@@ -40,14 +39,16 @@ dioxus-core-macro = "0.7.10"
 dioxus-hooks = "0.7"
 dioxus-signals = "0.7"
 
-# blitz-dom 0.2.4 never matches :focus-within or :focus-visible. The copy below is the
-# crates.io release with the patches under scripts/patches/blitz-dom-0.2.4/ applied.
+# blitz-dom 0.3.0-beta.7 never matches :focus-visible, always runs its own layout in
+# `resolve`, and keeps its stylist (and the @custom-media definitions in it) private. The
+# copy below is the crates.io
+# release with the patches under scripts/patches/blitz-dom-0.3.0-beta.7/ applied.
 # Run scripts/apply-patches.sh first: until it has built that directory, cargo stops with
 # "failed to load source for dependency `blitz-dom`" and a missing path under
 # .scratch/patched/. The patch only reaches this workspace; a published dioxus-compose
 # resolves the unpatched crates.io release.
 [patch.crates-io]
-blitz-dom = { path = ".scratch/patched/blitz-dom-0.2.4" }
+blitz-dom = { path = ".scratch/patched/blitz-dom-0.3.0-beta.7" }
 
 # The Markdown crate's highlighter is checked against a frame budget in ordinary `cargo
 # test` runs. Unoptimized, syntect and its regex engines run tens of times slower than any

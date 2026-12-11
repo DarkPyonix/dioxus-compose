@@ -33,8 +33,10 @@ bench = false
 default = ["native-renderer"]
 mock-renderer = ["compose-rust/mock-renderer"]
 native-renderer = ["compose-rust/native-renderer"]
-# Calls the blitz-dom API that scripts/patches/blitz-dom-0.2.4/ adds, so `:focus-visible`
-# follows where the focus came from. Off by default because the release on crates.io does
+# Calls the blitz-dom API that scripts/patches/blitz-dom-0.3.0-beta.7/ adds, so `:focus-visible`
+# follows where the focus came from, `resolve` leaves out the layout pass the HTML path
+# lays over with its own, and `@font-face` rules inside a `@media` block that names a
+# `@custom-media` condition are read against the cascade's definitions. Off by default because the release on crates.io does
 # not have that API: a consumer of the published crate gets blitz-dom as published. The
 # workspace's checks turn it on after scripts/apply-patches.sh has built the patched copy.
 patched-blitz = []
@@ -58,28 +60,44 @@ dioxus-signals.workspace = true
 # JSON.
 dioxus-html = { version = "0.7.10", default-features = false }
 
-# Screens written with HTML and CSS are laid out inside the Host by blitz-dom. Pinned to
-# the versions experiments/blitz-layout-probe was measured against, so a later release
-# cannot move a box without anyone noticing.
-blitz-dom = "=0.2.4"
-blitz-html = "=0.2.0"
-blitz-traits = "=0.2.0"
-# The versions blitz-dom 0.2.4 resolves. Named here because the layout pass reads Parley's
-# lines and stylo's computed values directly.
-parley = "=0.6.0"
-style = { package = "stylo", version = "=0.8.0" }
+# Screens written with HTML and CSS are laid out inside the Host by blitz-dom. Pinned
+# exactly, so a later release cannot move a box without anyone noticing: the box
+# tolerances in the layout tests are measured against this release. 0.3.0 is still in
+# beta, and the pin moves to the final release once it is published.
+blitz-dom = "=0.3.0-beta.7"
+blitz-html = "=0.3.0-beta.7"
+blitz-traits = "=0.3.0-beta.7"
+# The versions blitz-dom 0.3.0-beta.7 resolves. Named here because the layout pass reads
+# Parley's lines and stylo's computed values directly.
+parley = "=0.14.0"
+# Parley finds system fonts on Linux through fontconfig. Loading libfontconfig at run time
+# keeps its development headers out of the build, so a machine without them still builds
+# this crate; when the library is missing at run time, fontique finds no system fonts
+# instead of failing.
+fontique = { version = "=0.14.0", default-features = false, features = ["fontconfig-dlopen"] }
+style = { package = "stylo", version = "=0.25.0" }
+# blitz-dom 0.3 no longer keeps a Taffy style on each node: it reads stylo's computed values
+# through stylo_taffy when Taffy asks. The layout pass keeps its own Taffy styles (it writes
+# measured intrinsic sizes into them), and converts them with the same stylo_taffy release.
+stylo_taffy = "=0.3.0-beta.7"
 # `ToCss`, which writes a computed transform back as CSS for the warning that names a 3D
 # transform the display list leaves out.
-style_traits = { package = "stylo_traits", version = "=0.8.0" }
+style_traits = { package = "stylo_traits", version = "=0.25.0" }
+# stylo's runtime preferences, the ones blitz-dom sets for itself. `@custom-media` is off
+# there, so stylo would drop the rule and any `@media` query that names one; the HTML
+# path turns it on before it parses a stylesheet.
+style_config = { package = "stylo_static_prefs", version = "=0.25.0" }
 # The same Taffy blitz-dom drives, with the same algorithms switched on: the layout pass
 # implements Taffy's tree traits over blitz-dom's nodes.
-taffy = { version = "0.9", default-features = false, features = [
+taffy = { version = "0.16", default-features = false, features = [
     "std",
     "flexbox",
+    "flexbox_balance",
     "grid",
     "block_layout",
     "content_size",
     "calc",
+    "detailed_layout_info",
 ] }
 
 # Criterion is not built for the browser. Its default features pull in rayon, which

@@ -28,6 +28,7 @@ use style::values::computed::url::ComputedUrl;
 
 use compose_rust::schema::AssetKind;
 
+use crate::html::NodeId;
 use crate::layout::local;
 use crate::paint::display_list::Rgba;
 
@@ -397,7 +398,7 @@ pub(crate) fn fallback_alt(node: &blitz_dom::Node) -> Option<String> {
 /// request, and an `<img>` the resolver cannot size keeps no image at all, as one whose
 /// fetch failed would.
 pub(crate) fn apply_natural_sizes(doc: &mut BaseDocument, lookup: &mut ImageLookup<'_>) {
-    let images: Vec<(usize, Option<String>)> = doc
+    let images: Vec<(NodeId, Option<String>)> = doc
         .tree()
         .iter()
         .filter(|(_, node)| node.flags.is_in_document())

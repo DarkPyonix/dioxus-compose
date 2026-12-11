@@ -6,12 +6,10 @@
 
 use blitz_dom::Node;
 use style::properties::ComputedValues;
-use style::properties::generated::longhands::background_clip::single_value::computed_value::T as BackgroundClip;
-use style::properties::generated::longhands::background_origin::single_value::computed_value::T as BackgroundOrigin;
-use style::properties::generated::longhands::object_fit::computed_value::T as StyloObjectFit;
 use style::values::computed::{
-    BackgroundSize, Color, Gradient, Image, Length, LengthPercentage, LineDirection,
-    NonNegativeLength, NonNegativeLengthPercentage,
+    BackgroundClip, BackgroundOrigin, BackgroundSize, Color, Gradient, Image, Length,
+    LengthPercentage, LineDirection, NonNegativeLength, NonNegativeLengthPercentage,
+    ObjectFit as StyloObjectFit,
 };
 use style::values::generics::background::GenericBackgroundSize;
 use style::values::generics::image::{
@@ -76,7 +74,7 @@ pub(crate) fn canvas_layers(
 /// it decides where the canvas background comes from.
 pub(crate) fn has_background_image(style: &ComputedValues) -> bool {
     style
-        .clone_background_image()
+        .slow_clone_background_image()
         .0
         .iter()
         .any(|image| !matches!(image, Image::None))
@@ -88,13 +86,13 @@ fn resolve_layers(
     painting: Option<Rect>,
     lookup: &mut ImageLookup<'_>,
 ) -> Vec<BackgroundLayer> {
-    let images = style.clone_background_image();
-    let clips = style.clone_background_clip();
-    let origins = style.clone_background_origin();
-    let sizes = style.clone_background_size();
-    let repeats = style.clone_background_repeat();
-    let xs = style.clone_background_position_x();
-    let ys = style.clone_background_position_y();
+    let images = style.slow_clone_background_image();
+    let clips = style.slow_clone_background_clip();
+    let origins = style.slow_clone_background_origin();
+    let sizes = style.slow_clone_background_size();
+    let repeats = style.slow_clone_background_repeat();
+    let xs = style.slow_clone_background_position_x();
+    let ys = style.slow_clone_background_position_y();
 
     // CSS repeats the shorter lists to match the number of images.
     fn nth<T>(list: &[T], index: usize) -> Option<&T> {
@@ -112,7 +110,11 @@ fn resolve_layers(
                 .copied()
                 .unwrap_or(BackgroundClip::BorderBox)
             {
-                BackgroundClip::BorderBox => boxes.border,
+                // `border-area` is the border box; `text` (clipping to the glyphs) is not
+                // drawn, so the layer covers the border box as it did before stylo parsed it.
+                BackgroundClip::BorderBox | BackgroundClip::BorderArea | BackgroundClip::Text => {
+                    boxes.border
+                }
                 BackgroundClip::PaddingBox => boxes.padding,
                 BackgroundClip::ContentBox => boxes.content,
             },
@@ -700,7 +702,7 @@ pub(crate) fn replaced_image(
                 .map(|tree| (tree.size().width(), tree.size().height()))
         })
         .filter(|(width, height)| *width > 0.0 && *height > 0.0);
-    let fit = match style.clone_object_fit() {
+    let fit = match style.slow_clone_object_fit() {
         StyloObjectFit::Fill => ObjectFit::Fill,
         StyloObjectFit::Contain => ObjectFit::Contain,
         StyloObjectFit::Cover => ObjectFit::Cover,
@@ -728,7 +730,7 @@ pub(crate) fn replaced_image(
                     (natural_width * scale, natural_height * scale)
                 }
             };
-            let position = style.clone_object_position();
+            let position = style.slow_clone_object_position();
             Rect::new(
                 content.x
                     + position

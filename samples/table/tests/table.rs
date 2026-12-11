@@ -9,14 +9,22 @@
 //! - Columns take the widths of the header cells plus their 12px side padding (the cells are
 //!   `content-box`): 96 + 24 = 120, 212 + 24 = 236, 116 + 24 = 140 and 120 + 24 = 144,
 //!   which is 640 together. They start at x = 24, 144, 380 and 520.
-//! - Every cell is 20px of content, 8px of padding above and below and a 1px bottom border:
+//! - Every row is 20px of content, 8px of padding above and below and a 1px bottom border:
 //!   37px. The header row is at y = 72 and the four body rows follow every 37px.
+//! - With `border-collapse: collapse` the border belongs to the gutter between rows, so a
+//!   cell's own box is 36px tall and the 1px border lies below it. Only the cell box moves;
+//!   where rows, text and the table sit on screen is Chromium's.
 //! - The wrapper is as tall as the table, 5 x 37 = 185px, and scrolls sideways only
 //!   (`overflow-x: auto; overflow-y: hidden`) through the table's full 640px.
 //! - Where the wrapper is wider than 640px the table fills it, and every column has a
 //!   fixed width, so the auto table layout algorithm gives the extra width to the columns
 //!   in proportion to those widths, as Chromium does: in a 720px viewport the wrapper is
 //!   672px and each column is 672 / 640 = 1.05 times its width.
+
+/// A cell's own box: content and padding. Its collapsed border is the gutter below it.
+const CELL_HEIGHT: f32 = 36.0;
+/// The collapsed border between rows.
+const BORDER: f32 = 1.0;
 
 use dioxus_compose::html::{
     DisplayList, HtmlDom, LiteralColours, ModifierSlot, NodeEntry, PlanKey, PlanKind, PlanModifier,
@@ -80,7 +88,7 @@ fn fr34_table_cells_lay_out_in_rows_and_columns() {
             x,
             72.0,
             width,
-            37.0,
+            CELL_HEIGHT,
             &format!("header cell at x = {x}"),
         );
     }
@@ -96,7 +104,7 @@ fn fr34_table_cells_lay_out_in_rows_and_columns() {
                 x,
                 y,
                 width,
-                37.0,
+                CELL_HEIGHT,
                 &format!("row {index}, x = {x}"),
             );
         }
@@ -142,7 +150,7 @@ fn fr34_table_width_100_percent_fills_the_wrapper_and_widens_its_columns() {
             x,
             72.0,
             width,
-            37.0,
+            CELL_HEIGHT,
             &format!("header cell at x = {x}"),
         );
     }
@@ -151,7 +159,7 @@ fn fr34_table_width_100_percent_fills_the_wrapper_and_widens_its_columns() {
         150.0,
         72.0,
         247.8,
-        37.0,
+        CELL_HEIGHT,
         "the Client header, where Chromium puts it",
     );
     let last = header.last().unwrap().rect;
@@ -167,7 +175,7 @@ fn fr34_table_width_100_percent_fills_the_wrapper_and_widens_its_columns() {
                 x,
                 y,
                 width,
-                37.0,
+                CELL_HEIGHT,
                 &format!("row {index}, x = {x}"),
             );
         }
@@ -186,7 +194,7 @@ fn fr34_table_width_100_percent_fills_the_wrapper_and_widens_its_columns() {
 }
 
 /// The header row sits directly above the first body row: every header cell ends where
-/// the cell below it starts.
+/// the cell below it starts, with only the header's 1px collapsed bottom border between.
 #[test]
 fn fr34_table_header_row_is_above_the_body_rows() {
     let dom = laid_out(480.0);
@@ -195,7 +203,7 @@ fn fr34_table_header_row_is_above_the_body_rows() {
     let rows = body_rows(list);
     let first = &rows[0];
     for (above, below) in header.iter().zip(first) {
-        assert_eq!(above.rect.bottom(), below.rect.y);
+        assert_eq!(above.rect.bottom() + BORDER, below.rect.y);
         assert_eq!(above.rect.x, below.rect.x);
     }
     let texts: Vec<String> = header.iter().map(|cell| text_of(cell)).collect();
@@ -329,7 +337,14 @@ fn fr34_table_clicking_the_amount_header_sorts_the_rows() {
     for (index, row) in rows.iter().enumerate() {
         let y = 72.0 + 37.0 * (index as f32 + 1.0);
         for (cell, (x, width)) in row.iter().zip(columns_filling(752.0)) {
-            assert_rect(cell.rect, x, y, width, 37.0, &format!("sorted row {index}"));
+            assert_rect(
+                cell.rect,
+                x,
+                y,
+                width,
+                CELL_HEIGHT,
+                &format!("sorted row {index}"),
+            );
         }
     }
 }
