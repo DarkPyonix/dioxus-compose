@@ -463,6 +463,14 @@ pub(crate) fn enable_style_preferences() {
 /// document resolved at 0 every time never moves past its first values.
 pub(crate) fn resolve_styles(doc: &mut BaseDocument, now: f64) {
     note_styled!(nodes_in_document(doc));
+    resolve_document(doc, now);
+}
+
+/// The resolve itself, without counting it. Stylo restyles only the elements a change or a
+/// running animation reached, and blitz-dom rebuilds boxes only below damaged nodes, so
+/// [`resolve_styles_incremental`] counts the nodes whose computed values came back new
+/// rather than the whole document.
+fn resolve_document(doc: &mut BaseDocument, now: f64) {
     #[cfg(feature = "patched-blitz")]
     doc.set_skip_layout_in_resolve(true);
     set_document_time(doc, now);
@@ -562,7 +570,7 @@ pub(crate) fn resolve_styles_incremental(
         HashMap::new()
     };
 
-    resolve_styles(doc, now);
+    resolve_document(doc, now);
 
     let mut box_style_changed_nodes = HashSet::new();
     let mut text_style_changed_nodes = HashSet::new();
