@@ -594,7 +594,7 @@ mod custom_media {
         }
     }
 
-    /// The font assets the first plan of a page laid out `width` wide registers.
+    /// The font lists the first plan of a page laid out `width` wide sends.
     fn first_fonts_at(width: f32) -> Seen {
         let mut dom = HtmlDom::with_config(
             wide_app,
@@ -626,8 +626,10 @@ mod custom_media {
     #[test]
     fn fr34_5_font_face_in_a_custom_media_block_follows_the_viewport() {
         install();
+        // A bare batch holds no asset registrations (only the Host's frame drains the
+        // asset queue), so the face is told by its id, which the same bytes always get.
+        let face = dioxus_compose::asset::register_owned(AssetKind::Font, WIDE_FACE.to_vec());
         let wide = first_fonts_at(800.0);
-        let face = asset_of(&wide, WIDE_FACE);
         assert_eq!(
             font_of_text(&wide, "Wide text"),
             vec![
@@ -639,15 +641,13 @@ mod custom_media {
 
         install();
         let narrow = first_fonts_at(400.0);
+        let narrow_font = font_of_text(&narrow, "Wide text");
         assert!(
-            !narrow
-                .fonts
-                .iter()
-                .any(|(_, bytes)| bytes.as_slice() == WIDE_FACE),
-            "at 400px the --wide block does not match and the face is not registered"
+            !narrow_font.contains(&FontRef::Asset(face)),
+            "at 400px the --wide block does not match and the face is not used: {narrow_font:?}"
         );
         assert_eq!(
-            font_of_text(&narrow, "Wide text"),
+            narrow_font,
             vec![
                 FontRef::System("Wide".to_string()),
                 FontRef::Generic(GenericFamily::SansSerif)
