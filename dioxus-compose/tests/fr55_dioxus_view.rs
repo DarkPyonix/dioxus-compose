@@ -582,3 +582,116 @@ fn fr55_html_view_inside_a_dioxus_tree_reads_the_window_it_is_in() {
         "each page's handler must run in its own window"
     );
 }
+
+mod callbacks {
+    use super::*;
+
+    thread_local! {
+        /// The window each clipboard answer ran in.
+        pub static ANSWERED: RefCell<Vec<u32>> = const { RefCell::new(Vec::new()) };
+        pub static SECOND_OPEN: RefCell<Option<MutableState<bool>>> = const { RefCell::new(None) };
+    }
+
+    pub fn reader() -> Element {
+        rsx! {
+            Button {
+                text: "paste",
+                on_click: move |_| {
+                    compose_rust::clipboard::read_text(|_| {
+                        let window = dioxus_compose::current_window().id();
+                        ANSWERED.with(|answered| answered.borrow_mut().push(window));
+                    });
+                },
+            }
+        }
+    }
+
+    #[Composable]
+    pub fn two_readers_shell() {
+        // The `ui` macros call by bare name, and the prelude has widgets of the same names.
+        use compose_rust::ui::Window;
+        let second = remember(|| mutable_state_of(true));
+        SECOND_OPEN.with(|slot| *slot.borrow_mut() = Some(second));
+        compose_rust::ui::Window!(|| {}, title = "First", {
+            DioxusView(reader, compose_rust::ui::Modifier.fill_max_width());
+        });
+        if second.get() {
+            compose_rust::ui::Window!(move || second.set(false), title = "Second", {
+                DioxusView(reader, compose_rust::ui::Modifier.fill_max_width());
+            });
+        }
+    }
+}
+
+/// Clicks `button` and answers the clipboard read it asks for, as the renderer does.
+fn click_and_answer(host: &mut compose_rust::Host, button: (u32, u64)) {
+    let request = click_and_take_request(host, button);
+    answer(host, request);
+}
+
+fn click_and_take_request(host: &mut compose_rust::Host, (node, handler): (u32, u64)) -> u32 {
+    let (batch, _) = host
+        .dispatch(HostEvent::new(node, handler, EventPayload::Clicked))
+        .unwrap();
+    decode_batch(batch)
+        .unwrap()
+        .into_iter()
+        .find_map(|mutation| match mutation {
+            Mutation::ReadClipboard { request } => Some(request),
+            _ => None,
+        })
+        .expect("the click asked for no clipboard read")
+}
+
+fn answer(host: &mut compose_rust::Host, request: u32) {
+    host.dispatch(HostEvent::new(
+        0,
+        0,
+        EventPayload::ClipboardText {
+            request,
+            status: 1,
+            len: 2,
+            text: "hi",
+        },
+    ))
+    .unwrap();
+}
+
+/// A callback the Host answers later (here a clipboard read) runs in the tree that asked for
+/// it, so it names that tree's window; one whose window has closed runs nowhere.
+#[test]
+fn fr55_a_host_answer_runs_in_the_tree_that_asked() {
+    install();
+    callbacks::ANSWERED.with(|answered| answered.borrow_mut().clear());
+    let mut host = compose_rust::Host::new(composition_runtime(callbacks::two_readers_shell));
+    host.set_window(dioxus_compose::schema::Window::new().with_windows());
+    let first = decode_batch(host.rebuild().unwrap()).unwrap();
+    let windows = window_nodes(&first);
+    assert_eq!(windows.len(), 2, "the composition opens two windows");
+    let mut buttons: Vec<(u32, u64)> = clicks(&first)
+        .into_iter()
+        .filter(|(node, _)| TREE_NODES.contains(node))
+        .collect();
+    // The first window's tree takes the first id range.
+    buttons.sort_unstable();
+    assert_eq!(buttons.len(), 2, "each tree draws its button");
+
+    click_and_answer(&mut host, buttons[1]);
+    click_and_answer(&mut host, buttons[0]);
+    assert_eq!(
+        callbacks::ANSWERED.with(|answered| answered.borrow().clone()),
+        vec![windows[1], windows[0]],
+        "each answer must run in the window of the tree that asked",
+    );
+
+    // The second window closes before its answer arrives: the answer runs nowhere.
+    callbacks::ANSWERED.with(|answered| answered.borrow_mut().clear());
+    let request = click_and_take_request(&mut host, buttons[1]);
+    callbacks::SECOND_OPEN.with(|slot| slot.borrow().unwrap().set(false));
+    let _ = host.render_frame(0).unwrap();
+    answer(&mut host, request);
+    assert!(
+        callbacks::ANSWERED.with(|answered| answered.borrow().is_empty()),
+        "an answer for a closed window's tree ran somewhere else",
+    );
+}
