@@ -17,6 +17,94 @@ pub use compose_rust::*;
 // iOS application starts at the C `main` it exports, whatever builds its tree.
 pub use compose_rust::ios_main;
 
+// Timers at the boundaries of the Host's frame phases. With the `frame-phases` feature off
+// each of these expands to a unit struct with no `Drop`, or to nothing, so the frame pays
+// nothing for them. Defined before the modules that use them, as a `macro_rules!` has to be.
+#[cfg(feature = "frame-phases")]
+macro_rules! frame_phase {
+    ($phase:ident) => {
+        $crate::frame_phases::Span::enter($crate::frame_phases::Phase::$phase)
+    };
+}
+#[cfg(not(feature = "frame-phases"))]
+macro_rules! frame_phase {
+    ($phase:ident) => {
+        $crate::NoFramePhase
+    };
+}
+
+#[cfg(feature = "frame-phases")]
+macro_rules! frame_phase_end {
+    ($span:ident) => {
+        drop($span)
+    };
+}
+#[cfg(not(feature = "frame-phases"))]
+macro_rules! frame_phase_end {
+    ($span:ident) => {
+        let _ = $span;
+    };
+}
+
+#[cfg(feature = "frame-phases")]
+macro_rules! frame_call {
+    ($kind:ident) => {
+        $crate::frame_phases::Call::enter($crate::frame_phases::CallKind::$kind)
+    };
+}
+#[cfg(not(feature = "frame-phases"))]
+macro_rules! frame_call {
+    ($kind:ident) => {
+        $crate::NoFramePhase
+    };
+}
+
+#[cfg(feature = "frame-phases")]
+macro_rules! frame_event_failed {
+    ($result:ident) => {
+        if $result.is_err() {
+            $crate::frame_phases::event_failed();
+        }
+    };
+}
+#[cfg(not(feature = "frame-phases"))]
+macro_rules! frame_event_failed {
+    ($result:ident) => {};
+}
+
+#[cfg(feature = "frame-phases")]
+macro_rules! frame_measure_call {
+    ($items:expr) => {
+        $crate::frame_phases::measure_call($items)
+    };
+}
+#[cfg(not(feature = "frame-phases"))]
+macro_rules! frame_measure_call {
+    ($items:expr) => {};
+}
+
+#[cfg(feature = "frame-phases")]
+macro_rules! frame_probe_batch {
+    ($batch:expr) => {
+        $crate::frame_phases::probe_batch($batch)
+    };
+}
+#[cfg(not(feature = "frame-phases"))]
+macro_rules! frame_probe_batch {
+    ($batch:expr) => {};
+}
+
+/// What the frame phase timers are without the `frame-phases` feature: nothing to hold.
+#[cfg(not(feature = "frame-phases"))]
+pub(crate) struct NoFramePhase;
+
+/// Where the Host's frame time goes, phase by phase: the VirtualDom, style resolution,
+/// layout, the display list, the plan, the records, the measure calls the renderer answers
+/// inside the frame. Only with the `frame-phases` feature, which is off by default; without
+/// it this module does not exist and nothing is timed.
+#[cfg(feature = "frame-phases")]
+pub mod frame_phases;
+
 // Screens written with HTML elements and CSS: the blitz-dom document and its events
 // (`dom`), styles and the layout pass (`layout`), and the display list and plan the
 // renderer draws (`paint`). Their public names are gathered in `html`, apart from the

@@ -1,0 +1,26 @@
+{
+  "frames": 1800,
+  "unit": "ns",
+  "unattributed_total": 47650498,
+  "phases": {
+    "host_frame": { "frames": 1800, "total": 1357977753, "mean": 754432.1, "min": 605500, "max": 2130625, "p50": 786431, "p90": 851967, "p99": 983039 },
+    "event_handler": { "frames": 1800, "total": 0, "mean": 0.0, "min": 0, "max": 0, "p50": 0, "p90": 0, "p99": 0 },
+    "virtual_dom": { "frames": 1800, "total": 29691213, "mean": 16495.1, "min": 12417, "max": 32083, "p50": 16383, "p90": 20479, "p99": 24575 },
+    "style_resolve": { "frames": 1800, "total": 604282481, "mean": 335712.5, "min": 258667, "max": 813834, "p50": 360447, "p90": 393215, "p99": 458751 },
+    "layout": { "frames": 1800, "total": 112166204, "mean": 62314.6, "min": 53292, "max": 198666, "p50": 65535, "p90": 73727, "p99": 81919 },
+    "display_list": { "frames": 1800, "total": 400200555, "mean": 222333.6, "min": 190542, "max": 349125, "p50": 229375, "p90": 245759, "p99": 294911 },
+    "plan": { "frames": 1800, "total": 25366582, "mean": 14092.5, "min": 9875, "max": 36042, "p50": 14335, "p90": 16383, "p99": 20479 },
+    "bridge_apply": { "frames": 1800, "total": 128218746, "mean": 71232.6, "min": 48333, "max": 1257083, "p50": 61439, "p90": 73727, "p99": 90111 },
+    "batch_finish": { "frames": 1800, "total": 515133, "mean": 286.2, "min": 83, "max": 3041, "p50": 255, "p90": 447, "p99": 575 },
+    "poll_work": { "frames": 1800, "total": 9886341, "mean": 5492.4, "min": 3458, "max": 16500, "p50": 5631, "p90": 7167, "p99": 10239 },
+    "measure_wait": { "frames": 1800, "total": 0, "mean": 0.0, "min": 0, "max": 0, "p50": 0, "p90": 0, "p99": 0 }
+  },
+  "counters": {
+    "measure_calls": { "frames": 1800, "total": 0, "mean": 0.0, "min": 0, "max": 0, "p50": 0, "p90": 0, "p99": 0 },
+    "measured_items": { "frames": 1800, "total": 0, "mean": 0.0, "min": 0, "max": 0, "p50": 0, "p90": 0, "p99": 0 },
+    "batch_records": { "frames": 1800, "total": 3600, "mean": 2.0, "min": 2, "max": 2, "p50": 2, "p90": 2, "p99": 2 },
+    "batch_bytes": { "frames": 1800, "total": 122400, "mean": 68.0, "min": 68, "max": 68, "p50": 68, "p90": 68, "p99": 68 },
+    "entries_built": { "frames": 1800, "total": 9000, "mean": 5.0, "min": 5, "max": 5, "p50": 5, "p90": 5, "p99": 5 },
+    "plan_nodes_placed": { "frames": 1800, "total": 3600, "mean": 2.0, "min": 2, "max": 2, "p50": 2, "p90": 2, "p99": 2 }
+  }
+}

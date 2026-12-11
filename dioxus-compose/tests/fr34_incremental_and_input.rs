@@ -14,9 +14,9 @@ use dioxus_compose::html::prelude::dioxus_elements::input_data::keyboard_types::
 use dioxus_compose::html::prelude::dioxus_elements::point_interaction::ModifiersInteraction;
 use dioxus_compose::html::prelude::*;
 use dioxus_compose::html::{
-    HtmlConfig, HtmlDom, KeyInput, LiteralColours, OverflowWrap, PlanBridge, RendererMeasurer,
-    TextLineHeight, TextMeasureRequest, TextMeasurer, TextMetrics, TextStyle, TextWhiteSpace,
-    WidthConstraint, WordBreak,
+    HtmlConfig, HtmlDom, KeyInput, LiteralColours, NodeId, OverflowWrap, PlanBridge,
+    RendererMeasurer, TextInputPhase, TextLineHeight, TextMeasureRequest, TextMeasurer,
+    TextMetrics, TextStyle, TextWhiteSpace, WidthConstraint, WordBreak,
 };
 use dioxus_compose::measure::{
     MEASURE_RECORD_LEN, MEASURE_TEXT, MeasureResult, RESULT_OK, RESULT_UNKNOWN_NODE,
@@ -483,7 +483,7 @@ fn fr34_6_child_insert_remove_preserves_clean_sibling_line_caches_and_output() {
     let line1 = dom.element_by_id("line-1").unwrap();
     let line2 = dom.element_by_id("line-2").unwrap();
     let line3 = dom.element_by_id("line-3").unwrap();
-    let inline_ptr_of = |dom: &HtmlDom, id: usize| -> usize {
+    let inline_ptr_of = |dom: &HtmlDom, id: NodeId| -> usize {
         dom.document()
             .get_node(id)
             .and_then(|n| n.element_data())
@@ -491,7 +491,7 @@ fn fr34_6_child_insert_remove_preserves_clean_sibling_line_caches_and_output() {
             .map(|layout| (layout as *const _) as usize)
             .unwrap()
     };
-    let style_ptr_of = |dom: &HtmlDom, id: usize| -> usize {
+    let style_ptr_of = |dom: &HtmlDom, id: NodeId| -> usize {
         dom.document()
             .get_node(id)
             .and_then(|n| n.primary_styles())
@@ -973,5 +973,523 @@ fn fr34_5_composition_events_reach_focused_element() {
             "update:하".to_string(),
             "end:한".to_string()
         ]
+    );
+}
+
+thread_local! {
+    static BOX_LOG: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    static BOX_SHOWN: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+    static BOX_LISTENS: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+}
+
+fn box_log(entry: String) {
+    BOX_LOG.with(|log| log.borrow_mut().push(entry));
+}
+
+fn take_box_log() -> Vec<String> {
+    BOX_LOG.with(|log| std::mem::take(&mut *log.borrow_mut()))
+}
+
+/// A page that draws its own text in a focusable box, the way a terminal does, among
+/// elements that miss one of the two things that make a box take text input.
+fn composing_page() -> Element {
+    let shown = BOX_SHOWN.with(std::cell::Cell::get);
+    rsx! {
+        div {
+            id: "outer",
+            oncompositionend: move |evt| box_log(format!("outer end:{}", evt.data().data())),
+            onkeydown: move |evt| box_log(format!("down:{}", evt.is_composing())),
+            onkeyup: move |evt| box_log(format!("up:{}", evt.is_composing())),
+            if shown {
+                div {
+                    id: "terminal",
+                    tabindex: "0",
+                    style: "width: 200px; height: 40px",
+                    oncompositionstart: move |evt| box_log(format!("start:{}", evt.data().data())),
+                    oncompositionupdate: move |evt| box_log(format!("update:{}", evt.data().data())),
+                    oncompositionend: move |evt| box_log(format!("end:{}", evt.data().data())),
+                    oninput: move |evt| box_log(format!("input:{}", evt.value())),
+                }
+            }
+            div {
+                id: "scripted",
+                tabindex: "-1",
+                oncompositionupdate: move |evt| box_log(format!("scripted update:{}", evt.data().data())),
+            }
+            div { id: "plain", tabindex: "0", "Focusable, no composition listener" }
+            div {
+                id: "untabbed",
+                oncompositionupdate: move |evt| box_log(format!("untabbed update:{}", evt.data().data())),
+                oninput: move |evt| box_log(format!("untabbed input:{}", evt.value())),
+            }
+            input {
+                id: "field",
+                tabindex: "0",
+                oncompositionstart: move |evt| box_log(format!("field start:{}", evt.data().data())),
+            }
+        }
+    }
+}
+
+/// The same box with and without a composition listener, as `BOX_LISTENS` says.
+fn toggled_listener() -> Element {
+    if BOX_LISTENS.with(std::cell::Cell::get) {
+        rsx! {
+            div {
+                id: "terminal",
+                tabindex: "0",
+                oncompositionend: move |evt| box_log(format!("end:{}", evt.data().data())),
+            }
+        }
+    } else {
+        rsx! {
+            div { id: "terminal", tabindex: "0" }
+        }
+    }
+}
+
+fn composing_dom() -> HtmlDom {
+    take_box_log();
+    BOX_SHOWN.with(|shown| shown.set(true));
+    let mut dom = HtmlDom::new(composing_page);
+    dom.layout(400.0, 300.0, 1.0);
+    dom
+}
+
+fn character(c: &str) -> KeyInput {
+    KeyInput::new(
+        Key::Character(c.to_string()),
+        Code::KeyA,
+        Modifiers::empty(),
+    )
+}
+
+#[test]
+fn fr34_5_focusable_box_with_composition_listener_is_a_text_input_target() {
+    use dioxus_compose::html::ClickTargets;
+
+    let dom = composing_dom();
+    let terminal = dom.element_by_id("terminal").unwrap();
+    let scripted = dom.element_by_id("scripted").unwrap();
+    assert!(
+        dom.takes_text_input(terminal),
+        "a box with tabindex and composition listeners takes text input"
+    );
+    assert!(
+        dom.takes_text_input(scripted),
+        "tabindex=-1 still makes a box focusable, so it takes text input too"
+    );
+    assert!(
+        ClickTargets::takes_text_input(&dom, terminal),
+        "the bridge is told the same thing the document says"
+    );
+
+    // The mark follows the listener: it appears with it and goes away with it.
+    take_box_log();
+    BOX_LISTENS.with(|listens| listens.set(true));
+    let mut dom = HtmlDom::new(toggled_listener);
+    dom.layout(400.0, 300.0, 1.0);
+    let terminal = dom.element_by_id("terminal").unwrap();
+    assert!(dom.takes_text_input(terminal));
+
+    BOX_LISTENS.with(|listens| listens.set(false));
+    dom.virtual_dom_mut().mark_dirty(dioxus_core::ScopeId::APP);
+    dom.render();
+    dom.layout(400.0, 300.0, 1.0);
+    let terminal = dom.element_by_id("terminal").unwrap();
+    assert!(
+        !dom.takes_text_input(terminal),
+        "without its composition listener the box takes no text input"
+    );
+
+    BOX_LISTENS.with(|listens| listens.set(true));
+    dom.virtual_dom_mut().mark_dirty(dioxus_core::ScopeId::APP);
+    dom.render();
+    dom.layout(400.0, 300.0, 1.0);
+    let terminal = dom.element_by_id("terminal").unwrap();
+    assert!(
+        dom.takes_text_input(terminal),
+        "the listener came back, and so does the mark"
+    );
+}
+
+#[test]
+fn fr34_5_box_without_composition_listener_or_tabindex_is_not_a_text_input_target() {
+    let mut dom = composing_dom();
+    let plain = dom.element_by_id("plain").unwrap();
+    let untabbed = dom.element_by_id("untabbed").unwrap();
+    let field = dom.element_by_id("field").unwrap();
+    let outer = dom.element_by_id("outer").unwrap();
+    assert!(
+        !dom.takes_text_input(plain),
+        "focusable, but nothing listens for composition"
+    );
+    assert!(
+        !dom.takes_text_input(untabbed),
+        "listens for composition, but cannot be focused"
+    );
+    assert!(
+        !dom.takes_text_input(outer),
+        "listens for compositionend, but has no tabindex"
+    );
+    assert!(
+        !dom.takes_text_input(field),
+        "a field runs its own input method"
+    );
+
+    // Neither gets composition events or committed text from a box report.
+    for node in [plain, untabbed, field] {
+        dom.focus(node);
+        assert_eq!(dom.text_input(node, TextInputPhase::Start, ""), None);
+        assert_eq!(dom.text_input(node, TextInputPhase::Update, "하"), None);
+        assert_eq!(dom.text_input(node, TextInputPhase::End, "한"), None);
+        assert_eq!(dom.text_input(node, TextInputPhase::Commit, "a"), None);
+        assert_eq!(dom.text_input_composing(), None);
+    }
+    assert_eq!(take_box_log(), Vec::<String>::new());
+}
+
+#[test]
+fn fr34_5_box_composition_events_reach_the_element_with_the_composed_text() {
+    let mut dom = composing_dom();
+    let terminal = dom.element_by_id("terminal").unwrap();
+    dom.focus(terminal);
+
+    assert_eq!(
+        dom.text_input(terminal, TextInputPhase::Start, ""),
+        Some(terminal)
+    );
+    assert_eq!(dom.text_input_composing(), Some(terminal));
+    dom.text_input(terminal, TextInputPhase::Update, "ㅎ");
+    dom.text_input(terminal, TextInputPhase::Update, "하");
+    dom.text_input(terminal, TextInputPhase::Update, "한");
+    dom.text_input(terminal, TextInputPhase::End, "한");
+    assert_eq!(dom.text_input_composing(), None);
+    assert_eq!(
+        take_box_log(),
+        vec![
+            "start:".to_string(),
+            "update:ㅎ".to_string(),
+            "update:하".to_string(),
+            "update:한".to_string(),
+            "end:한".to_string(),
+            "outer end:한".to_string(),
+        ],
+        "each phase reaches the box with the text being composed, and bubbles"
+    );
+
+    // A cancelled composition ends with nothing committed.
+    dom.text_input(terminal, TextInputPhase::Start, "");
+    dom.text_input(terminal, TextInputPhase::Update, "ㄱ");
+    dom.text_input(terminal, TextInputPhase::End, "");
+    assert_eq!(
+        take_box_log(),
+        vec![
+            "start:".to_string(),
+            "update:ㄱ".to_string(),
+            "end:".to_string(),
+            "outer end:".to_string(),
+        ]
+    );
+
+    // An update the start of which was not heard still opens with a start.
+    dom.text_input(terminal, TextInputPhase::Update, "ㅂ");
+    assert_eq!(dom.text_input_composing(), Some(terminal));
+    dom.text_input(terminal, TextInputPhase::End, "ㅂ");
+    assert_eq!(
+        take_box_log(),
+        vec![
+            "start:".to_string(),
+            "update:ㅂ".to_string(),
+            "end:ㅂ".to_string(),
+            "outer end:ㅂ".to_string(),
+        ]
+    );
+
+    // A box focused with tabindex=-1 composes the same way.
+    let scripted = dom.element_by_id("scripted").unwrap();
+    dom.focus(scripted);
+    assert_eq!(
+        dom.text_input(scripted, TextInputPhase::Update, "가"),
+        Some(scripted)
+    );
+    dom.text_input(scripted, TextInputPhase::End, "가");
+    assert_eq!(
+        take_box_log(),
+        vec!["scripted update:가".to_string(), "outer end:가".to_string()]
+    );
+}
+
+#[test]
+fn fr34_5_box_commit_without_composition_arrives_as_input() {
+    let mut dom = composing_dom();
+    let terminal = dom.element_by_id("terminal").unwrap();
+    dom.focus(terminal);
+
+    assert_eq!(
+        dom.text_input(terminal, TextInputPhase::Commit, "a"),
+        Some(terminal)
+    );
+    // Nothing is kept: the next commit carries only its own text.
+    dom.text_input(terminal, TextInputPhase::Commit, "b");
+    assert_eq!(
+        take_box_log(),
+        vec!["input:a".to_string(), "input:b".to_string()],
+        "committed text reaches the box as input, with no composition events"
+    );
+    assert_eq!(dom.text_input_composing(), None);
+}
+
+#[test]
+fn fr34_5_box_keys_are_composing_during_box_composition() {
+    let mut dom = composing_dom();
+    let terminal = dom.element_by_id("terminal").unwrap();
+    let plain = dom.element_by_id("plain").unwrap();
+    dom.focus(terminal);
+
+    dom.key_down_input(None, &character("a"));
+    dom.text_input(terminal, TextInputPhase::Start, "");
+    dom.key_down_input(None, &character("g"));
+    dom.key_up_input(None, &character("g"));
+    dom.text_input(terminal, TextInputPhase::Update, "ㅎ");
+    dom.text_input(terminal, TextInputPhase::End, "ㅎ");
+    dom.key_down_input(None, &character("b"));
+    assert_eq!(
+        take_box_log(),
+        vec![
+            "down:false".to_string(),
+            "start:".to_string(),
+            "down:true".to_string(),
+            "up:true".to_string(),
+            "update:ㅎ".to_string(),
+            "end:ㅎ".to_string(),
+            "outer end:ㅎ".to_string(),
+            "down:false".to_string(),
+        ],
+        "keys carry is_composing from the start of the box's composition to its end"
+    );
+
+    // Losing the focus ends the composition for the keys that follow.
+    dom.text_input(terminal, TextInputPhase::Start, "");
+    dom.focus(plain);
+    assert_eq!(dom.text_input_composing(), None);
+    dom.key_down_input(None, &character("c"));
+    dom.focus(terminal);
+    dom.text_input(terminal, TextInputPhase::Start, "");
+    dom.blur(terminal);
+    assert_eq!(dom.text_input_composing(), None);
+    dom.key_down_input(Some(terminal), &character("d"));
+    assert_eq!(
+        take_box_log(),
+        vec![
+            "start:".to_string(),
+            "down:false".to_string(),
+            "start:".to_string(),
+            "down:false".to_string(),
+        ]
+    );
+}
+
+#[test]
+fn fr34_5_box_composition_state_is_dropped_with_the_node() {
+    let mut dom = composing_dom();
+    let terminal = dom.element_by_id("terminal").unwrap();
+    let outer = dom.element_by_id("outer").unwrap();
+    dom.focus(terminal);
+    dom.text_input(terminal, TextInputPhase::Start, "");
+    dom.text_input(terminal, TextInputPhase::Update, "ㅎ");
+    assert_eq!(dom.text_input_composing(), Some(terminal));
+
+    BOX_SHOWN.with(|shown| shown.set(false));
+    dom.virtual_dom_mut().mark_dirty(dioxus_core::ScopeId::APP);
+    dom.render();
+    dom.layout(400.0, 300.0, 1.0);
+    assert_eq!(dom.element_by_id("terminal"), None);
+    assert_eq!(
+        dom.text_input_composing(),
+        None,
+        "the composition went with its box"
+    );
+    take_box_log();
+    dom.key_down_input(Some(outer), &character("a"));
+    assert_eq!(take_box_log(), vec!["down:false".to_string()]);
+
+    // A box in its place, whatever id it is given, starts with no composition.
+    BOX_SHOWN.with(|shown| shown.set(true));
+    dom.virtual_dom_mut().mark_dirty(dioxus_core::ScopeId::APP);
+    dom.render();
+    dom.layout(400.0, 300.0, 1.0);
+    let terminal = dom.element_by_id("terminal").unwrap();
+    assert_eq!(dom.text_input_composing(), None);
+    dom.focus(terminal);
+    dom.text_input(terminal, TextInputPhase::Update, "하");
+    assert_eq!(
+        take_box_log(),
+        vec!["start:".to_string(), "update:하".to_string()]
+    );
+}
+
+thread_local! {
+    static TOP_BAR_LEADING: std::cell::Cell<u32> = const { std::cell::Cell::new(70) };
+}
+
+/// A window opened below a `min-width` breakpoint, laid out there for a few frames, and
+/// then resized above it lays its top bar out as a document opened at the final size does.
+///
+/// The bar is Ember's editor top bar: its rules and its element structure, with the theme's
+/// custom properties written out as the values they hold and the icons as fixed-size boxes.
+/// The bar's leading padding follows the window controls the window reports, and that report
+/// arrives with the resize: the frame that crosses the breakpoint also changes the bar's
+/// `style` attribute, and only in a property that does not inherit.
+///
+/// A change to a property that does not inherit lets the restyle leave the element's other
+/// children out of the tree while stylo runs, and a new size restyles the whole document.
+/// A resize has to restyle those children as well: the find pill takes `flex: none;
+/// width: 300px`, its label comes back from `display: none`, and the run configuration's
+/// label is no longer held to 110px.
+#[test]
+fn fr34_6_resize_across_a_min_width_breakpoint_lays_out_as_a_fresh_document() {
+    const SHEET: &str = "html, body { margin: 0; padding: 0; font-size: 13px; } \
+         button { font: inherit; color: inherit; } \
+         .spacer { flex: 1; min-width: 0; } \
+         .logo { width: 32px; height: 32px; flex: none; } \
+         .ed-top { display: flex; align-items: center; gap: 8px; padding: 0 12px; \
+                   min-width: 0; height: 48px; border-bottom: 1px solid #ddd; } \
+         .ed-top .logo { width: 28px; height: 28px; } \
+         .ed-pj { display: inline-flex; align-items: center; gap: 6px; height: 28px; \
+                  padding: 0 12px; border: 0; background: none; white-space: nowrap; \
+                  min-width: 0; } \
+         .ed-find { display: flex; align-items: center; gap: 8px; height: 28px; \
+                    padding: 0 12px; border: 1px solid #ddd; min-width: 0; width: 300px; } \
+         .ed-find .ed-sc { margin-left: auto; } \
+         .ed-runcfg { display: flex; align-items: center; gap: 2px; margin: 0 8px; } \
+         .ed-ib { width: 28px; height: 28px; border: 0; background: none; display: grid; \
+                  flex: none; padding: 0; } \
+         .ed-debug-picker { display: flex; align-items: center; gap: 2px; position: relative; } \
+         .ed-debug-picker > .ed-pj { max-width: 160px; } \
+         .ed-sc { padding: 0 5px; border: 1px solid #ddd; } \
+         .i { display: inline-block; width: 16px; height: 16px; flex: none; } \
+         @media (max-width: 1100px) { .ed-find { width: auto; } } \
+         @media (max-width: 900px) { .hide-md { display: none !important; } \
+                                     .ed-debug-picker > .ed-pj { max-width: 110px; } } \
+         @media (max-width: 560px) { .ed-find { display: none; } } \
+         @media (min-width: 1101px) { .ed-top .ed-find { flex: none; width: 300px; } } \
+         .ed-findbox { position: relative; z-index: 40; display: flex; min-width: 0; } \
+         @media (min-width: 1101px) { .ed-top .ed-findbox { flex: none; } }";
+
+    fn app() -> Element {
+        let leading = TOP_BAR_LEADING.with(|leading| leading.get());
+        rsx! {
+            header { class: "ed-top", style: "padding-left:{leading}px;",
+                img { class: "logo", width: "28", height: "28", alt: "Ember" }
+                button { class: "ed-pj", "ember" span { class: "i" } }
+                button { class: "ed-pj", span { class: "i" } "develop" span { class: "i" } }
+                div { class: "spacer" }
+                div { class: "ed-findbox",
+                    button { id: "find", class: "ed-find",
+                        span { class: "i" }
+                        span { class: "hide-md", "파일, 동작, 기호 찾기" }
+                        kbd { class: "ed-sc", "⌘P" }
+                    }
+                }
+                div { class: "ed-runcfg",
+                    div { class: "ed-debug-picker",
+                        button { id: "run", class: "ed-pj", "실행 구성" span { class: "i" } }
+                    }
+                    button { class: "ed-ib", span { class: "i" } }
+                    button { class: "ed-ib", span { class: "i" } }
+                }
+                button { class: "ed-ib", span { class: "i" } }
+                button { class: "ed-ib", span { class: "i" } }
+            }
+        }
+    }
+
+    let new_dom = || {
+        HtmlDom::with_config(
+            app,
+            HtmlConfig {
+                stylesheets: vec![SHEET.to_string()],
+                measurer: Some(Box::new(CountingMeasurer::new(Rc::new(RefCell::new(
+                    Vec::new(),
+                ))))),
+                ..HtmlConfig::default()
+            },
+        )
+    };
+    let runs = |list: &dioxus_compose::html::DisplayList| {
+        list.entries
+            .iter()
+            .flat_map(|entry| entry.texts.iter())
+            .map(|run| (run.text.clone(), run.rect, run.ellipsis))
+            .collect::<Vec<_>>()
+    };
+    let boxes = |list: &dioxus_compose::html::DisplayList| {
+        list.entries
+            .iter()
+            .map(|entry| (entry.tag.clone(), entry.rect))
+            .collect::<Vec<_>>()
+    };
+
+    // Opened at 800px and left there for a few frames, so whatever the incremental path
+    // keeps between frames has settled at the narrow size.
+    TOP_BAR_LEADING.with(|leading| leading.set(70));
+    let mut resized = new_dom();
+    for _ in 0..2 {
+        resized.layout(800.0, 900.0, 1.0);
+    }
+    let narrow = resized.layout(800.0, 900.0, 1.0).clone();
+    let find = resized.element_by_id("find").expect("the find pill");
+    let narrow_find = narrow.get(find).expect("the find pill is drawn").rect.width;
+    assert!(
+        narrow_find < 300.0,
+        "below the breakpoint the pill shrinks, it is {narrow_find}px wide"
+    );
+    assert!(
+        !runs(&narrow)
+            .iter()
+            .any(|(text, _, _)| text == "파일, 동작, 기호 찾기"),
+        "below 900px the pill's label is hidden"
+    );
+
+    // The window controls report a new inset with the resize: the bar's leading padding
+    // changes in the frame that crosses the breakpoint. Same scale, same scheme.
+    TOP_BAR_LEADING.with(|leading| leading.set(76));
+    resized
+        .virtual_dom_mut()
+        .mark_dirty(dioxus_core::ScopeId::APP);
+    resized.render();
+    let wide = resized.layout(1440.0, 900.0, 1.0).clone();
+    let mut fresh = new_dom();
+    let fresh_list = fresh.layout(1440.0, 900.0, 1.0).clone();
+
+    let pill = wide.get(find).expect("the find pill is drawn");
+    assert_eq!(
+        pill.rect.width, 300.0,
+        "above the breakpoint the pill is flex: none and 300px wide after a resize"
+    );
+    for text in ["파일, 동작, 기호 찾기", "실행 구성"] {
+        let run = runs(&wide)
+            .into_iter()
+            .find(|(drawn, _, _)| drawn == text)
+            .unwrap_or_else(|| panic!("{text:?} is drawn after the resize"));
+        assert_eq!(run.2, None, "{text:?} is not cut after the resize: {run:?}");
+        // The test measurer gives every character 8px.
+        let whole = text.chars().count() as f32 * 8.0;
+        assert!(
+            run.1.width >= whole,
+            "{text:?} is drawn {}px wide after the resize, its whole width is {whole}px",
+            run.1.width
+        );
+    }
+    assert_eq!(
+        boxes(&wide),
+        boxes(&fresh_list),
+        "the boxes after a resize across the breakpoint are the boxes of a fresh layout"
+    );
+    assert_eq!(
+        runs(&wide),
+        runs(&fresh_list),
+        "the text after a resize across the breakpoint is the text of a fresh layout"
     );
 }
