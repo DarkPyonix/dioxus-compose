@@ -52,9 +52,9 @@
 //! and this path has no recorded numbers yet; whether an overrun fails the build is for
 //! whoever records the first baseline to decide.
 //!
-//! `blitz_resolve_phases/<region>` is a diagnostic: blitz-dom's four resolve phases alone,
-//! called the way the layout pass calls them before its own layout, so the share of
-//! `layout` that is style and box construction can be read off directly.
+//! `blitz_resolve_phases/<region>` is a diagnostic: blitz-dom's `resolve` alone, called the
+//! way the layout pass calls it before its own layout, so the share of `layout` that is
+//! style and box construction can be read off directly.
 //!
 //! The fixtures' text is sized by the measurer that answers with VS Code's own text sizes
 //! (`tests/support/`), built so that it does not allocate per call. The app's text is
@@ -435,16 +435,23 @@ impl Frames for FixtureFrames {
     }
 }
 
-/// blitz-dom's resolve phases as the layout pass runs them before its own layout: the
-/// style cascade, layout tree construction, the deferred construction tasks (Parley
-/// shaping each inline formatting context) and the conversion of computed styles to
-/// Taffy styles. Kept in step with `resolve_styles` in src/layout.rs by hand.
+/// blitz-dom's resolve as the layout pass runs it before its own layout: the style
+/// cascade, damage, layout tree construction and the deferred construction tasks (Parley
+/// shaping each inline formatting context), with blitz-dom's own layout left out when the
+/// workspace's patch is there to leave it out. Then the conversion of computed styles to
+/// Taffy styles, which blitz-dom 0.3 no longer keeps on its nodes and the layout pass does
+/// itself: `stylo_taffy::to_taffy_style` over every styled node. Kept in step with
+/// `resolve_styles` in src/layout.rs by hand.
 fn blitz_resolve_phases(doc: &mut BaseDocument) {
-    doc.resolve_stylist(0.0);
-    doc.resolve_layout_children();
-    doc.resolve_deferred_tasks();
-    let root = doc.root_element().id;
-    doc.flush_styles_to_layout(root);
+    #[cfg(feature = "patched-blitz")]
+    doc.set_skip_layout_in_resolve(true);
+    // Every pass resolves at the document's own frame time, which nothing here moves on.
+    doc.resolve_at_frame_time();
+    for (_, node) in doc.tree().iter() {
+        if let Some(style) = node.primary_styles() {
+            black_box(stylo_taffy::to_taffy_style(&style));
+        }
+    }
 }
 
 // ------------------------------------------------------------------------------------------

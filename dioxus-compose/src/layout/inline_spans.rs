@@ -20,6 +20,7 @@ use style::values::computed::TextTransform;
 
 use super::convert;
 use super::measure::{SpanRun, TextStyle, TextWhiteSpace};
+use crate::html::NodeId;
 use crate::paint::display_list::{Rgba, TextDecoration};
 
 /// What one element says about the letters of its own text.
@@ -35,14 +36,14 @@ pub(crate) struct Held {
 /// The text of one DOM text node, as written, and the element that holds it.
 #[derive(Clone, Debug)]
 pub(crate) struct Piece {
-    pub holder: usize,
+    pub holder: NodeId,
     pub raw: String,
 }
 
 /// A stretch of the collapsed text and the element whose style it is set in.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Segment {
-    pub holder: usize,
+    pub holder: NodeId,
     pub range: Range<usize>,
 }
 
@@ -66,7 +67,7 @@ pub(crate) fn align(
     collapsed: &str,
     pieces: &[Piece],
     collapses: bool,
-    known: &dyn Fn(usize) -> bool,
+    known: &dyn Fn(NodeId) -> bool,
 ) -> Option<Vec<Segment>> {
     let mut at = 0usize;
     let mut after_space = false;
@@ -198,10 +199,10 @@ pub(crate) fn run_for(base: &Held, held: &Held) -> Result<Option<SpanRun>, &'sta
 pub(crate) fn build(
     text: &str,
     segments: &[Segment],
-    helds: &HashMap<usize, Held>,
+    helds: &HashMap<NodeId, Held>,
     base: &Held,
     offset: usize,
-    span_owner: &dyn Fn(usize) -> Option<usize>,
+    span_owner: &dyn Fn(NodeId) -> Option<NodeId>,
 ) -> Result<(String, Vec<SpanRun>), &'static str> {
     let transform_of = |segment: &Segment| helds.get(&segment.holder).map(|held| held.transform);
     let first = segments

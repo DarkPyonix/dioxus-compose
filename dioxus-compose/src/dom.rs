@@ -22,7 +22,7 @@ use std::rc::Rc;
 use std::sync::{Arc, Once};
 use std::task::{Context, RawWaker, RawWakerVTable, Waker};
 
-use blitz_dom::{BaseDocument, DocumentConfig, NodeData};
+use blitz_dom::{BaseDocument, DocumentConfig, NodeData, UserAgentStylesheet};
 use blitz_html::HtmlProvider;
 use blitz_traits::net::{DummyNetProvider, Url};
 use blitz_traits::shell::{ColorScheme, Viewport};
@@ -50,7 +50,7 @@ use crate::layout::image::{ImageLookup, ResourceResolver, UNRESOLVED_BASE, apply
 use crate::layout::measure::TextMeasurer;
 use crate::layout::renderer_measure::RendererMeasurer;
 use crate::layout::{
-    LayoutState, flush_node_alone, local, resolve_styles, resolve_styles_incremental, run_layout,
+    LayoutState, local, resolve_styles, resolve_styles_incremental, run_layout,
     run_layout_incremental,
 };
 use crate::paint::bridge::ClickTargets;
@@ -88,7 +88,14 @@ use writer::{DomWriter, WriterState, attribute_name, element_name};
 /// - A checkbox and a radio button are Chromium's: 13 by 13, `border-box`, with Chromium's
 ///   margins, and without the padding, border and background blitz-dom's `input` rule gives
 ///   every input. The renderer's control fills the box, so neither is drawn around it.
-pub(crate) const FORM_CONTROLS_CSS: &str = "\
+pub(crate) fn form_controls_sheet() -> UserAgentStylesheet {
+    static SHEET: std::sync::LazyLock<UserAgentStylesheet> =
+        std::sync::LazyLock::new(|| UserAgentStylesheet::parse(FORM_CONTROLS_CSS));
+    SHEET.clone()
+}
+
+/// The CSS text of [`form_controls_sheet`].
+const FORM_CONTROLS_CSS: &str = "\
 select { display: inline-block; }
 select option, select optgroup { display: none; }
 input, textarea, select, button {
@@ -458,6 +465,7 @@ impl HtmlDom {
         window: Option<crate::dioxus_view::TreeWindow>,
     ) -> Self {
         register_event_converter();
+        crate::layout::enable_style_preferences();
         // A base that relative URLs cannot be resolved against (`data:`, `about:blank`)
         // would make blitz-dom panic on the first relative `<img src>`.
         let base_url = config
@@ -465,7 +473,10 @@ impl HtmlDom {
             .filter(|base| Url::parse(base).is_ok_and(|url| !url.cannot_be_a_base()))
             .unwrap_or_else(|| UNRESOLVED_BASE.to_string());
         let mut doc = BaseDocument::new(DocumentConfig {
-            ua_stylesheets: config.user_agent_stylesheet.map(|sheet| vec![sheet]),
+            ua_stylesheets: match config.user_agent_stylesheet {
+                Some(sheet) => vec![UserAgentStylesheet::parse(&sheet)],
+                None => vec![UserAgentStylesheet::default_sheet()],
+            },
             // `dangerous_inner_html` is parsed as HTML; scripts in it stay inert.
             html_parser_provider: Some(Arc::new(HtmlProvider)),
             viewport: Some(Viewport::new(0, 0, 1.0, config.color_scheme)),
@@ -476,7 +487,7 @@ impl HtmlDom {
             net_provider: Some(Arc::new(DummyNetProvider)),
             ..DocumentConfig::default()
         });
-        doc.add_user_agent_stylesheet(FORM_CONTROLS_CSS);
+        doc.add_user_agent_stylesheet(form_controls_sheet());
 
         let mut author_sheets = Vec::with_capacity(config.stylesheets.len());
         let (body, root) = {
@@ -497,7 +508,7 @@ impl HtmlDom {
                 mutator.append_children(head, &[style]);
                 author_sheets.push((text, css.clone()));
             }
-            let document = doc_root_id();
+            let document = mutator.doc.root_node().id;
             mutator.append_children(document, &[html]);
             (body, html)
         };
@@ -705,7 +716,7 @@ impl HtmlDom {
         self.doc
             .get_node(node)
             .and_then(|node| node.data.downcast_element())
-            .is_some_and(|element| element.name.local.as_ref().eq_ignore_ascii_case("dialog"))
+            .is_some_and(|element| str::eq_ignore_ascii_case(&element.name.local, "dialog"))
     }
 
     /// Monotonic counter incremented whenever [`HtmlDom::layout`] recomputes the display list.
@@ -866,27 +877,7 @@ impl HtmlDom {
             self.pointer.kinds.borrow_mut().take();
             self.state.listeners_dirty = false;
         }
-        // The fonts the stylesheets declare are read before anything is measured, so the
-        // first measure of a text in a declared family already names the face.
-        // A viewport change can change which `@media` blocks apply, and so which faces.
-        if stylesheet_dirty || tree_dirty || viewport_changed || !self.layout_state.initialized {
-            let resolver = self
-                .images
-                .as_deref_mut()
-                .map(|images| images as &mut dyn ResourceResolver);
-            if self.font_faces.collect(&self.doc, resolver) && self.layout_state.initialized {
-                self.layout_state.invalidate_all();
-            }
-        }
-        // The measurer builds its font lists against this document's faces for the rest of
-        // this pass, and whatever was current before is current again when the pass ends.
-        let _fonts = font_face::enter_layout(self.font_faces.families());
         let now = self.now;
-        let resolver = self
-            .images
-            .as_deref_mut()
-            .map(|images| images as &mut dyn ResourceResolver);
-        let mut lookup = ImageLookup::new(resolver, Some(&self.base_url));
         let was_initialized = self.layout_state.initialized;
         let mut invalidated = resolve_styles_incremental(
             &mut self.doc,
@@ -898,6 +889,29 @@ impl HtmlDom {
             &non_inherited_style_nodes,
             &mut self.layout_state,
         );
+        // The fonts the stylesheets declare are read after the cascade, whose data holds
+        // the `@custom-media` definitions a `@media` block around a face may name, and
+        // before anything is measured, so the first measure of a text in a declared family
+        // already names the face. A viewport change can change which `@media` blocks
+        // apply, and so which faces.
+        if stylesheet_dirty || tree_dirty || viewport_changed || !was_initialized {
+            let resolver = self
+                .images
+                .as_deref_mut()
+                .map(|images| images as &mut dyn ResourceResolver);
+            if self.font_faces.collect(&mut self.doc, resolver) && was_initialized {
+                self.layout_state.invalidate_all();
+                styles_only = false;
+            }
+        }
+        // The measurer builds its font lists against this document's faces for the rest of
+        // this pass, and whatever was current before is current again when the pass ends.
+        let _fonts = font_face::enter_layout(self.font_faces.families());
+        let resolver = self
+            .images
+            .as_deref_mut()
+            .map(|images| images as &mut dyn ResourceResolver);
+        let mut lookup = ImageLookup::new(resolver, Some(&self.base_url));
         styles_only = styles_only && !self.layout_state.boxes_rebuilt;
         let scan = self.motion.scan(&self.doc, now);
         styles_only = styles_only && scan.catch_up == 0;
@@ -961,8 +975,10 @@ impl HtmlDom {
             // next frame compares freshly converted styles against these, and a written
             // size would read as a style change on every such box.
             for (id, node) in self.doc.tree().iter() {
-                if node.flags.is_in_document() || node.layout_parent.get().is_some() {
-                    self.layout_state.styles.insert(id, node.style.clone());
+                if (node.flags.is_in_document() || node.layout_parent.get().is_some())
+                    && let Some(style) = crate::layout::taffy_style(node)
+                {
+                    self.layout_state.styles.insert(id, style);
                 }
             }
             let texts = run_layout(&mut self.doc, &mut *self.measurer);
@@ -1905,7 +1921,7 @@ impl HtmlDom {
         let Some(node) = self.doc.get_node(id) else {
             return;
         };
-        if node.style.display == taffy::Display::None
+        if node.taffy_display() == taffy::Display::None
             || node.attr(local("hidden")).is_some()
             || node.attr(local("disabled")).is_some()
         {
@@ -1924,8 +1940,8 @@ impl HtmlDom {
     /// handler, which does not bubble, then `focusin` to the nearest handler at or around
     /// it, which does, in the order a browser sends them.
     ///
-    /// The node also takes the document's focus state, so `:focus`, and with the patched
-    /// blitz-dom `:focus-within` on its ancestors, apply on the next layout. A focus that
+    /// The node also takes the document's focus state, so `:focus`, and `:focus-within` on
+    /// its ancestors, apply on the next layout. A focus that
     /// arrives here does not show `:focus-visible`: that is for focus that came from the
     /// keyboard, which is [`HtmlDom::focus_by_keyboard`].
     pub fn focus(&mut self, node: NodeId) {
@@ -1936,8 +1952,8 @@ impl HtmlDom {
 
     /// [`HtmlDom::focus`] for focus that came from the keyboard, such as Tab: the node
     /// also matches `:focus-visible`, which a browser shows for keyboard focus and not for
-    /// a pointer press. Without the `patched-blitz` feature the pinned blitz-dom marks
-    /// every focus as keyboard focus, so this and `focus` do the same.
+    /// a pointer press. Without the `patched-blitz` feature the pinned blitz-dom never
+    /// matches `:focus-visible`, so this and `focus` do the same.
     pub fn focus_by_keyboard(&mut self, node: NodeId) {
         #[cfg(feature = "patched-blitz")]
         self.doc.set_focus_from_keyboard(true);
@@ -2574,21 +2590,20 @@ fn layout_moves(doc: &mut BaseDocument, scan: &Scan, now: f64) -> bool {
     let after = layout_styles(doc, &scan.layout_nodes);
     // The probe is not the frame: put the styles back at the frame's own time.
     doc.resolve_stylist(now);
-    layout_styles(doc, &scan.layout_nodes);
     before != after
 }
 
-/// The layout style of each of `nodes`, flushed from its computed style first.
+/// The Taffy style the layout pass starts each of `nodes` from: the same conversion it
+/// uses, so a comparison with the previous frame's styles sees no change where layout sees
+/// none.
 fn layout_styles(
-    doc: &mut BaseDocument,
+    doc: &BaseDocument,
     nodes: &[NodeId],
 ) -> Vec<Option<taffy::Style<blitz_dom::Atom>>> {
+    crate::layout::note_styled_nodes(nodes.len());
     nodes
         .iter()
-        .map(|&id| {
-            flush_node_alone(doc, id);
-            doc.get_node(id).map(|node| node.style.clone())
-        })
+        .map(|&id| doc.get_node(id).and_then(crate::layout::taffy_style))
         .collect()
 }
 
@@ -2598,11 +2613,6 @@ fn same_scheme(a: ColorScheme, b: ColorScheme) -> bool {
         (a, b),
         (ColorScheme::Light, ColorScheme::Light) | (ColorScheme::Dark, ColorScheme::Dark)
     )
-}
-
-/// The document node's id: the first node a `BaseDocument` creates.
-fn doc_root_id() -> NodeId {
-    0
 }
 
 /// The first element in the document tree whose `id` attribute is `id`.
@@ -2624,7 +2634,7 @@ pub fn element_by_id(doc: &BaseDocument, id: &str) -> Option<NodeId> {
 /// Whether `node` hangs from the document node through its parents.
 fn is_connected(doc: &BaseDocument, mut node: NodeId) -> bool {
     loop {
-        if node == doc_root_id() {
+        if node == doc.root_node().id {
             return true;
         }
         match doc.get_node(node).and_then(|n| n.parent) {

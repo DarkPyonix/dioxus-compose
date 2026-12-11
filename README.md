@@ -2,7 +2,7 @@
 
 [![Test](https://github.com/DarkPyonix/dioxus-compose/actions/workflows/test.yml/badge.svg)](https://github.com/DarkPyonix/dioxus-compose/actions/workflows/test.yml)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](https://github.com/DarkPyonix/dioxus-compose/blob/main/LICENSE)
-[![Rust 1.88+](https://img.shields.io/badge/rust-1.88%2B-orange.svg)](https://www.rust-lang.org)
+[![Rust 1.96+](https://img.shields.io/badge/rust-1.96%2B-orange.svg)](https://www.rust-lang.org)
 
 **English** · [한국어](https://github.com/DarkPyonix/dioxus-compose/blob/main/docs/locales/README_ko.md)
 
@@ -262,7 +262,7 @@ building it yourself is covered there.
 
 The examples' tests run with cargo in a checkout. Run `./scripts/apply-patches.sh` once first: the
 workspace builds a patched copy of blitz-dom, and until it exists cargo stops with
-`failed to load source for dependency `blitz-dom` ... .scratch/patched/blitz-dom-0.2.4`.
+`failed to load source for dependency `blitz-dom` ... .scratch/patched/blitz-dom-0.3.0-beta.7`.
 
 ```bash
 ./scripts/apply-patches.sh

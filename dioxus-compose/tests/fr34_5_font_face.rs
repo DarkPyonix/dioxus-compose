@@ -579,3 +579,80 @@ fn fr34_5_font_face_applied_later_reaches_drawn_text_and_options() {
         after.font_props
     );
 }
+
+/// The definition of a `@custom-media` condition lives in the cascade's data, which
+/// blitz-dom lends out only with the workspace patch.
+#[cfg(feature = "patched-blitz")]
+mod custom_media {
+    use super::*;
+
+    const WIDE_FACE: &[u8] = b"\x00\x01\x00\x00wide-face";
+
+    fn wide_app() -> Element {
+        rsx! {
+            div { class: "wide", "Wide text" }
+        }
+    }
+
+    /// The font lists the first plan of a page laid out `width` wide sends.
+    fn first_fonts_at(width: f32) -> Seen {
+        let mut dom = HtmlDom::with_config(
+            wide_app,
+            HtmlConfig {
+                stylesheets: vec![
+                    "html, body { margin: 0; padding: 0; } \
+                 @custom-media --wide (min-width: 600px); \
+                 @media (--wide) { @font-face { font-family: Wide; \
+                     src: url(data:font/ttf;base64,AAEAAHdpZGUtZmFjZQ==); } } \
+                 .wide { font-family: Wide, sans-serif; }"
+                        .to_string(),
+                ],
+                ..HtmlConfig::default()
+            },
+        );
+        let mut bridge = PlanBridge::new();
+        dom.layout(width, 300.0, 1.0);
+        let mut batch = dioxus_compose::Batch::new();
+        batch.begin();
+        let plan = dom.plan(&mut LiteralColours).expect("laid out");
+        bridge.apply(plan, (width, 300.0), &dom, &mut batch);
+        seen(batch.finish().unwrap())
+    }
+
+    /// An `@font-face` inside an `@media` block that names a `@custom-media` condition counts
+    /// when the condition matches the device, on the first frame, and not when it does not.
+    /// The definition lives in the cascade's data, which blitz-dom lends out only with the
+    /// workspace patch.
+    #[test]
+    fn fr34_5_font_face_in_a_custom_media_block_follows_the_viewport() {
+        install();
+        // A bare batch holds no asset registrations (only the Host's frame drains the
+        // asset queue), so the face is told by its id, which the same bytes always get.
+        let face = dioxus_compose::asset::register_owned(AssetKind::Font, WIDE_FACE.to_vec());
+        let wide = first_fonts_at(800.0);
+        assert_eq!(
+            font_of_text(&wide, "Wide text"),
+            vec![
+                FontRef::Asset(face),
+                FontRef::Generic(GenericFamily::SansSerif)
+            ],
+            "at 800px the --wide block matches and the face is used"
+        );
+
+        install();
+        let narrow = first_fonts_at(400.0);
+        let narrow_font = font_of_text(&narrow, "Wide text");
+        assert!(
+            !narrow_font.contains(&FontRef::Asset(face)),
+            "at 400px the --wide block does not match and the face is not used: {narrow_font:?}"
+        );
+        assert_eq!(
+            narrow_font,
+            vec![
+                FontRef::System("Wide".to_string()),
+                FontRef::Generic(GenericFamily::SansSerif)
+            ],
+            "at 400px the family is a system family"
+        );
+    }
+}

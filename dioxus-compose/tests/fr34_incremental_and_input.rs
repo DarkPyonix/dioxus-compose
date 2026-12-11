@@ -14,9 +14,9 @@ use dioxus_compose::html::prelude::dioxus_elements::input_data::keyboard_types::
 use dioxus_compose::html::prelude::dioxus_elements::point_interaction::ModifiersInteraction;
 use dioxus_compose::html::prelude::*;
 use dioxus_compose::html::{
-    HtmlConfig, HtmlDom, KeyInput, LiteralColours, OverflowWrap, PlanBridge, RendererMeasurer,
-    TextInputPhase, TextLineHeight, TextMeasureRequest, TextMeasurer, TextMetrics, TextStyle,
-    TextWhiteSpace, WidthConstraint, WordBreak,
+    HtmlConfig, HtmlDom, KeyInput, LiteralColours, NodeId, OverflowWrap, PlanBridge,
+    RendererMeasurer, TextInputPhase, TextLineHeight, TextMeasureRequest, TextMeasurer,
+    TextMetrics, TextStyle, TextWhiteSpace, WidthConstraint, WordBreak,
 };
 use dioxus_compose::measure::{
     MEASURE_RECORD_LEN, MEASURE_TEXT, MeasureResult, RESULT_OK, RESULT_UNKNOWN_NODE,
@@ -483,7 +483,7 @@ fn fr34_6_child_insert_remove_preserves_clean_sibling_line_caches_and_output() {
     let line1 = dom.element_by_id("line-1").unwrap();
     let line2 = dom.element_by_id("line-2").unwrap();
     let line3 = dom.element_by_id("line-3").unwrap();
-    let inline_ptr_of = |dom: &HtmlDom, id: usize| -> usize {
+    let inline_ptr_of = |dom: &HtmlDom, id: NodeId| -> usize {
         dom.document()
             .get_node(id)
             .and_then(|n| n.element_data())
@@ -491,7 +491,7 @@ fn fr34_6_child_insert_remove_preserves_clean_sibling_line_caches_and_output() {
             .map(|layout| (layout as *const _) as usize)
             .unwrap()
     };
-    let style_ptr_of = |dom: &HtmlDom, id: usize| -> usize {
+    let style_ptr_of = |dom: &HtmlDom, id: NodeId| -> usize {
         dom.document()
             .get_node(id)
             .and_then(|n| n.primary_styles())

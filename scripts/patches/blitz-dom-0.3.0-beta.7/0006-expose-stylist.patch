@@ -1,0 +1,17 @@
+diff -ruN a/src/document.rs b/src/document.rs
+--- a/src/document.rs	2026-12-11 05:24:15
++++ b/src/document.rs	2026-12-11 05:24:16
+@@ -718,6 +718,13 @@
+         &self.guard
+     }
+ 
++    /// The document's style engine, for an embedder that reads what the cascade was built
++    /// from, such as the `@custom-media` definitions of each origin. Changes go through the
++    /// document; this is only a view.
++    pub fn stylist(&self) -> &Stylist {
++        &self.stylist
++    }
++
+     pub fn tree(&self) -> &NodeTree {
+         &self.nodes
+     }
