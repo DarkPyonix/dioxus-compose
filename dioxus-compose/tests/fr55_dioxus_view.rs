@@ -695,3 +695,57 @@ fn fr55_a_host_answer_runs_in_the_tree_that_asked() {
         "an answer for a closed window's tree ran somewhere else",
     );
 }
+
+/// A callback a worker thread registers (a file dialog asked for through `FileDialogSender`)
+/// belongs to no tree, because a worker is in none. With two windows open its answer runs in
+/// the composition alone: never inside a Dioxus tree, and so never in the first window's.
+#[test]
+fn fr55_a_worker_answer_runs_in_no_tree() {
+    use std::sync::Mutex;
+    /// For each answer: whether a Dioxus runtime was current when it ran.
+    static IN_A_TREE: Mutex<Vec<bool>> = Mutex::new(Vec::new());
+
+    install();
+    IN_A_TREE.lock().unwrap().clear();
+    let mut host = compose_rust::Host::new(composition_runtime(callbacks::two_readers_shell));
+    host.set_window(dioxus_compose::schema::Window::new().with_windows());
+    let first = decode_batch(host.rebuild().unwrap()).unwrap();
+    assert_eq!(window_nodes(&first).len(), 2, "the composition opens two windows");
+
+    std::thread::spawn(|| {
+        compose_rust::FileDialogSender::new().show(
+            compose_rust::FileDialog::open_file(),
+            |_| {
+                let in_a_tree = dioxus_core::Runtime::try_current().is_some();
+                IN_A_TREE.lock().unwrap().push(in_a_tree);
+            },
+        );
+    })
+    .join()
+    .unwrap();
+    let request = decode_batch(host.render_frame(0).unwrap())
+        .unwrap()
+        .into_iter()
+        .find_map(|mutation| match mutation {
+            Mutation::ShowFileDialog { request, .. } => Some(request),
+            _ => None,
+        })
+        .expect("the worker's dialog reaches the next batch");
+
+    host.dispatch(HostEvent::new(
+        0,
+        0,
+        EventPayload::FileDialogResult {
+            request,
+            status: dioxus_compose::schema::FileDialogStatus::Cancelled,
+            filter: u32::MAX,
+            paths: "",
+        },
+    ))
+    .unwrap();
+    assert_eq!(
+        *IN_A_TREE.lock().unwrap(),
+        vec![false],
+        "the worker's answer runs once, in the composition and in no Dioxus tree",
+    );
+}
