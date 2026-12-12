@@ -5876,6 +5876,11 @@ pub fn FileDropTarget(
     /// does not need to know.
     #[props(default)]
     on_files_entered: EventHandler<()>,
+    /// The files that came over this node left it without being dropped here: onto
+    /// another node or empty space, out of the window, or because the drag was
+    /// cancelled. Every `on_files_entered` is followed by this or by `on_files_dropped`.
+    #[props(default)]
+    on_files_left: EventHandler<()>,
     /// Files were let go here.
     #[props(default)]
     on_files_dropped: EventHandler<FileDrop>,
@@ -5913,6 +5918,7 @@ pub fn FileDropTarget(
             fill_max_height,
             alignment: opt_role(alignment),
             onfilesentered: move |_: dioxus_core::Event<()>| on_files_entered.call(()),
+            onfilesleft: move |_: dioxus_core::Event<()>| on_files_left.call(()),
             onfilesdropped: move |event: dioxus_core::Event<FileDrop>| {
                 on_files_dropped.call(event.data().as_ref().clone());
             },

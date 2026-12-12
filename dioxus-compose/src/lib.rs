@@ -463,6 +463,7 @@ pub mod elements {
             // A node without a handler is never told files are over it, which is what
             // keeps a screen from lighting up every container it has.
             pub const onfilesentered: AttributeDescription = ("onfilesentered", None, false);
+            pub const onfilesleft: AttributeDescription = ("onfilesleft", None, false);
             pub const onfilesdropped: AttributeDescription = ("onfilesdropped", None, false);
             // Pointer input is subscribed to by naming the kinds, and a handler is only
             // announced to the Renderer for a node that names some.
@@ -1173,6 +1174,8 @@ pub mod events {
     // disagree about what is knowable before a drop, and a node that only lights up does
     // not need to know.
     event!(onfilesentered, ());
+    // Files that came over a node left it without being dropped there.
+    event!(onfilesleft, ());
     event!(onfilesdropped, crate::FileDrop);
     // A pointer did something in a node that subscribed to it with `pointer_kinds`.
     event!(onpointer, crate::PointerEvent);

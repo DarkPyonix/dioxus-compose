@@ -2668,6 +2668,7 @@ fn event_property(name: &str) -> Option<PropertyKind> {
         "rangerequest" | "onrangerequest" => Some(PropertyKind::OnRangeRequested),
         "dismiss" | "ondismiss" => Some(PropertyKind::OnDismiss),
         "filesentered" | "onfilesentered" => Some(PropertyKind::OnFilesEntered),
+        "filesleft" | "onfilesleft" => Some(PropertyKind::OnFilesLeft),
         "filesdropped" | "onfilesdropped" => Some(PropertyKind::OnFilesDropped),
         "change" | "onchange" => Some(PropertyKind::OnValueChange),
         // A code editor's committed edits go out under the value change property too.

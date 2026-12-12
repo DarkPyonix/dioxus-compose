@@ -595,6 +595,7 @@ fn surface() -> Element {
                     FileDropTarget {
                         alignment: Alignment::Center,
                         on_files_entered: move |_| fired("FileDropTarget.on_files_entered"),
+                        on_files_left: move |_| fired("FileDropTarget.on_files_left"),
                         on_files_dropped: move |drop: FileDrop| {
                             fired(format!("FileDropTarget.on_files_dropped({:?})", drop.paths()))
                         },
@@ -1318,6 +1319,7 @@ fn expectations() -> Vec<(WidgetKind, Vec<(PropertyKind, Expect)>)> {
             vec![
                 (P::Alignment, role(Alignment::Center)),
                 (P::OnFilesEntered, Handler),
+                (P::OnFilesLeft, Handler),
                 (P::OnFilesDropped, Handler),
             ],
         ),
@@ -1793,6 +1795,12 @@ fn fr15_every_event_handler_written_in_rsx_is_called() {
             P::OnFilesEntered,
             EventPayload::FilesEntered,
             "FileDropTarget.on_files_entered",
+        ),
+        (
+            W::FileDropTarget,
+            P::OnFilesLeft,
+            EventPayload::FilesLeft,
+            "FileDropTarget.on_files_left",
         ),
         (
             W::FileDropTarget,

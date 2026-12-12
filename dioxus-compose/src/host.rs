@@ -347,7 +347,9 @@ pub(crate) fn deliver_event(
             };
             Event::new(Rc::new(value), false).into_any()
         }
-        EventPayload::FilesEntered => Event::new(Rc::new(()), true).into_any(),
+        EventPayload::FilesEntered | EventPayload::FilesLeft => {
+            Event::new(Rc::new(()), true).into_any()
+        }
         EventPayload::FilesDropped(paths) => {
             Event::new(Rc::new(FileDrop::new(paths)), true).into_any()
         }
