@@ -44,6 +44,16 @@ pub struct SpanFontTable(pub compose_rust::spans::TextSpans);
 #[derive(Clone, PartialEq)]
 pub struct SpanFeatureTable(pub compose_rust::spans::TextSpans);
 
+/// The sizes and letter spacing a `Text`'s runs set for themselves, as an attribute of its
+/// own beside `spans`, for the same reason as the tables above.
+#[derive(Clone, PartialEq)]
+pub struct SpanMetricsTable(pub compose_rust::spans::TextSpans);
+
+/// A property whose value is a short fixed record with no type of its own in
+/// compose-rust, already laid out as the wire wants it.
+#[derive(Clone, PartialEq)]
+pub struct PropertyBytes(pub Vec<u8>);
+
 #[derive(Clone, Copy, Debug)]
 struct Handler {
     id: u64,
@@ -238,6 +248,15 @@ const SENT_WHEN_SET: &[PropertyKind] = &[
     PropertyKind::SheetDragToDismiss,
     PropertyKind::ShortcutLabel,
     PropertyKind::MenuEntry,
+    PropertyKind::SpanMetrics,
+    PropertyKind::LineHeightEm,
+    PropertyKind::TextFieldObscured,
+    PropertyKind::TextFieldInputKind,
+    PropertyKind::ScrollbarWidth,
+    PropertyKind::ImagePlayback,
+    PropertyKind::OutlineWidth,
+    PropertyKind::MixedFill,
+    PropertyKind::MixedBar,
 ];
 
 /// How many shadows one node can carry. Each takes a chain position of its own, because a
@@ -1911,6 +1930,10 @@ impl ComposeRenderer {
                     PropertyValue::Bytes(table.0.font_table())
                 } else if let Some(table) = any.downcast_ref::<SpanFeatureTable>() {
                     PropertyValue::Bytes(table.0.feature_table())
+                } else if let Some(table) = any.downcast_ref::<SpanMetricsTable>() {
+                    PropertyValue::Bytes(table.0.metrics_table())
+                } else if let Some(bytes) = any.downcast_ref::<PropertyBytes>() {
+                    PropertyValue::Bytes(&bytes.0)
                 } else if let Some(fonts) = any.downcast_ref::<compose_rust::fonts::FontRefs>() {
                     PropertyValue::Bytes(fonts.as_bytes())
                 } else if let Some(decorations) =

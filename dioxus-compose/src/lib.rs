@@ -587,7 +587,9 @@ pub mod elements {
             absolute_size,
             soft_wrap,
             font_feature_settings,
-            span_font_features
+            span_font_features,
+            span_metrics,
+            line_height_em
         ]
     );
     element!(
@@ -605,7 +607,10 @@ pub mod elements {
             placeholder_color,
             caret_color,
             editor,
-            rich_text
+            rich_text,
+            line_height_em,
+            text_field_obscured,
+            text_field_input_kind
         ]
     );
     // `icon` is the meaning of the glyph on it and never a picture. A button is the
@@ -624,7 +629,8 @@ pub mod elements {
             max_lines,
             overflow,
             shortcut_label,
-            menu_entry
+            menu_entry,
+            line_height_em
         ]
     );
     // Spacer has no attributes of its own: its size comes from the Modifier attributes
@@ -634,7 +640,8 @@ pub mod elements {
     // Widget tags 10 and 11. An asset id is the whole of what they carry: the bytes were
     // copied into the Renderer's cache once, at registration.
     // `content_scale` says how the picture is laid into the box, sent only when set.
-    element!(image, "Image", [asset, content_scale]);
+    // `image_playback` says whether an animated picture plays, sent only when set.
+    element!(image, "Image", [asset, content_scale, image_playback]);
     // An Icon takes a tint as well, through the same Paint attribute Text uses.
     // `icon_asset` is an SVG drawn in the icon slot and tinted with `color`, in place of
     // `asset`.
@@ -655,7 +662,10 @@ pub mod elements {
             container_color,
             check_color,
             outline_color,
-            control_size
+            control_size,
+            outline_width,
+            mixed_fill,
+            mixed_bar
         ]
     );
     // A radio button's ring is its container colour and its dot its check colour.
@@ -734,7 +744,7 @@ pub mod elements {
     // Whole content plus a vertical scroll. The position stays in the Renderer.
     // `snap` stops a fling with a child at the start of the visible area. Sent only when
     // set, so a container that says nothing scrolls freely.
-    element!(scrollcolumn, "ScrollColumn", [snap]);
+    element!(scrollcolumn, "ScrollColumn", [snap, scrollbar_width]);
     // Widget tags 30 to 32. `Navigation` carries the selection and nothing about whether
     // it is a bar, a rail or a drawer: the Renderer has measured the window and chooses.
     // The destinations are the `NavigationItem` children and the rest is the screen.
@@ -786,11 +796,11 @@ pub mod elements {
     element!(filedroptarget, "FileDropTarget", [alignment]);
     // Whole content plus a horizontal scroll, the same contract as the vertical one: every
     // child is sent and the position stays in the Renderer.
-    element!(scrollrow, "ScrollRow", [snap]);
+    element!(scrollrow, "ScrollRow", [snap, scrollbar_width]);
     // Widget tags 38 and 39. A chip is a label, an optional icon and whether it is chosen,
     // on the same boolean the toggles use: a chosen chip and a ticked box are one fact.
     // The chosen state is the Host's, so the chip draws exactly what `checked` says.
-    element!(chip, "Chip", [text, icon, checked, enabled]);
+    element!(chip, "Chip", [text, icon, checked, enabled, line_height_em]);
     // The one action a screen is about: what it means, what it is called, and a click.
     // Nothing that could say where it goes, because that is the design system's answer.
     element!(floatingaction, "FloatingAction", [text, icon]);

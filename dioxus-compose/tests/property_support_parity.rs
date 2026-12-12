@@ -168,6 +168,15 @@ fn property_of(attribute: &str) -> Option<&'static str> {
         "sheet_drag_to_dismiss" => "SheetDragToDismiss",
         "shortcut_label" => "ShortcutLabel",
         "menu_entry" => "MenuEntry",
+        "span_metrics" => "SpanMetrics",
+        "line_height_em" => "LineHeightEm",
+        "text_field_obscured" => "TextFieldObscured",
+        "text_field_input_kind" => "TextFieldInputKind",
+        "scrollbar_width" => "ScrollbarWidth",
+        "image_playback" => "ImagePlayback",
+        "outline_width" => "OutlineWidth",
+        "mixed_fill" => "MixedFill",
+        "mixed_bar" => "MixedBar",
         // Everything else is either a Modifier rather than a property, or a property this
         // comparison has not been taught. Returning None skips it rather than failing,
         // because a Modifier is not subject to the rule being checked here.

@@ -35,6 +35,7 @@ fn css_font() -> FontRefs {
 /// Runs that each name OpenType features of their own.
 fn featured_spans() -> TextSpans {
     TextSpans::new_with_features([(TextSpan::new(0, 3), vec![FontFeature::new(b"tnum", 1)])])
+        .with_metrics([dioxus_compose::spans::SpanMetric::new(0, 18.0, 0.5)])
 }
 
 /// The platform view the `NativeView` in `surface()` is handed.
@@ -324,6 +325,9 @@ fn surface() -> Element {
                         on_focus_lost: move |_| fired("TextField.on_focus_lost"),
                         on_key_down: move |event: KeyEvent| fired(format!("TextField.on_key_down({:?})", event.key())),
                         bare: true,
+                        line_height_em: 1.25,
+                        obscured: true,
+                        input_kind: dioxus_compose::schema::TextInputKind::Number,
                         font_feature_settings: vec![FontFeature::SLASHED_ZERO],
                         on_motion_finished: move |size: MotionFinished| fired(format!(
                             "TextField.on_motion_finished({},{})",
@@ -352,6 +356,7 @@ fn surface() -> Element {
                     ScrollColumn {
                         fill_max_width: true,
                         snap: Snap::ItemStart,
+                        scrollbar_width: dioxus_compose::schema::ScrollbarWidth::Thin,
                         on_scroll_changed: move |change: ScrollChange| fired(format!(
                             "ScrollColumn.on_scroll_changed({},{},{},{},{},{},{},{},{},{})",
                             change.item,
@@ -365,7 +370,7 @@ fn surface() -> Element {
                             change.viewport_width_px,
                             change.viewport_height_px
                         )),
-                        Image { asset_id: 7, width: 64.0, height: 64.0, content_scale: ContentScale::Crop }
+                        Image { asset_id: 7, width: 64.0, height: 64.0, content_scale: ContentScale::Crop, playback: dioxus_compose::schema::ImagePlayback::Once }
                         Icon { asset_id: 8, color: TERTIARY }
                         Icon { icon_asset: 11_u32, color: PRIMARY }
                     }
@@ -494,6 +499,9 @@ fn surface() -> Element {
                             container_color: PRIMARY,
                             check_color: SURFACE,
                             outline_color: OUTLINE,
+                            outline_width: 1.5,
+                            mixed_fill: false,
+                            mixed_bar: (2.0, 3.0, 1.0),
                             size: 18.0,
                             on_change: move |value: bool| fired(format!("Checkbox.on_change({value})")),
                         }
@@ -1018,6 +1026,7 @@ fn expectations() -> Vec<(WidgetKind, Vec<(PropertyKind, Expect)>)> {
             vec![
                 (P::OnScrollChanged, Handler),
                 (P::Snap, role(Snap::ItemStart)),
+                (P::ScrollbarWidth, int(1)),
             ],
         ),
         (W::AbsoluteBox, vec![(P::IslandZoom, float(1.5))]),
@@ -1122,6 +1131,7 @@ fn expectations() -> Vec<(WidgetKind, Vec<(PropertyKind, Expect)>)> {
             vec![
                 (P::Asset, int(7)),
                 (P::ContentScale, role(ContentScale::Crop)),
+                (P::ImagePlayback, int(2)),
             ],
         ),
         (
@@ -1138,6 +1148,8 @@ fn expectations() -> Vec<(WidgetKind, Vec<(PropertyKind, Expect)>)> {
                 (P::ContainerColor, int(paint_bits(PRIMARY))),
                 (P::CheckColor, int(paint_bits(SURFACE))),
                 (P::OutlineColor, int(paint_bits(OUTLINE))),
+                (P::OutlineWidth, float(1.5)),
+                (P::MixedFill, flag(false)),
                 (P::ControlSize, pair_bytes(18.0, 18.0)),
             ],
         ),
@@ -1337,6 +1349,9 @@ fn expectations() -> Vec<(WidgetKind, Vec<(PropertyKind, Expect)>)> {
             vec![(
                 P::SpanFontFeatures,
                 is(Value::Bytes(featured_spans().feature_table().to_vec())),
+            ), (
+                P::SpanMetrics,
+                is(Value::Bytes(featured_spans().metrics_table().to_vec())),
             )],
         ),
         (
@@ -2159,6 +2174,15 @@ fn fr15_what_a_screen_leaves_out_is_never_sent() {
         P::SheetDragToDismiss,
         P::ShortcutLabel,
         P::MenuEntry,
+        P::SpanMetrics,
+        P::LineHeightEm,
+        P::TextFieldObscured,
+        P::TextFieldInputKind,
+        P::ScrollbarWidth,
+        P::ImagePlayback,
+        P::OutlineWidth,
+        P::MixedFill,
+        P::MixedBar,
     ];
     let sent: Vec<String> = mutations
         .iter()

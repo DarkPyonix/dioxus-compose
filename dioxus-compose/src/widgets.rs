@@ -1642,6 +1642,10 @@ pub fn ScrollColumn(
     /// the visible area, like CSS `scroll-snap-align: start`. Left out, it scrolls freely.
     #[props(default)]
     snap: Option<Snap>,
+    /// How the scrollbar is drawn: `Thin`, or `None` for no bar at all, with scrolling
+    /// as it was. Left out, the design system's bar.
+    #[props(default)]
+    scrollbar_width: Option<compose_rust::schema::ScrollbarWidth>,
     /// Called with a request to go back that no open overlay and no focused control
     /// took. The innermost container with a handler hears it first; calling `consume`
     /// on it stops it there, and leaving it lets the next container out hear it. Left
@@ -1748,6 +1752,9 @@ pub fn ScrollColumn(
         scrollcolumn {
             onbackrequested: optional_listener(on_back_requested, BackRequest::clone),
             snap: opt_role(snap.filter(|snap| *snap != Snap::None)),
+            scrollbar_width: opt_role(
+                scrollbar_width.filter(|width| *width != compose_rust::schema::ScrollbarWidth::Auto),
+            ),
             onscrollchanged: optional_listener(on_scroll_changed, |change: &ScrollChange| *change),
             match_parent_size: match_parent_size.then_some(true),
             window_drag,
@@ -1805,6 +1812,10 @@ pub fn ScrollRow(
     /// the visible area, like CSS `scroll-snap-align: start`. Left out, it scrolls freely.
     #[props(default)]
     snap: Option<Snap>,
+    /// How the scrollbar is drawn: `Thin`, or `None` for no bar at all, with scrolling
+    /// as it was. Left out, the design system's bar.
+    #[props(default)]
+    scrollbar_width: Option<compose_rust::schema::ScrollbarWidth>,
     /// Called with a request to go back that no open overlay and no focused control
     /// took. The innermost container with a handler hears it first; calling `consume`
     /// on it stops it there, and leaving it lets the next container out hear it. Left
@@ -1911,6 +1922,9 @@ pub fn ScrollRow(
         scrollrow {
             onbackrequested: optional_listener(on_back_requested, BackRequest::clone),
             snap: opt_role(snap.filter(|snap| *snap != Snap::None)),
+            scrollbar_width: opt_role(
+                scrollbar_width.filter(|width| *width != compose_rust::schema::ScrollbarWidth::Auto),
+            ),
             onscrollchanged: optional_listener(on_scroll_changed, |change: &ScrollChange| *change),
             match_parent_size: match_parent_size.then_some(true),
             window_drag,
@@ -2014,6 +2028,11 @@ pub fn Text(
     #[props(default)] font_size: Option<f32>,
     #[props(default)] font_weight: Option<u16>,
     #[props(default)] line_height: Option<f32>,
+    /// The line height as a multiple of the font size, as CSS's unitless `line-height`.
+    /// Where both this and `line_height` are set, this one is used. Left out, nothing is
+    /// sent.
+    #[props(default)]
+    line_height_em: Option<f32>,
     #[props(default)] letter_spacing: Option<f32>,
     #[props(default)] color: Option<Paint>,
     #[props(default)] text_align: Option<TextAlign>,
@@ -2108,6 +2127,9 @@ pub fn Text(
         .then(|| AttributeValue::any_value(crate::renderer::SpanFontTable(spans.clone())));
     // The OpenType features each run names travel beside the runs the same way, and only
     // a text whose runs name some carries them at all.
+    // The sizes and letter spacing its runs set for themselves, beside the runs.
+    let span_metrics = (spans.metrics_entry_count() > 0)
+        .then(|| AttributeValue::any_value(crate::renderer::SpanMetricsTable(spans.clone())));
     let span_font_features = (spans.feature_entry_count() > 0)
         .then(|| AttributeValue::any_value(crate::renderer::SpanFeatureTable(spans.clone())));
     let spans = (!spans.is_empty()).then(|| AttributeValue::any_value(spans));
@@ -2162,6 +2184,7 @@ pub fn Text(
                     // about runs travels exactly as it did before runs existed.
                     span_fonts,
                     span_font_features,
+                    span_metrics,
                     spans,
                     text,
                     // Sent only when there is one, and as its tag when there is:
@@ -2178,6 +2201,7 @@ pub fn Text(
                     font_size: dp(font_size),
                     font_weight: i64::from(font_weight.unwrap_or(0)),
                     line_height: dp(line_height),
+                    line_height_em: line_height_em.map(f64::from),
                     // 0 is a spacing of its own, no extra space, so only a spacing that is
                     // left out sends nothing and takes the type role's.
                     letter_spacing: opt_dp(letter_spacing),
@@ -2268,6 +2292,20 @@ pub fn TextField(
     /// is still drawn.
     #[props(default)]
     bare: bool,
+    /// The line height as a multiple of the font size, as CSS's unitless `line-height`.
+    /// Where both this and `line_height` are set, this one is used. Left out, nothing is
+    /// sent.
+    #[props(default)]
+    line_height_em: Option<f32>,
+    /// Draws the text as one mask character per character, for a password. Copy and cut
+    /// are refused and assistive technology is not read the value; `on_change` still
+    /// hears what was typed.
+    #[props(default)]
+    obscured: bool,
+    /// Which soft keyboard the field asks for. `Number` and `Decimal` also keep out what
+    /// is not a number. Left out, an ordinary text keyboard.
+    #[props(default)]
+    input_kind: Option<compose_rust::schema::TextInputKind>,
     /// Called when the field gains the keyboard focus. Left out, the Renderer is not asked
     /// to report it.
     #[props(default)]
@@ -2375,6 +2413,11 @@ pub fn TextField(
             onfocuslost: move |_| on_focus_lost.call(()),
             onkeydown: move |event| on_key_down.call((*event.data()).clone()),
             bare: bare.then_some(true),
+            line_height_em: line_height_em.map(f64::from),
+            text_field_obscured: obscured.then_some(true),
+            text_field_input_kind: input_kind
+                .filter(|kind| *kind != compose_rust::schema::TextInputKind::Text)
+                .map(|kind| i64::from(kind as u8)),
             onfocusgained: optional_listener(on_focus_gained, |_: &()| ()),
             onkeyup: optional_listener(on_key_up, KeyEvent::clone),
         }
@@ -2462,6 +2505,11 @@ pub fn Button(
     /// Left out, nothing is sent.
     #[props(into, default)]
     shortcut_label: Option<String>,
+    /// The line height as a multiple of the font size, as CSS's unitless `line-height`.
+    /// Where both this and `line_height` are set, this one is used. Left out, nothing is
+    /// sent.
+    #[props(default)]
+    line_height_em: Option<f32>,
     /// Makes the button an item of the `Menu` it is in, one that can be chosen. A menu
     /// made only of entries is one the operating system can put up as its own. Sent only
     /// when true.
@@ -2511,6 +2559,7 @@ pub fn Button(
             max_lines: i64::from(max_lines.unwrap_or(0)),
             overflow: role(overflow),
             shortcut_label,
+            line_height_em: line_height_em.map(f64::from),
             menu_entry: menu_entry.then_some(true),
             onclick: move |_| on_click.call(()),
         }
@@ -4010,6 +4059,10 @@ pub fn Image(
     /// and `FillBounds` stretches it to the box. Left out, it is fitted and nothing is sent.
     #[props(default)]
     content_scale: Option<compose_rust::ContentScale>,
+    /// Whether an animated GIF or WebP plays: `Paused` shows its first frame, `Once`
+    /// plays it through one time. Left out, it plays as the file says.
+    #[props(default)]
+    playback: Option<compose_rust::schema::ImagePlayback>,
     asset_id: u32,
 ) -> Element {
     rsx! {
@@ -4044,6 +4097,9 @@ pub fn Image(
             fill_max_height,
             asset: i64::from(asset_id),
             content_scale: opt_role(content_scale),
+            image_playback: opt_role(
+                playback.filter(|playback| *playback != compose_rust::schema::ImagePlayback::Auto),
+            ),
         }
     }
 }
@@ -4554,6 +4610,18 @@ pub fn Checkbox(
     /// The box's border, in every state alike. Left out, the design system's.
     #[props(default)]
     outline_color: Option<Paint>,
+    /// The width of the box's border in dp, in every state. Zero is no border. Left out,
+    /// the design system's width.
+    #[props(default)]
+    outline_width: Option<f32>,
+    /// Whether the mixed box is filled. `false` leaves the inside as an unchecked box's
+    /// and draws the border and the bar in the checked fill colour. Left out, filled.
+    #[props(default)]
+    mixed_fill: Option<bool>,
+    /// The bar the mixed box draws: its thickness, its inset from the inner edge of the
+    /// border on each side, and its corner radius, in dp. Left out, the design system's.
+    #[props(default)]
+    mixed_bar: Option<(f32, f32, f32)>,
     /// The mixed state: the box stands for a set of which only some are checked. It wins
     /// over `checked`, the box is drawn with a dash, and a press asks for checked.
     #[props(default)]
@@ -4612,6 +4680,15 @@ pub fn Checkbox(
             container_color: opt_paint(container_color),
             check_color: opt_paint(check_color),
             outline_color: opt_paint(outline_color),
+            outline_width: opt_dp(outline_width),
+            mixed_fill: mixed_fill.filter(|filled| !*filled),
+            mixed_bar: mixed_bar.map(|(thickness, inset, radius)| {
+                let mut bytes = Vec::with_capacity(12);
+                for value in [thickness, inset, radius] {
+                    bytes.extend_from_slice(&value.to_bits().to_le_bytes());
+                }
+                AttributeValue::any_value(crate::renderer::PropertyBytes(bytes))
+            }),
             control_size: size.map(|side| AttributeValue::any_value((side, side))),
             weight: opt_dp(weight.filter(|_| weight_fill)),
             weight_unfilled: opt_dp(weight.filter(|_| !weight_fill)),
@@ -5888,6 +5965,11 @@ pub fn Chip(
     icon: Option<IconRole>,
     #[props(default)] selected: bool,
     #[props(default = true)] enabled: bool,
+    /// The line height as a multiple of the font size, as CSS's unitless `line-height`.
+    /// Where both this and `line_height` are set, this one is used. Left out, nothing is
+    /// sent.
+    #[props(default)]
+    line_height_em: Option<f32>,
     #[props(default)] on_click: EventHandler<()>,
 ) -> Element {
     rsx! {
@@ -5905,6 +5987,7 @@ pub fn Chip(
             text,
             icon: opt_role(icon),
             checked: selected,
+            line_height_em: line_height_em.map(f64::from),
             enabled,
             onclick: move |_| on_click.call(()),
         }
