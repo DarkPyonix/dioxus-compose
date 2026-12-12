@@ -1689,6 +1689,7 @@ fn fr15_every_event_handler_written_in_rsx_is_called() {
                 delta_mode: WheelDeltaMode::Pixel,
                 timestamp_nanos: 0,
                 position: Some(Position::new(1, 13)),
+                gutter_line: None,
             },
             "CodeEditor.on_code_pointer(Down,Some((1, 13)))",
         ),
