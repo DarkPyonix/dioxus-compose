@@ -191,6 +191,7 @@ pub const MAX_BACKGROUND_LAYERS: usize = 4;
 const SENT_WHEN_SET: &[PropertyKind] = &[
     PropertyKind::PointerKinds,
     PropertyKind::NestedScrollKinds,
+    PropertyKind::TextInputCaret,
     PropertyKind::Cursor,
     PropertyKind::UserSelect,
     PropertyKind::TearOffKey,
@@ -326,6 +327,9 @@ pub struct ComposeRenderer {
     active_wanted: HashMap<u32, String>,
     /// The node each `ActiveDescendant` property was last sent as.
     active_sent: HashMap<u32, u32>,
+    /// The key each popover's `side_box` names, and the node each was last sent as.
+    side_wanted: HashMap<u32, String>,
+    side_sent: HashMap<u32, u32>,
     /// A key, a pointer or a keyed node changed since the last frame, so the pointers are
     /// resolved again. A frame where none did costs nothing.
     descendants_dirty: bool,
@@ -534,6 +538,8 @@ impl ComposeRenderer {
             descendant_keys: HashMap::new(),
             active_wanted: HashMap::new(),
             active_sent: HashMap::new(),
+            side_wanted: HashMap::new(),
+            side_sent: HashMap::new(),
             descendants_dirty: false,
             // Empty until a growing string or a link run arrives, for the same reason.
             sent_text: HashMap::new(),
@@ -574,17 +580,17 @@ impl ComposeRenderer {
         self.batch.finish()
     }
 
-    /// Records a node's `descendant_key` or `active_descendant`. An empty string, or the
-    /// attribute taken away, is none.
+    /// Records a node's `descendant_key`, `active_descendant` or `side_box`. An empty
+    /// string, or the attribute taken away, is none.
     fn set_descendant_attribute(&mut self, node_id: u32, name: &str, value: &AttributeValue) {
         let key = match value {
             AttributeValue::Text(text) if !text.is_empty() => Some(text.as_str()),
             _ => None,
         };
-        let map = if name == "descendant_key" {
-            &mut self.descendant_keys
-        } else {
-            &mut self.active_wanted
+        let map = match name {
+            "descendant_key" => &mut self.descendant_keys,
+            "side_box" => &mut self.side_wanted,
+            _ => &mut self.active_wanted,
         };
         if map.get(&node_id).map(String::as_str) == key {
             return;
@@ -600,48 +606,42 @@ impl ComposeRenderer {
         self.descendants_dirty = true;
     }
 
-    /// Sends each `active_descendant` as the renderer node of the widget whose
-    /// `descendant_key` it names, the way `aria-activedescendant` names an element by its
-    /// `id`. While no widget has that key the property is cleared. Only a change is sent.
-    /// When two widgets share a key, the one created first is named.
+    /// Sends each `active_descendant` and each popover's `side_box` as the renderer node
+    /// of the widget whose `descendant_key` it names, the way `aria-activedescendant` names
+    /// an element by its `id`. While no widget has that key the property is cleared. Only a
+    /// change is sent. When two widgets share a key, the one created first is named.
     pub(crate) fn sync_active_descendants(&mut self) {
         if !std::mem::take(&mut self.descendants_dirty) {
             return;
         }
-        let mut changes: Vec<(u32, Option<u32>)> = Vec::new();
-        for (&owner, key) in &self.active_wanted {
-            let target = self
-                .descendant_keys
-                .iter()
-                .filter(|(_, named)| *named == key)
-                .map(|(&node, _)| node)
-                .min();
-            if self.active_sent.get(&owner).copied() != target {
-                changes.push((owner, target));
-            }
-        }
-        for &owner in self.active_sent.keys() {
-            if !self.active_wanted.contains_key(&owner) {
-                changes.push((owner, None));
-            }
-        }
-        changes.sort_unstable();
-        for (node_id, target) in changes {
-            match target {
-                Some(target) => {
-                    self.active_sent.insert(node_id, target);
+        let active = key_pointer_changes(&self.descendant_keys, &self.active_wanted, &self.active_sent);
+        let side = key_pointer_changes(&self.descendant_keys, &self.side_wanted, &self.side_sent);
+        for (changes, property) in [
+            (active, PropertyKind::ActiveDescendant),
+            (side, PropertyKind::PopoverSideBox),
+        ] {
+            for (node_id, target) in changes {
+                let sent = if property == PropertyKind::ActiveDescendant {
+                    &mut self.active_sent
+                } else {
+                    &mut self.side_sent
+                };
+                match target {
+                    Some(target) => {
+                        sent.insert(node_id, target);
+                    }
+                    None => {
+                        sent.remove(&node_id);
+                    }
                 }
-                None => {
-                    self.active_sent.remove(&node_id);
-                }
+                self.write(Mutation::SetProp {
+                    node_id,
+                    property,
+                    value: target.map_or(PropertyValue::None, |target| {
+                        PropertyValue::Integer(i64::from(target))
+                    }),
+                });
             }
-            self.write(Mutation::SetProp {
-                node_id,
-                property: PropertyKind::ActiveDescendant,
-                value: target.map_or(PropertyValue::None, |target| {
-                    PropertyValue::Integer(i64::from(target))
-                }),
-            });
         }
     }
 
@@ -1600,7 +1600,7 @@ impl ComposeRenderer {
         name: &str,
         value: &AttributeValue,
     ) {
-        if name == "descendant_key" || name == "active_descendant" {
+        if name == "descendant_key" || name == "active_descendant" || name == "side_box" {
             self.set_descendant_attribute(node_id, name, value);
             return;
         }
@@ -2157,10 +2157,12 @@ impl ComposeRenderer {
         // A node that is gone sends nothing more, and a pointer at it is cleared.
         let keyed = self.descendant_keys.remove(&node_id).is_some();
         let pointing = self.active_wanted.remove(&node_id).is_some();
-        if keyed || pointing {
+        let beside = self.side_wanted.remove(&node_id).is_some();
+        if keyed || pointing || beside {
             self.descendants_dirty = true;
         }
         self.active_sent.remove(&node_id);
+        self.side_sent.remove(&node_id);
         self.sent_text.remove(&node_id);
         if self.windows.remove(&node_id) {
             self.forgotten_windows.push(node_id);
@@ -2628,6 +2630,34 @@ fn window_property_kind(name: &str) -> Option<PropertyKind> {
     }
 }
 
+/// Which nodes' key pointers changed: each node in `wanted` whose key now names a different
+/// node of `keys` than the one in `sent`, and each node in `sent` that names no key any more.
+/// In node order, so a frame writes them the same way each time.
+fn key_pointer_changes(
+    keys: &HashMap<u32, String>,
+    wanted: &HashMap<u32, String>,
+    sent: &HashMap<u32, u32>,
+) -> Vec<(u32, Option<u32>)> {
+    let mut changes: Vec<(u32, Option<u32>)> = Vec::new();
+    for (&owner, key) in wanted {
+        let target = keys
+            .iter()
+            .filter(|(_, named)| *named == key)
+            .map(|(&node, _)| node)
+            .min();
+        if sent.get(&owner).copied() != target {
+            changes.push((owner, target));
+        }
+    }
+    for &owner in sent.keys() {
+        if !wanted.contains_key(&owner) {
+            changes.push((owner, None));
+        }
+    }
+    changes.sort_unstable();
+    changes
+}
+
 /// The chain position of the press modifier, which `modifier_for` also uses.
 const CLICKABLE_SLOT: u16 = slot::CLICKABLE;
 
@@ -2668,6 +2698,7 @@ fn event_property(name: &str) -> Option<PropertyKind> {
         "backrequested" | "onbackrequested" => Some(PropertyKind::OnBackRequested),
         "paste" | "onpaste" => Some(PropertyKind::OnPaste),
         "nestedscroll" | "onnestedscroll" => Some(PropertyKind::OnNestedScroll),
+        "textinput" | "ontextinput" => Some(PropertyKind::OnTextInput),
         "rangerequest" | "onrangerequest" => Some(PropertyKind::OnRangeRequested),
         "dismiss" | "ondismiss" => Some(PropertyKind::OnDismiss),
         "filesentered" | "onfilesentered" => Some(PropertyKind::OnFilesEntered),

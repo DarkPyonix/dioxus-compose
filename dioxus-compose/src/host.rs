@@ -332,6 +332,14 @@ pub(crate) fn deliver_event(
             pointer_event = Some(value.clone());
             Event::new(Rc::new(value), true).into_any()
         }
+        // Text from the input method, for a container that draws its own. What is being
+        // composed stays the Renderer's; the handler is told and sends nothing back.
+        EventPayload::TextInput { phase, text } => {
+            let Some(phase) = compose_rust::TextInputPhase::from_wire(phase) else {
+                return Err(ProtocolError::InvalidValueKind(0));
+            };
+            Event::new(Rc::new(compose_rust::TextInput::new(phase, text)), false).into_any()
+        }
         // One step of a scroll inside the node. It is that node's own report, so it does
         // not bubble: an ancestor that subscribed is sent its own. What the handler took
         // is the call's result.

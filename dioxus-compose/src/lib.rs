@@ -144,6 +144,8 @@ pub use compose_rust::ui::SemanticsState;
 pub use compose_rust::ui::{Mask, MaskRepeat, MaskSize, SizeMotion};
 // A paste a text field asks about before it makes it.
 pub use compose_rust::PasteRequest;
+// What an input method gives a container that takes text without being a text field.
+pub use compose_rust::{TextInput, TextInputPhase};
 // One step of a nested scroll, the phases a node asks to hear, and what a step says of itself.
 pub use compose_rust::{
     NestedScroll, NestedScrollKinds, NestedScrollPhase, NestedScrollPointer, NestedScrollSource,
@@ -384,6 +386,7 @@ pub mod prelude {
     pub use crate::{BackRequest, BackSource, Backdrop, SheetDetents};
     // compose-rust a3942164 and after: a mask a node is seen through and a size that moves.
     pub use crate::{Mask, MaskRepeat, MaskSize, PasteRequest, SizeMotion};
+    pub use crate::{TextInput, TextInputPhase};
     pub use crate::{
         NestedScroll, NestedScrollKinds, NestedScrollPhase, NestedScrollPointer, NestedScrollSource,
     };
@@ -482,6 +485,10 @@ pub mod elements {
             // mask, and the handler that hears them.
             pub const nested_scroll_kinds: AttributeDescription = ("nested_scroll_kinds", None, false);
             pub const onnestedscroll: AttributeDescription = ("onnestedscroll", None, false);
+            // A container that draws its own text takes it from the input method by having
+            // somewhere to report it, and says where its caret is drawn.
+            pub const ontextinput: AttributeDescription = ("ontextinput", None, false);
+            pub const text_input_caret: AttributeDescription = ("text_input_caret", None, false);
             // What the Host resolved from CSS for the node, or the application chose.
             pub const cursor: AttributeDescription = ("cursor", None, false);
             pub const user_select: AttributeDescription = ("user_select", None, false);
@@ -903,7 +910,7 @@ pub mod elements {
     element!(
         popover,
         "Popover",
-        [open, placement, align, offset_dp, scrim]
+        [open, placement, align, offset_dp, scrim, side_box]
     );
     // A place for a platform view the application made: `handle` is the view, which goes
     // out as a command rather than a property, and `native_visible` hides it without
@@ -1185,6 +1192,8 @@ pub mod events {
     // One step of a scroll inside a node that subscribed to its phase with
     // `nested_scroll_kinds`. What the handler consumes is taken from the step.
     optional_event!(onnestedscroll, compose_rust::NestedScroll);
+    // What an input method gave a focused container that draws its own text.
+    optional_event!(ontextinput, compose_rust::TextInput);
     event!(onrangerequest, crate::RangeRequest);
     // A dismissal carries no value, so it reuses the empty event payload a click uses.
     event!(ondismiss, ());

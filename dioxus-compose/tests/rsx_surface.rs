@@ -267,6 +267,10 @@ fn surface() -> Element {
                         step.consume(0.0, 5.0);
                         fired(format!("Column.on_nested_scroll({:?})", step.phase()))
                     },
+                    on_text_input: move |input: TextInput| {
+                        fired(format!("Column.on_text_input({:?},{})", input.phase(), input.text()))
+                    },
+                    text_input_caret: [1.0, 2.0, 3.0, 4.0],
                     Row {
                         width: 320.0,
                         height: 48.0,
@@ -672,6 +676,7 @@ fn surface() -> Element {
                         align: PopoverAlign::End,
                         offset: 6.0,
                         scrim: true,
+                        side_box: "surface-spacer",
                         on_dismiss: move |_| fired("Popover.on_dismiss"),
                         anchor: rsx! { Text { text: "popover anchor" } },
                         Text { text: "popover body" }
@@ -926,6 +931,13 @@ fn expectations() -> Vec<(WidgetKind, Vec<(PropertyKind, Expect)>)> {
                 (P::OnPointer, Handler),
                 (P::NestedScrollKinds, int(1 | 2)),
                 (P::OnNestedScroll, Handler),
+                (P::OnTextInput, Handler),
+                (
+                    P::TextInputCaret,
+                    is(Value::Bytes(
+                        [1.0_f32, 2.0, 3.0, 4.0].iter().flat_map(|value| value.to_le_bytes()).collect(),
+                    )),
+                ),
                 (P::TearOffKey, text("tab:inbox")),
                 (P::OnWindowDragOver, Handler),
                 (P::AccessibleName, text("Mail")),
@@ -1352,6 +1364,8 @@ fn expectations() -> Vec<(WidgetKind, Vec<(PropertyKind, Expect)>)> {
                 (P::Align, role(PopoverAlign::End)),
                 (P::OffsetDp, float(6.0)),
                 (P::Scrim, flag(true)),
+                // The node the key names: a number the Host chose, like a handler's.
+                (P::PopoverSideBox, Handler),
                 (P::OnDismiss, Handler),
             ],
         ),
@@ -1603,6 +1617,15 @@ fn fr15_every_event_handler_written_in_rsx_is_called() {
                 consumed_y: 0.0,
             },
             "Column.on_nested_scroll(PreScroll)",
+        ),
+        (
+            W::Column,
+            P::OnTextInput,
+            EventPayload::TextInput {
+                phase: 3,
+                text: "가",
+            },
+            "Column.on_text_input(Commit,가)",
         ),
         (
             W::TextField,

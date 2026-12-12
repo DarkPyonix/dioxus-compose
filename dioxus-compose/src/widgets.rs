@@ -17,7 +17,7 @@ use compose_rust::schema::{
 use compose_rust::ui::SemanticsState;
 use compose_rust::{
     FileDrop, FontFeature, KeyEvent, MotionFinished, NestedScroll, NestedScrollKinds, PointerEvent,
-    PointerKinds, RangeRequest,
+    PointerKinds, RangeRequest, TextInput,
 };
 
 /// What a node is to assistive technology: the role it plays and the state a screen reader
@@ -1032,6 +1032,17 @@ pub fn Column(
     /// of it before it is applied.
     #[props(default)]
     on_nested_scroll: Option<EventHandler<NestedScroll>>,
+    /// Called with what the input method gives this node while it is focused:
+    /// compositions starting, changing and ending, and text committed without one. Giving
+    /// a handler is what makes the node take platform text input, for a container that
+    /// draws its own text.
+    #[props(default)]
+    on_text_input: Option<EventHandler<TextInput>>,
+    /// Where the node draws its caret, `[x, y, width, height]` in dp from its top left,
+    /// so the input method puts its candidate window there. Left out, the node's own
+    /// rectangle is used.
+    #[props(default)]
+    text_input_caret: Option<[f32; 4]>,
 ) -> Element {
     let pointer_gestures = PointerGestures {
         on_pointer_enter,
@@ -1046,6 +1057,11 @@ pub fn Column(
     };
     rsx! {
         column {
+            ontextinput: optional_listener(on_text_input, TextInput::clone),
+            text_input_caret: text_input_caret.map(|caret| {
+                let bytes = caret.iter().flat_map(|value| value.to_le_bytes()).collect();
+                AttributeValue::any_value(crate::renderer::PropertyBytes(bytes))
+            }),
             nested_scroll_kinds: nested_scroll_kinds.map(|kinds| i64::from(kinds.bits())),
             onnestedscroll: optional_listener(on_nested_scroll, NestedScroll::clone),
             onbackrequested: optional_listener(on_back_requested, BackRequest::clone),
@@ -1262,6 +1278,17 @@ pub fn Row(
     /// of it before it is applied.
     #[props(default)]
     on_nested_scroll: Option<EventHandler<NestedScroll>>,
+    /// Called with what the input method gives this node while it is focused:
+    /// compositions starting, changing and ending, and text committed without one. Giving
+    /// a handler is what makes the node take platform text input, for a container that
+    /// draws its own text.
+    #[props(default)]
+    on_text_input: Option<EventHandler<TextInput>>,
+    /// Where the node draws its caret, `[x, y, width, height]` in dp from its top left,
+    /// so the input method puts its candidate window there. Left out, the node's own
+    /// rectangle is used.
+    #[props(default)]
+    text_input_caret: Option<[f32; 4]>,
 ) -> Element {
     let pointer_gestures = PointerGestures {
         on_pointer_enter,
@@ -1276,6 +1303,11 @@ pub fn Row(
     };
     rsx! {
         row {
+            ontextinput: optional_listener(on_text_input, TextInput::clone),
+            text_input_caret: text_input_caret.map(|caret| {
+                let bytes = caret.iter().flat_map(|value| value.to_le_bytes()).collect();
+                AttributeValue::any_value(crate::renderer::PropertyBytes(bytes))
+            }),
             nested_scroll_kinds: nested_scroll_kinds.map(|kinds| i64::from(kinds.bits())),
             onnestedscroll: optional_listener(on_nested_scroll, NestedScroll::clone),
             onbackrequested: optional_listener(on_back_requested, BackRequest::clone),
@@ -1588,6 +1620,17 @@ pub fn ComposeBox(
     /// of it before it is applied.
     #[props(default)]
     on_nested_scroll: Option<EventHandler<NestedScroll>>,
+    /// Called with what the input method gives this node while it is focused:
+    /// compositions starting, changing and ending, and text committed without one. Giving
+    /// a handler is what makes the node take platform text input, for a container that
+    /// draws its own text.
+    #[props(default)]
+    on_text_input: Option<EventHandler<TextInput>>,
+    /// Where the node draws its caret, `[x, y, width, height]` in dp from its top left,
+    /// so the input method puts its candidate window there. Left out, the node's own
+    /// rectangle is used.
+    #[props(default)]
+    text_input_caret: Option<[f32; 4]>,
 ) -> Element {
     let pointer_gestures = PointerGestures {
         on_pointer_enter,
@@ -1602,6 +1645,11 @@ pub fn ComposeBox(
     };
     rsx! {
         composebox {
+            ontextinput: optional_listener(on_text_input, TextInput::clone),
+            text_input_caret: text_input_caret.map(|caret| {
+                let bytes = caret.iter().flat_map(|value| value.to_le_bytes()).collect();
+                AttributeValue::any_value(crate::renderer::PropertyBytes(bytes))
+            }),
             nested_scroll_kinds: nested_scroll_kinds.map(|kinds| i64::from(kinds.bits())),
             onnestedscroll: optional_listener(on_nested_scroll, NestedScroll::clone),
             onbackrequested: optional_listener(on_back_requested, BackRequest::clone),
@@ -3591,6 +3639,12 @@ pub fn Popover(
     #[props(default)] on_dismiss: EventHandler<()>,
     anchor: Element,
     children: Element,
+    /// The `descendant_key` of the box the content opens beside, instead of the anchor.
+    /// Along the side `placement` names the content stands `offset` away from that box and
+    /// flips to its other side when there is no room; across that side it still lines up
+    /// with the anchor. Left out, or naming no node, the content opens beside the anchor.
+    #[props(into, default)]
+    side_box: Option<String>,
 ) -> Element {
     // A colour says both that the window is dimmed and with what; `true` alone leaves the
     // colour to the design system.
@@ -3601,6 +3655,7 @@ pub fn Popover(
     };
     rsx! {
         popover {
+            side_box,
             weight: opt_dp(weight.filter(|_| weight_fill)),
             weight_unfilled: opt_dp(weight.filter(|_| !weight_fill)),
             width: opt_dp(width),

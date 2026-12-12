@@ -177,6 +177,7 @@ fn property_of(attribute: &str) -> Option<&'static str> {
         "outline_width" => "OutlineWidth",
         "mixed_fill" => "MixedFill",
         "mixed_bar" => "MixedBar",
+        "side_box" => "PopoverSideBox",
         // Everything else is either a Modifier rather than a property, or a property this
         // comparison has not been taught. Returning None skips it rather than failing,
         // because a Modifier is not subject to the rule being checked here.
