@@ -746,7 +746,9 @@ impl PlanBridge {
         batch.write(Mutation::SetModifier {
             node_id: island,
             index: self.island_fill_slot(),
-            modifier: fill.map_or(Modifier::Empty, literal),
+            modifier: fill.map_or(Modifier::Empty, |color| {
+                Modifier::Background(literal(color))
+            }),
         });
     }
 
