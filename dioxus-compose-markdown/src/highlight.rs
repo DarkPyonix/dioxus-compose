@@ -658,7 +658,8 @@ mod tests {
     // test runner's clock measures the runner: colouring costs about 390 bytes a
     // millisecond in a release build (a 256 byte slice 0.86 ms at worst on the machine
     // these numbers were recorded on), and a shared CI machine ran it in 1.28 ms at best.
-    // `measure_highlighter_costs` prints the times for this machine.
+    // `fr37_21_measured_web_slice_stays_within_the_streaming_frame` (feature `measure`)
+    // measures the times on this machine and holds them to the frame.
     #[test]
     fn fr37_21_every_web_slice_stays_within_the_streaming_frame() {
         let mut varied = String::new();
@@ -888,13 +889,20 @@ mod tests {
         }
     }
 
-    /// Prints what the highlighter costs on this machine: the grammar set's load, each
-    /// language's first line (its grammar decoded and its first regexes compiled), and the
-    /// steady cost of a slice. `cargo test -p dioxus-compose-markdown --lib
-    /// measure_highlighter_costs -- --ignored --nocapture`.
+    /// Measures what the highlighter costs on this machine and holds the web slice to the
+    /// streaming frame: every slice of `SLICE_BYTES` over a 5000 line Rust block must
+    /// colour in 1 ms or less. It also prints the grammar set's load, each language's
+    /// first line (its grammar decoded and its first regexes compiled), the steady cost
+    /// of each slice size, and the cost of one long line.
+    ///
+    /// Wall-clock times mean something only in a release build, so this test exists only
+    /// under the `measure` feature, and CI runs it in its own step:
+    /// `cargo test --release -p dioxus-compose-markdown --features measure --lib
+    /// fr37_21_measured_web_slice -- --nocapture`.
+    #[cfg(feature = "measure")]
     #[test]
-    #[ignore = "prints measurements; run by hand"]
-    fn measure_highlighter_costs() {
+    fn fr37_21_measured_web_slice_stays_within_the_streaming_frame() {
+        const STREAMING_FRAME: std::time::Duration = std::time::Duration::from_millis(1);
         use std::time::Instant;
         let started = Instant::now();
         let set = two_face::syntax::extra_newlines();
@@ -922,6 +930,7 @@ mod tests {
         }
         let code = big_block(5000, 0);
         let _ = highlight("rust", &code);
+        let mut web_worst = None;
         for bytes in [256usize, 512, 1024, 2048, 4096] {
             let mut slices = engine::Slices::new("rust", Arc::from(code.as_str())).expect("rust");
             let (mut worst, mut total, mut count) =
@@ -938,6 +947,9 @@ mod tests {
                 "slice {bytes} B: worst {worst:?}, mean {:?}, {count} slices",
                 total / count
             );
+            if bytes == SLICE_BYTES {
+                web_worst = Some(worst);
+            }
         }
         use two_face::re_exports::syntect::parsing::ParseState;
         let rust = set.find_syntax_by_token("rs").expect("rust");
@@ -954,5 +966,11 @@ mod tests {
                 started.elapsed()
             );
         }
+        let web_worst = web_worst.expect("the slice sizes above include SLICE_BYTES");
+        assert!(
+            web_worst <= STREAMING_FRAME,
+            "the slowest {SLICE_BYTES} byte slice took {web_worst:?}, longer than the \
+             {STREAMING_FRAME:?} a streaming frame allows"
+        );
     }
 }

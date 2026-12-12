@@ -64,6 +64,15 @@ jobs:
         # regression lands.
         run: ./scripts/check.sh
 
+      - name: Measure the highlighter's web slice
+        # A wall-clock bound means something only in a release build, so this test sits
+        # behind dioxus-compose-markdown's `measure` feature, which the gate above does not
+        # turn on. It fails if a 256 byte slice of a 5000 line block takes more than the
+        # 1 ms streaming frame, and prints every measured cost beside it.
+        run: |
+          cargo clippy -p dioxus-compose-markdown --all-targets --features measure,dioxus-compose/mock-renderer,dioxus-compose/patched-blitz -- -D warnings
+          cargo test --release -p dioxus-compose-markdown --lib --features measure,dioxus-compose/mock-renderer,dioxus-compose/patched-blitz fr37_21_measured_web_slice -- --nocapture
+
   shell:
     name: Shell tests (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
