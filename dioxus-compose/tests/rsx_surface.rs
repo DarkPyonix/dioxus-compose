@@ -236,6 +236,8 @@ fn surface() -> Element {
                     )),
                     material: MaterialRole::Thin,
                     backdrop: Backdrop::new(24.0, 1.8, SURFACE),
+                    mask: Mask::new(1).size(24.0, -1.0),
+                    size_motion: SizeMotion::new(MotionRole::Quick).height_only(),
                     on_back_requested: move |request: BackRequest| {
                         fired(format!("Column.on_back_requested({:?})", request.source()))
                     },

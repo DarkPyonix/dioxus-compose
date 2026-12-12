@@ -140,6 +140,8 @@ pub use compose_rust::schema::{HorizontalAlignment, VerticalAlignment};
 // inserted as itself and not read as a tab stop.
 pub use compose_rust::code::escape_snippet_text;
 pub use compose_rust::ui::SemanticsState;
+// A mask a node is seen through, and a node's size moving on the Renderer's clock.
+pub use compose_rust::ui::{Mask, MaskRepeat, MaskSize, SizeMotion};
 pub use dioxus_core_macro::{Props, component, rsx};
 pub use elements::window;
 pub use elements::*;
@@ -374,6 +376,8 @@ pub mod prelude {
     // compose-rust 9171cd5c: a request to go back and where it came from, the heights a
     // bottom sheet rests at, and a backdrop with values of the application's own.
     pub use crate::{BackRequest, BackSource, Backdrop, SheetDetents};
+    // compose-rust a3942164 and after: a mask a node is seen through and a size that moves.
+    pub use crate::{Mask, MaskRepeat, MaskSize, SizeMotion};
     // A code editor, its handle, and the ranges and events it speaks in.
     pub use crate::{
         CodeChange, CodeEditor, CodeEditorHandle, CodeHover, CodeRange, Decoration, Decorations,
@@ -450,6 +454,11 @@ pub mod elements {
             // What the application drew behind the node, blurred, desaturated and tinted
             // with values of its own, as one `Modifier::Backdrop`.
             pub const backdrop: AttributeDescription = ("backdrop", None, false);
+            // A registered brush the node is seen through, as one `Modifier::Mask`.
+            pub const mask: AttributeDescription = ("mask", None, false);
+            // The node's size moving to the size it is laid out at, as one
+            // `Modifier::SizeMotion`.
+            pub const size_motion: AttributeDescription = ("size_motion", None, false);
             // Willingness to have files dropped, said by having somewhere to report them.
             // A node without a handler is never told files are over it, which is what
             // keeps a screen from lighting up every container it has.

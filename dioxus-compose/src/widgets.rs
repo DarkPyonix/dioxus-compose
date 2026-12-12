@@ -681,6 +681,14 @@ pub fn AbsoluteBox(
     /// inside its outline. Left out, nothing is sent.
     #[props(default)]
     backdrop: Option<Backdrop>,
+    /// A registered brush the node and its children are seen through, as CSS
+    /// `mask-image`: where the brush is clear, so is the node. Left out, nothing is sent.
+    #[props(default)]
+    mask: Option<compose_rust::ui::Mask>,
+    /// Moves the node's size to the size it is laid out at, while its children keep
+    /// theirs and are cut by the moving bounds. Left out, a change of size is at once.
+    #[props(default)]
+    size_motion: Option<compose_rust::ui::SizeMotion>,
     #[props(default)] aspect_ratio: Option<f32>,
     #[props(default)] match_height_constraints_first: bool,
     #[props(default)] min_touch_target: Option<f32>,
@@ -851,6 +859,8 @@ pub fn AbsoluteBox(
             corner_curve: opt_dp(corner_curve),
             size_in: size_in.map(SizeIn::attribute),
             backdrop: backdrop.map(Backdrop::attribute),
+            mask: mask.map(AttributeValue::any_value),
+            size_motion: size_motion.map(AttributeValue::any_value),
             aspect_ratio: aspect_ratio_attr(aspect_ratio, match_height_constraints_first),
             min_touch_target: opt_dp(min_touch_target),
             overlay: opt_paint(overlay),
@@ -914,6 +924,14 @@ pub fn Column(
     /// inside its outline. Left out, nothing is sent.
     #[props(default)]
     backdrop: Option<Backdrop>,
+    /// A registered brush the node and its children are seen through, as CSS
+    /// `mask-image`: where the brush is clear, so is the node. Left out, nothing is sent.
+    #[props(default)]
+    mask: Option<compose_rust::ui::Mask>,
+    /// Moves the node's size to the size it is laid out at, while its children keep
+    /// theirs and are cut by the moving bounds. Left out, a change of size is at once.
+    #[props(default)]
+    size_motion: Option<compose_rust::ui::SizeMotion>,
     #[props(default)] aspect_ratio: Option<f32>,
     #[props(default)] match_height_constraints_first: bool,
     #[props(default)] min_touch_target: Option<f32>,
@@ -1051,6 +1069,8 @@ pub fn Column(
             corner_curve: opt_dp(corner_curve),
             size_in: size_in.map(SizeIn::attribute),
             backdrop: backdrop.map(Backdrop::attribute),
+            mask: mask.map(AttributeValue::any_value),
+            size_motion: size_motion.map(AttributeValue::any_value),
             aspect_ratio: aspect_ratio_attr(aspect_ratio, match_height_constraints_first),
             min_touch_target: opt_dp(min_touch_target),
             overlay: opt_paint(overlay),
@@ -1123,6 +1143,14 @@ pub fn Row(
     /// inside its outline. Left out, nothing is sent.
     #[props(default)]
     backdrop: Option<Backdrop>,
+    /// A registered brush the node and its children are seen through, as CSS
+    /// `mask-image`: where the brush is clear, so is the node. Left out, nothing is sent.
+    #[props(default)]
+    mask: Option<compose_rust::ui::Mask>,
+    /// Moves the node's size to the size it is laid out at, while its children keep
+    /// theirs and are cut by the moving bounds. Left out, a change of size is at once.
+    #[props(default)]
+    size_motion: Option<compose_rust::ui::SizeMotion>,
     #[props(default)] aspect_ratio: Option<f32>,
     #[props(default)] match_height_constraints_first: bool,
     #[props(default)] min_touch_target: Option<f32>,
@@ -1260,6 +1288,8 @@ pub fn Row(
             corner_curve: opt_dp(corner_curve),
             size_in: size_in.map(SizeIn::attribute),
             backdrop: backdrop.map(Backdrop::attribute),
+            mask: mask.map(AttributeValue::any_value),
+            size_motion: size_motion.map(AttributeValue::any_value),
             aspect_ratio: aspect_ratio_attr(aspect_ratio, match_height_constraints_first),
             min_touch_target: opt_dp(min_touch_target),
             overlay: opt_paint(overlay),
@@ -1313,6 +1343,14 @@ pub fn FlowRow(
     /// inside its outline. Left out, nothing is sent.
     #[props(default)]
     backdrop: Option<Backdrop>,
+    /// A registered brush the node and its children are seen through, as CSS
+    /// `mask-image`: where the brush is clear, so is the node. Left out, nothing is sent.
+    #[props(default)]
+    mask: Option<compose_rust::ui::Mask>,
+    /// Moves the node's size to the size it is laid out at, while its children keep
+    /// theirs and are cut by the moving bounds. Left out, a change of size is at once.
+    #[props(default)]
+    size_motion: Option<compose_rust::ui::SizeMotion>,
     #[props(default)] aspect_ratio: Option<f32>,
     #[props(default)] match_height_constraints_first: bool,
     #[props(default)] min_touch_target: Option<f32>,
@@ -1359,6 +1397,8 @@ pub fn FlowRow(
             corner_curve: opt_dp(corner_curve),
             size_in: size_in.map(SizeIn::attribute),
             backdrop: backdrop.map(Backdrop::attribute),
+            mask: mask.map(AttributeValue::any_value),
+            size_motion: size_motion.map(AttributeValue::any_value),
             aspect_ratio: aspect_ratio_attr(aspect_ratio, match_height_constraints_first),
             min_touch_target: opt_dp(min_touch_target),
             overlay: opt_paint(overlay),
@@ -1429,6 +1469,14 @@ pub fn ComposeBox(
     /// inside its outline. Left out, nothing is sent.
     #[props(default)]
     backdrop: Option<Backdrop>,
+    /// A registered brush the node and its children are seen through, as CSS
+    /// `mask-image`: where the brush is clear, so is the node. Left out, nothing is sent.
+    #[props(default)]
+    mask: Option<compose_rust::ui::Mask>,
+    /// Moves the node's size to the size it is laid out at, while its children keep
+    /// theirs and are cut by the moving bounds. Left out, a change of size is at once.
+    #[props(default)]
+    size_motion: Option<compose_rust::ui::SizeMotion>,
     #[props(default)] aspect_ratio: Option<f32>,
     #[props(default)] match_height_constraints_first: bool,
     #[props(default)] min_touch_target: Option<f32>,
@@ -1555,6 +1603,8 @@ pub fn ComposeBox(
             corner_curve: opt_dp(corner_curve),
             size_in: size_in.map(SizeIn::attribute),
             backdrop: backdrop.map(Backdrop::attribute),
+            mask: mask.map(AttributeValue::any_value),
+            size_motion: size_motion.map(AttributeValue::any_value),
             aspect_ratio: aspect_ratio_attr(aspect_ratio, match_height_constraints_first),
             min_touch_target: opt_dp(min_touch_target),
             overlay: opt_paint(overlay),
@@ -1616,6 +1666,14 @@ pub fn ScrollColumn(
     /// inside its outline. Left out, nothing is sent.
     #[props(default)]
     backdrop: Option<Backdrop>,
+    /// A registered brush the node and its children are seen through, as CSS
+    /// `mask-image`: where the brush is clear, so is the node. Left out, nothing is sent.
+    #[props(default)]
+    mask: Option<compose_rust::ui::Mask>,
+    /// Moves the node's size to the size it is laid out at, while its children keep
+    /// theirs and are cut by the moving bounds. Left out, a change of size is at once.
+    #[props(default)]
+    size_motion: Option<compose_rust::ui::SizeMotion>,
     #[props(default)] aspect_ratio: Option<f32>,
     #[props(default)] match_height_constraints_first: bool,
     #[props(default)] min_touch_target: Option<f32>,
@@ -1710,6 +1768,8 @@ pub fn ScrollColumn(
             corner_curve: opt_dp(corner_curve),
             size_in: size_in.map(SizeIn::attribute),
             backdrop: backdrop.map(Backdrop::attribute),
+            mask: mask.map(AttributeValue::any_value),
+            size_motion: size_motion.map(AttributeValue::any_value),
             aspect_ratio: aspect_ratio_attr(aspect_ratio, match_height_constraints_first),
             min_touch_target: opt_dp(min_touch_target),
             overlay: opt_paint(overlay),
@@ -1769,6 +1829,14 @@ pub fn ScrollRow(
     /// inside its outline. Left out, nothing is sent.
     #[props(default)]
     backdrop: Option<Backdrop>,
+    /// A registered brush the node and its children are seen through, as CSS
+    /// `mask-image`: where the brush is clear, so is the node. Left out, nothing is sent.
+    #[props(default)]
+    mask: Option<compose_rust::ui::Mask>,
+    /// Moves the node's size to the size it is laid out at, while its children keep
+    /// theirs and are cut by the moving bounds. Left out, a change of size is at once.
+    #[props(default)]
+    size_motion: Option<compose_rust::ui::SizeMotion>,
     #[props(default)] aspect_ratio: Option<f32>,
     #[props(default)] match_height_constraints_first: bool,
     #[props(default)] min_touch_target: Option<f32>,
@@ -1863,6 +1931,8 @@ pub fn ScrollRow(
             corner_curve: opt_dp(corner_curve),
             size_in: size_in.map(SizeIn::attribute),
             backdrop: backdrop.map(Backdrop::attribute),
+            mask: mask.map(AttributeValue::any_value),
+            size_motion: size_motion.map(AttributeValue::any_value),
             aspect_ratio: aspect_ratio_attr(aspect_ratio, match_height_constraints_first),
             min_touch_target: opt_dp(min_touch_target),
             overlay: opt_paint(overlay),
@@ -1912,6 +1982,14 @@ pub fn Text(
     /// inside its outline. Left out, nothing is sent.
     #[props(default)]
     backdrop: Option<Backdrop>,
+    /// A registered brush the node and its children are seen through, as CSS
+    /// `mask-image`: where the brush is clear, so is the node. Left out, nothing is sent.
+    #[props(default)]
+    mask: Option<compose_rust::ui::Mask>,
+    /// Moves the node's size to the size it is laid out at, while its children keep
+    /// theirs and are cut by the moving bounds. Left out, a change of size is at once.
+    #[props(default)]
+    size_motion: Option<compose_rust::ui::SizeMotion>,
     #[props(default)] aspect_ratio: Option<f32>,
     #[props(default)] match_height_constraints_first: bool,
     #[props(default)] min_touch_target: Option<f32>,
@@ -2064,6 +2142,8 @@ pub fn Text(
                     corner_curve: opt_dp(corner_curve),
                     size_in: size_in.map(SizeIn::attribute),
                     backdrop: backdrop.map(Backdrop::attribute),
+            mask: mask.map(AttributeValue::any_value),
+            size_motion: size_motion.map(AttributeValue::any_value),
                     aspect_ratio: aspect_ratio_attr(aspect_ratio, match_height_constraints_first),
                     min_touch_target: opt_dp(min_touch_target),
                     overlay: opt_paint(overlay),
@@ -2145,6 +2225,14 @@ pub fn TextField(
     /// inside its outline. Left out, nothing is sent.
     #[props(default)]
     backdrop: Option<Backdrop>,
+    /// A registered brush the node and its children are seen through, as CSS
+    /// `mask-image`: where the brush is clear, so is the node. Left out, nothing is sent.
+    #[props(default)]
+    mask: Option<compose_rust::ui::Mask>,
+    /// Moves the node's size to the size it is laid out at, while its children keep
+    /// theirs and are cut by the moving bounds. Left out, a change of size is at once.
+    #[props(default)]
+    size_motion: Option<compose_rust::ui::SizeMotion>,
     #[props(default)] aspect_ratio: Option<f32>,
     #[props(default)] match_height_constraints_first: bool,
     #[props(default)] min_touch_target: Option<f32>,
@@ -2260,6 +2348,8 @@ pub fn TextField(
             corner_curve: opt_dp(corner_curve),
             size_in: size_in.map(SizeIn::attribute),
             backdrop: backdrop.map(Backdrop::attribute),
+            mask: mask.map(AttributeValue::any_value),
+            size_motion: size_motion.map(AttributeValue::any_value),
             aspect_ratio: aspect_ratio_attr(aspect_ratio, match_height_constraints_first),
             min_touch_target: opt_dp(min_touch_target),
             overlay: opt_paint(overlay),
@@ -2316,6 +2406,14 @@ pub fn Button(
     /// inside its outline. Left out, nothing is sent.
     #[props(default)]
     backdrop: Option<Backdrop>,
+    /// A registered brush the node and its children are seen through, as CSS
+    /// `mask-image`: where the brush is clear, so is the node. Left out, nothing is sent.
+    #[props(default)]
+    mask: Option<compose_rust::ui::Mask>,
+    /// Moves the node's size to the size it is laid out at, while its children keep
+    /// theirs and are cut by the moving bounds. Left out, a change of size is at once.
+    #[props(default)]
+    size_motion: Option<compose_rust::ui::SizeMotion>,
     #[props(default)] aspect_ratio: Option<f32>,
     #[props(default)] match_height_constraints_first: bool,
     #[props(default)] min_touch_target: Option<f32>,
@@ -2389,6 +2487,8 @@ pub fn Button(
             corner_curve: opt_dp(corner_curve),
             size_in: size_in.map(SizeIn::attribute),
             backdrop: backdrop.map(Backdrop::attribute),
+            mask: mask.map(AttributeValue::any_value),
+            size_motion: size_motion.map(AttributeValue::any_value),
             aspect_ratio: aspect_ratio_attr(aspect_ratio, match_height_constraints_first),
             min_touch_target: opt_dp(min_touch_target),
             overlay: opt_paint(overlay),
@@ -2453,6 +2553,14 @@ pub fn Spacer(
     /// inside its outline. Left out, nothing is sent.
     #[props(default)]
     backdrop: Option<Backdrop>,
+    /// A registered brush the node and its children are seen through, as CSS
+    /// `mask-image`: where the brush is clear, so is the node. Left out, nothing is sent.
+    #[props(default)]
+    mask: Option<compose_rust::ui::Mask>,
+    /// Moves the node's size to the size it is laid out at, while its children keep
+    /// theirs and are cut by the moving bounds. Left out, a change of size is at once.
+    #[props(default)]
+    size_motion: Option<compose_rust::ui::SizeMotion>,
     #[props(default)] aspect_ratio: Option<f32>,
     #[props(default)] match_height_constraints_first: bool,
     #[props(default)] min_touch_target: Option<f32>,
@@ -2540,6 +2648,8 @@ pub fn Spacer(
             corner_curve: opt_dp(corner_curve),
             size_in: size_in.map(SizeIn::attribute),
             backdrop: backdrop.map(Backdrop::attribute),
+            mask: mask.map(AttributeValue::any_value),
+            size_motion: size_motion.map(AttributeValue::any_value),
             aspect_ratio: aspect_ratio_attr(aspect_ratio, match_height_constraints_first),
             min_touch_target: opt_dp(min_touch_target),
             overlay: opt_paint(overlay),
@@ -2590,6 +2700,14 @@ pub fn LazyColumn(
     /// inside its outline. Left out, nothing is sent.
     #[props(default)]
     backdrop: Option<Backdrop>,
+    /// A registered brush the node and its children are seen through, as CSS
+    /// `mask-image`: where the brush is clear, so is the node. Left out, nothing is sent.
+    #[props(default)]
+    mask: Option<compose_rust::ui::Mask>,
+    /// Moves the node's size to the size it is laid out at, while its children keep
+    /// theirs and are cut by the moving bounds. Left out, a change of size is at once.
+    #[props(default)]
+    size_motion: Option<compose_rust::ui::SizeMotion>,
     #[props(default)] aspect_ratio: Option<f32>,
     #[props(default)] match_height_constraints_first: bool,
     #[props(default)] min_touch_target: Option<f32>,
@@ -2628,6 +2746,8 @@ pub fn LazyColumn(
             corner_curve: opt_dp(corner_curve),
             size_in: size_in.map(SizeIn::attribute),
             backdrop: backdrop.map(Backdrop::attribute),
+            mask: mask.map(AttributeValue::any_value),
+            size_motion: size_motion.map(AttributeValue::any_value),
             aspect_ratio: aspect_ratio_attr(aspect_ratio, match_height_constraints_first),
             min_touch_target: opt_dp(min_touch_target),
             overlay: opt_paint(overlay),
@@ -2701,6 +2821,14 @@ pub fn Card(
     /// inside its outline. Left out, nothing is sent.
     #[props(default)]
     backdrop: Option<Backdrop>,
+    /// A registered brush the node and its children are seen through, as CSS
+    /// `mask-image`: where the brush is clear, so is the node. Left out, nothing is sent.
+    #[props(default)]
+    mask: Option<compose_rust::ui::Mask>,
+    /// Moves the node's size to the size it is laid out at, while its children keep
+    /// theirs and are cut by the moving bounds. Left out, a change of size is at once.
+    #[props(default)]
+    size_motion: Option<compose_rust::ui::SizeMotion>,
     #[props(default)] aspect_ratio: Option<f32>,
     #[props(default)] match_height_constraints_first: bool,
     #[props(default)] min_touch_target: Option<f32>,
@@ -2825,6 +2953,8 @@ pub fn Card(
             corner_curve: opt_dp(corner_curve),
             size_in: size_in.map(SizeIn::attribute),
             backdrop: backdrop.map(Backdrop::attribute),
+            mask: mask.map(AttributeValue::any_value),
+            size_motion: size_motion.map(AttributeValue::any_value),
             aspect_ratio: aspect_ratio_attr(aspect_ratio, match_height_constraints_first),
             min_touch_target: opt_dp(min_touch_target),
             overlay: opt_paint(overlay),
@@ -2888,6 +3018,14 @@ pub fn Surface(
     /// inside its outline. Left out, nothing is sent.
     #[props(default)]
     backdrop: Option<Backdrop>,
+    /// A registered brush the node and its children are seen through, as CSS
+    /// `mask-image`: where the brush is clear, so is the node. Left out, nothing is sent.
+    #[props(default)]
+    mask: Option<compose_rust::ui::Mask>,
+    /// Moves the node's size to the size it is laid out at, while its children keep
+    /// theirs and are cut by the moving bounds. Left out, a change of size is at once.
+    #[props(default)]
+    size_motion: Option<compose_rust::ui::SizeMotion>,
     #[props(default)] aspect_ratio: Option<f32>,
     #[props(default)] match_height_constraints_first: bool,
     #[props(default)] min_touch_target: Option<f32>,
@@ -3008,6 +3146,8 @@ pub fn Surface(
             corner_curve: opt_dp(corner_curve),
             size_in: size_in.map(SizeIn::attribute),
             backdrop: backdrop.map(Backdrop::attribute),
+            mask: mask.map(AttributeValue::any_value),
+            size_motion: size_motion.map(AttributeValue::any_value),
             aspect_ratio: aspect_ratio_attr(aspect_ratio, match_height_constraints_first),
             min_touch_target: opt_dp(min_touch_target),
             overlay: opt_paint(overlay),
@@ -3055,6 +3195,14 @@ pub fn Dialog(
     /// inside its outline. Left out, nothing is sent.
     #[props(default)]
     backdrop: Option<Backdrop>,
+    /// A registered brush the node and its children are seen through, as CSS
+    /// `mask-image`: where the brush is clear, so is the node. Left out, nothing is sent.
+    #[props(default)]
+    mask: Option<compose_rust::ui::Mask>,
+    /// Moves the node's size to the size it is laid out at, while its children keep
+    /// theirs and are cut by the moving bounds. Left out, a change of size is at once.
+    #[props(default)]
+    size_motion: Option<compose_rust::ui::SizeMotion>,
     #[props(default)] aspect_ratio: Option<f32>,
     #[props(default)] match_height_constraints_first: bool,
     #[props(default)] min_touch_target: Option<f32>,
@@ -3089,6 +3237,8 @@ pub fn Dialog(
             corner_curve: opt_dp(corner_curve),
             size_in: size_in.map(SizeIn::attribute),
             backdrop: backdrop.map(Backdrop::attribute),
+            mask: mask.map(AttributeValue::any_value),
+            size_motion: size_motion.map(AttributeValue::any_value),
             aspect_ratio: aspect_ratio_attr(aspect_ratio, match_height_constraints_first),
             min_touch_target: opt_dp(min_touch_target),
             overlay: opt_paint(overlay),
@@ -3139,6 +3289,14 @@ pub fn Menu(
     /// inside its outline. Left out, nothing is sent.
     #[props(default)]
     backdrop: Option<Backdrop>,
+    /// A registered brush the node and its children are seen through, as CSS
+    /// `mask-image`: where the brush is clear, so is the node. Left out, nothing is sent.
+    #[props(default)]
+    mask: Option<compose_rust::ui::Mask>,
+    /// Moves the node's size to the size it is laid out at, while its children keep
+    /// theirs and are cut by the moving bounds. Left out, a change of size is at once.
+    #[props(default)]
+    size_motion: Option<compose_rust::ui::SizeMotion>,
     #[props(default)] aspect_ratio: Option<f32>,
     #[props(default)] match_height_constraints_first: bool,
     #[props(default)] min_touch_target: Option<f32>,
@@ -3178,6 +3336,8 @@ pub fn Menu(
             corner_curve: opt_dp(corner_curve),
             size_in: size_in.map(SizeIn::attribute),
             backdrop: backdrop.map(Backdrop::attribute),
+            mask: mask.map(AttributeValue::any_value),
+            size_motion: size_motion.map(AttributeValue::any_value),
             aspect_ratio: aspect_ratio_attr(aspect_ratio, match_height_constraints_first),
             min_touch_target: opt_dp(min_touch_target),
             overlay: opt_paint(overlay),
@@ -3233,6 +3393,14 @@ pub fn Popover(
     /// inside its outline. Left out, nothing is sent.
     #[props(default)]
     backdrop: Option<Backdrop>,
+    /// A registered brush the node and its children are seen through, as CSS
+    /// `mask-image`: where the brush is clear, so is the node. Left out, nothing is sent.
+    #[props(default)]
+    mask: Option<compose_rust::ui::Mask>,
+    /// Moves the node's size to the size it is laid out at, while its children keep
+    /// theirs and are cut by the moving bounds. Left out, a change of size is at once.
+    #[props(default)]
+    size_motion: Option<compose_rust::ui::SizeMotion>,
     #[props(default)] aspect_ratio: Option<f32>,
     #[props(default)] match_height_constraints_first: bool,
     #[props(default)] min_touch_target: Option<f32>,
@@ -3290,6 +3458,8 @@ pub fn Popover(
             corner_curve: opt_dp(corner_curve),
             size_in: size_in.map(SizeIn::attribute),
             backdrop: backdrop.map(Backdrop::attribute),
+            mask: mask.map(AttributeValue::any_value),
+            size_motion: size_motion.map(AttributeValue::any_value),
             aspect_ratio: aspect_ratio_attr(aspect_ratio, match_height_constraints_first),
             min_touch_target: opt_dp(min_touch_target),
             overlay: opt_paint(overlay),
@@ -3348,6 +3518,14 @@ pub fn Tabs(
     /// inside its outline. Left out, nothing is sent.
     #[props(default)]
     backdrop: Option<Backdrop>,
+    /// A registered brush the node and its children are seen through, as CSS
+    /// `mask-image`: where the brush is clear, so is the node. Left out, nothing is sent.
+    #[props(default)]
+    mask: Option<compose_rust::ui::Mask>,
+    /// Moves the node's size to the size it is laid out at, while its children keep
+    /// theirs and are cut by the moving bounds. Left out, a change of size is at once.
+    #[props(default)]
+    size_motion: Option<compose_rust::ui::SizeMotion>,
     #[props(default)] aspect_ratio: Option<f32>,
     #[props(default)] match_height_constraints_first: bool,
     #[props(default)] min_touch_target: Option<f32>,
@@ -3381,6 +3559,8 @@ pub fn Tabs(
             corner_curve: opt_dp(corner_curve),
             size_in: size_in.map(SizeIn::attribute),
             backdrop: backdrop.map(Backdrop::attribute),
+            mask: mask.map(AttributeValue::any_value),
+            size_motion: size_motion.map(AttributeValue::any_value),
             aspect_ratio: aspect_ratio_attr(aspect_ratio, match_height_constraints_first),
             min_touch_target: opt_dp(min_touch_target),
             overlay: opt_paint(overlay),
@@ -3423,6 +3603,14 @@ pub fn TopAppBar(
     /// inside its outline. Left out, nothing is sent.
     #[props(default)]
     backdrop: Option<Backdrop>,
+    /// A registered brush the node and its children are seen through, as CSS
+    /// `mask-image`: where the brush is clear, so is the node. Left out, nothing is sent.
+    #[props(default)]
+    mask: Option<compose_rust::ui::Mask>,
+    /// Moves the node's size to the size it is laid out at, while its children keep
+    /// theirs and are cut by the moving bounds. Left out, a change of size is at once.
+    #[props(default)]
+    size_motion: Option<compose_rust::ui::SizeMotion>,
     #[props(default)] aspect_ratio: Option<f32>,
     #[props(default)] match_height_constraints_first: bool,
     #[props(default)] min_touch_target: Option<f32>,
@@ -3469,6 +3657,8 @@ pub fn TopAppBar(
             corner_curve: opt_dp(corner_curve),
             size_in: size_in.map(SizeIn::attribute),
             backdrop: backdrop.map(Backdrop::attribute),
+            mask: mask.map(AttributeValue::any_value),
+            size_motion: size_motion.map(AttributeValue::any_value),
             aspect_ratio: aspect_ratio_attr(aspect_ratio, match_height_constraints_first),
             min_touch_target: opt_dp(min_touch_target),
             overlay: opt_paint(overlay),
@@ -3516,6 +3706,14 @@ pub fn LazyRow(
     /// inside its outline. Left out, nothing is sent.
     #[props(default)]
     backdrop: Option<Backdrop>,
+    /// A registered brush the node and its children are seen through, as CSS
+    /// `mask-image`: where the brush is clear, so is the node. Left out, nothing is sent.
+    #[props(default)]
+    mask: Option<compose_rust::ui::Mask>,
+    /// Moves the node's size to the size it is laid out at, while its children keep
+    /// theirs and are cut by the moving bounds. Left out, a change of size is at once.
+    #[props(default)]
+    size_motion: Option<compose_rust::ui::SizeMotion>,
     #[props(default)] aspect_ratio: Option<f32>,
     #[props(default)] match_height_constraints_first: bool,
     #[props(default)] min_touch_target: Option<f32>,
@@ -3554,6 +3752,8 @@ pub fn LazyRow(
             corner_curve: opt_dp(corner_curve),
             size_in: size_in.map(SizeIn::attribute),
             backdrop: backdrop.map(Backdrop::attribute),
+            mask: mask.map(AttributeValue::any_value),
+            size_motion: size_motion.map(AttributeValue::any_value),
             aspect_ratio: aspect_ratio_attr(aspect_ratio, match_height_constraints_first),
             min_touch_target: opt_dp(min_touch_target),
             overlay: opt_paint(overlay),
@@ -3607,6 +3807,14 @@ pub fn Tooltip(
     /// inside its outline. Left out, nothing is sent.
     #[props(default)]
     backdrop: Option<Backdrop>,
+    /// A registered brush the node and its children are seen through, as CSS
+    /// `mask-image`: where the brush is clear, so is the node. Left out, nothing is sent.
+    #[props(default)]
+    mask: Option<compose_rust::ui::Mask>,
+    /// Moves the node's size to the size it is laid out at, while its children keep
+    /// theirs and are cut by the moving bounds. Left out, a change of size is at once.
+    #[props(default)]
+    size_motion: Option<compose_rust::ui::SizeMotion>,
     #[props(default)] aspect_ratio: Option<f32>,
     #[props(default)] match_height_constraints_first: bool,
     #[props(default)] min_touch_target: Option<f32>,
@@ -3639,6 +3847,8 @@ pub fn Tooltip(
             corner_curve: opt_dp(corner_curve),
             size_in: size_in.map(SizeIn::attribute),
             backdrop: backdrop.map(Backdrop::attribute),
+            mask: mask.map(AttributeValue::any_value),
+            size_motion: size_motion.map(AttributeValue::any_value),
             aspect_ratio: aspect_ratio_attr(aspect_ratio, match_height_constraints_first),
             min_touch_target: opt_dp(min_touch_target),
             overlay: opt_paint(overlay),
@@ -3688,6 +3898,14 @@ pub fn Canvas(
     /// inside its outline. Left out, nothing is sent.
     #[props(default)]
     backdrop: Option<Backdrop>,
+    /// A registered brush the node and its children are seen through, as CSS
+    /// `mask-image`: where the brush is clear, so is the node. Left out, nothing is sent.
+    #[props(default)]
+    mask: Option<compose_rust::ui::Mask>,
+    /// Moves the node's size to the size it is laid out at, while its children keep
+    /// theirs and are cut by the moving bounds. Left out, a change of size is at once.
+    #[props(default)]
+    size_motion: Option<compose_rust::ui::SizeMotion>,
     #[props(default)] aspect_ratio: Option<f32>,
     #[props(default)] match_height_constraints_first: bool,
     #[props(default)] min_touch_target: Option<f32>,
@@ -3719,6 +3937,8 @@ pub fn Canvas(
             corner_curve: opt_dp(corner_curve),
             size_in: size_in.map(SizeIn::attribute),
             backdrop: backdrop.map(Backdrop::attribute),
+            mask: mask.map(AttributeValue::any_value),
+            size_motion: size_motion.map(AttributeValue::any_value),
             aspect_ratio: aspect_ratio_attr(aspect_ratio, match_height_constraints_first),
             min_touch_target: opt_dp(min_touch_target),
             overlay: opt_paint(overlay),
@@ -3763,6 +3983,14 @@ pub fn Image(
     /// inside its outline. Left out, nothing is sent.
     #[props(default)]
     backdrop: Option<Backdrop>,
+    /// A registered brush the node and its children are seen through, as CSS
+    /// `mask-image`: where the brush is clear, so is the node. Left out, nothing is sent.
+    #[props(default)]
+    mask: Option<compose_rust::ui::Mask>,
+    /// Moves the node's size to the size it is laid out at, while its children keep
+    /// theirs and are cut by the moving bounds. Left out, a change of size is at once.
+    #[props(default)]
+    size_motion: Option<compose_rust::ui::SizeMotion>,
     #[props(default)] aspect_ratio: Option<f32>,
     #[props(default)] match_height_constraints_first: bool,
     #[props(default)] min_touch_target: Option<f32>,
@@ -3798,6 +4026,8 @@ pub fn Image(
             corner_curve: opt_dp(corner_curve),
             size_in: size_in.map(SizeIn::attribute),
             backdrop: backdrop.map(Backdrop::attribute),
+            mask: mask.map(AttributeValue::any_value),
+            size_motion: size_motion.map(AttributeValue::any_value),
             aspect_ratio: aspect_ratio_attr(aspect_ratio, match_height_constraints_first),
             min_touch_target: opt_dp(min_touch_target),
             overlay: opt_paint(overlay),
@@ -3840,6 +4070,14 @@ pub fn Icon(
     /// inside its outline. Left out, nothing is sent.
     #[props(default)]
     backdrop: Option<Backdrop>,
+    /// A registered brush the node and its children are seen through, as CSS
+    /// `mask-image`: where the brush is clear, so is the node. Left out, nothing is sent.
+    #[props(default)]
+    mask: Option<compose_rust::ui::Mask>,
+    /// Moves the node's size to the size it is laid out at, while its children keep
+    /// theirs and are cut by the moving bounds. Left out, a change of size is at once.
+    #[props(default)]
+    size_motion: Option<compose_rust::ui::SizeMotion>,
     #[props(default)] aspect_ratio: Option<f32>,
     #[props(default)] match_height_constraints_first: bool,
     #[props(default)] min_touch_target: Option<f32>,
@@ -3879,6 +4117,8 @@ pub fn Icon(
             corner_curve: opt_dp(corner_curve),
             size_in: size_in.map(SizeIn::attribute),
             backdrop: backdrop.map(Backdrop::attribute),
+            mask: mask.map(AttributeValue::any_value),
+            size_motion: size_motion.map(AttributeValue::any_value),
             aspect_ratio: aspect_ratio_attr(aspect_ratio, match_height_constraints_first),
             min_touch_target: opt_dp(min_touch_target),
             overlay: opt_paint(overlay),
@@ -3947,6 +4187,14 @@ pub fn NativeView(
     /// inside its outline. Left out, nothing is sent.
     #[props(default)]
     backdrop: Option<Backdrop>,
+    /// A registered brush the node and its children are seen through, as CSS
+    /// `mask-image`: where the brush is clear, so is the node. Left out, nothing is sent.
+    #[props(default)]
+    mask: Option<compose_rust::ui::Mask>,
+    /// Moves the node's size to the size it is laid out at, while its children keep
+    /// theirs and are cut by the moving bounds. Left out, a change of size is at once.
+    #[props(default)]
+    size_motion: Option<compose_rust::ui::SizeMotion>,
     #[props(default)] aspect_ratio: Option<f32>,
     #[props(default)] match_height_constraints_first: bool,
     #[props(default)] min_touch_target: Option<f32>,
@@ -3980,6 +4228,8 @@ pub fn NativeView(
             corner_curve: opt_dp(corner_curve),
             size_in: size_in.map(SizeIn::attribute),
             backdrop: backdrop.map(Backdrop::attribute),
+            mask: mask.map(AttributeValue::any_value),
+            size_motion: size_motion.map(AttributeValue::any_value),
             aspect_ratio: aspect_ratio_attr(aspect_ratio, match_height_constraints_first),
             min_touch_target: opt_dp(min_touch_target),
             overlay: opt_paint(overlay),
@@ -4027,6 +4277,14 @@ pub fn DatePicker(
     /// inside its outline. Left out, nothing is sent.
     #[props(default)]
     backdrop: Option<Backdrop>,
+    /// A registered brush the node and its children are seen through, as CSS
+    /// `mask-image`: where the brush is clear, so is the node. Left out, nothing is sent.
+    #[props(default)]
+    mask: Option<compose_rust::ui::Mask>,
+    /// Moves the node's size to the size it is laid out at, while its children keep
+    /// theirs and are cut by the moving bounds. Left out, a change of size is at once.
+    #[props(default)]
+    size_motion: Option<compose_rust::ui::SizeMotion>,
     #[props(default)] aspect_ratio: Option<f32>,
     #[props(default)] match_height_constraints_first: bool,
     #[props(default)] min_touch_target: Option<f32>,
@@ -4063,6 +4321,8 @@ pub fn DatePicker(
             corner_curve: opt_dp(corner_curve),
             size_in: size_in.map(SizeIn::attribute),
             backdrop: backdrop.map(Backdrop::attribute),
+            mask: mask.map(AttributeValue::any_value),
+            size_motion: size_motion.map(AttributeValue::any_value),
             aspect_ratio: aspect_ratio_attr(aspect_ratio, match_height_constraints_first),
             min_touch_target: opt_dp(min_touch_target),
             overlay: opt_paint(overlay),
@@ -4110,6 +4370,14 @@ pub fn TimePicker(
     /// inside its outline. Left out, nothing is sent.
     #[props(default)]
     backdrop: Option<Backdrop>,
+    /// A registered brush the node and its children are seen through, as CSS
+    /// `mask-image`: where the brush is clear, so is the node. Left out, nothing is sent.
+    #[props(default)]
+    mask: Option<compose_rust::ui::Mask>,
+    /// Moves the node's size to the size it is laid out at, while its children keep
+    /// theirs and are cut by the moving bounds. Left out, a change of size is at once.
+    #[props(default)]
+    size_motion: Option<compose_rust::ui::SizeMotion>,
     #[props(default)] aspect_ratio: Option<f32>,
     #[props(default)] match_height_constraints_first: bool,
     #[props(default)] min_touch_target: Option<f32>,
@@ -4146,6 +4414,8 @@ pub fn TimePicker(
             corner_curve: opt_dp(corner_curve),
             size_in: size_in.map(SizeIn::attribute),
             backdrop: backdrop.map(Backdrop::attribute),
+            mask: mask.map(AttributeValue::any_value),
+            size_motion: size_motion.map(AttributeValue::any_value),
             aspect_ratio: aspect_ratio_attr(aspect_ratio, match_height_constraints_first),
             min_touch_target: opt_dp(min_touch_target),
             overlay: opt_paint(overlay),
@@ -4198,6 +4468,14 @@ pub fn Dropdown(
     /// inside its outline. Left out, nothing is sent.
     #[props(default)]
     backdrop: Option<Backdrop>,
+    /// A registered brush the node and its children are seen through, as CSS
+    /// `mask-image`: where the brush is clear, so is the node. Left out, nothing is sent.
+    #[props(default)]
+    mask: Option<compose_rust::ui::Mask>,
+    /// Moves the node's size to the size it is laid out at, while its children keep
+    /// theirs and are cut by the moving bounds. Left out, a change of size is at once.
+    #[props(default)]
+    size_motion: Option<compose_rust::ui::SizeMotion>,
     #[props(default)] aspect_ratio: Option<f32>,
     #[props(default)] match_height_constraints_first: bool,
     #[props(default)] min_touch_target: Option<f32>,
@@ -4233,6 +4511,8 @@ pub fn Dropdown(
             corner_curve: opt_dp(corner_curve),
             size_in: size_in.map(SizeIn::attribute),
             backdrop: backdrop.map(Backdrop::attribute),
+            mask: mask.map(AttributeValue::any_value),
+            size_motion: size_motion.map(AttributeValue::any_value),
             aspect_ratio: aspect_ratio_attr(aspect_ratio, match_height_constraints_first),
             min_touch_target: opt_dp(min_touch_target),
             overlay: opt_paint(overlay),
@@ -4299,6 +4579,14 @@ pub fn Checkbox(
     /// inside its outline. Left out, nothing is sent.
     #[props(default)]
     backdrop: Option<Backdrop>,
+    /// A registered brush the node and its children are seen through, as CSS
+    /// `mask-image`: where the brush is clear, so is the node. Left out, nothing is sent.
+    #[props(default)]
+    mask: Option<compose_rust::ui::Mask>,
+    /// Moves the node's size to the size it is laid out at, while its children keep
+    /// theirs and are cut by the moving bounds. Left out, a change of size is at once.
+    #[props(default)]
+    size_motion: Option<compose_rust::ui::SizeMotion>,
     #[props(default)] aspect_ratio: Option<f32>,
     #[props(default)] match_height_constraints_first: bool,
     #[props(default)] min_touch_target: Option<f32>,
@@ -4337,6 +4625,8 @@ pub fn Checkbox(
             corner_curve: opt_dp(corner_curve),
             size_in: size_in.map(SizeIn::attribute),
             backdrop: backdrop.map(Backdrop::attribute),
+            mask: mask.map(AttributeValue::any_value),
+            size_motion: size_motion.map(AttributeValue::any_value),
             aspect_ratio: aspect_ratio_attr(aspect_ratio, match_height_constraints_first),
             min_touch_target: opt_dp(min_touch_target),
             overlay: opt_paint(overlay),
@@ -4395,6 +4685,14 @@ pub fn RadioButton(
     /// inside its outline. Left out, nothing is sent.
     #[props(default)]
     backdrop: Option<Backdrop>,
+    /// A registered brush the node and its children are seen through, as CSS
+    /// `mask-image`: where the brush is clear, so is the node. Left out, nothing is sent.
+    #[props(default)]
+    mask: Option<compose_rust::ui::Mask>,
+    /// Moves the node's size to the size it is laid out at, while its children keep
+    /// theirs and are cut by the moving bounds. Left out, a change of size is at once.
+    #[props(default)]
+    size_motion: Option<compose_rust::ui::SizeMotion>,
     #[props(default)] aspect_ratio: Option<f32>,
     #[props(default)] match_height_constraints_first: bool,
     #[props(default)] min_touch_target: Option<f32>,
@@ -4431,6 +4729,8 @@ pub fn RadioButton(
             corner_curve: opt_dp(corner_curve),
             size_in: size_in.map(SizeIn::attribute),
             backdrop: backdrop.map(Backdrop::attribute),
+            mask: mask.map(AttributeValue::any_value),
+            size_motion: size_motion.map(AttributeValue::any_value),
             aspect_ratio: aspect_ratio_attr(aspect_ratio, match_height_constraints_first),
             min_touch_target: opt_dp(min_touch_target),
             overlay: opt_paint(overlay),
@@ -4493,6 +4793,14 @@ pub fn Switch(
     /// inside its outline. Left out, nothing is sent.
     #[props(default)]
     backdrop: Option<Backdrop>,
+    /// A registered brush the node and its children are seen through, as CSS
+    /// `mask-image`: where the brush is clear, so is the node. Left out, nothing is sent.
+    #[props(default)]
+    mask: Option<compose_rust::ui::Mask>,
+    /// Moves the node's size to the size it is laid out at, while its children keep
+    /// theirs and are cut by the moving bounds. Left out, a change of size is at once.
+    #[props(default)]
+    size_motion: Option<compose_rust::ui::SizeMotion>,
     #[props(default)] aspect_ratio: Option<f32>,
     #[props(default)] match_height_constraints_first: bool,
     #[props(default)] min_touch_target: Option<f32>,
@@ -4531,6 +4839,8 @@ pub fn Switch(
             corner_curve: opt_dp(corner_curve),
             size_in: size_in.map(SizeIn::attribute),
             backdrop: backdrop.map(Backdrop::attribute),
+            mask: mask.map(AttributeValue::any_value),
+            size_motion: size_motion.map(AttributeValue::any_value),
             aspect_ratio: aspect_ratio_attr(aspect_ratio, match_height_constraints_first),
             min_touch_target: opt_dp(min_touch_target),
             overlay: opt_paint(overlay),
@@ -4598,6 +4908,14 @@ pub fn Slider(
     /// inside its outline. Left out, nothing is sent.
     #[props(default)]
     backdrop: Option<Backdrop>,
+    /// A registered brush the node and its children are seen through, as CSS
+    /// `mask-image`: where the brush is clear, so is the node. Left out, nothing is sent.
+    #[props(default)]
+    mask: Option<compose_rust::ui::Mask>,
+    /// Moves the node's size to the size it is laid out at, while its children keep
+    /// theirs and are cut by the moving bounds. Left out, a change of size is at once.
+    #[props(default)]
+    size_motion: Option<compose_rust::ui::SizeMotion>,
     #[props(default)] aspect_ratio: Option<f32>,
     #[props(default)] match_height_constraints_first: bool,
     #[props(default)] min_touch_target: Option<f32>,
@@ -4639,6 +4957,8 @@ pub fn Slider(
             corner_curve: opt_dp(corner_curve),
             size_in: size_in.map(SizeIn::attribute),
             backdrop: backdrop.map(Backdrop::attribute),
+            mask: mask.map(AttributeValue::any_value),
+            size_motion: size_motion.map(AttributeValue::any_value),
             aspect_ratio: aspect_ratio_attr(aspect_ratio, match_height_constraints_first),
             min_touch_target: opt_dp(min_touch_target),
             overlay: opt_paint(overlay),
@@ -4688,6 +5008,14 @@ pub fn ProgressIndicator(
     /// inside its outline. Left out, nothing is sent.
     #[props(default)]
     backdrop: Option<Backdrop>,
+    /// A registered brush the node and its children are seen through, as CSS
+    /// `mask-image`: where the brush is clear, so is the node. Left out, nothing is sent.
+    #[props(default)]
+    mask: Option<compose_rust::ui::Mask>,
+    /// Moves the node's size to the size it is laid out at, while its children keep
+    /// theirs and are cut by the moving bounds. Left out, a change of size is at once.
+    #[props(default)]
+    size_motion: Option<compose_rust::ui::SizeMotion>,
     #[props(default)] aspect_ratio: Option<f32>,
     #[props(default)] match_height_constraints_first: bool,
     #[props(default)] min_touch_target: Option<f32>,
@@ -4721,6 +5049,8 @@ pub fn ProgressIndicator(
             corner_curve: opt_dp(corner_curve),
             size_in: size_in.map(SizeIn::attribute),
             backdrop: backdrop.map(Backdrop::attribute),
+            mask: mask.map(AttributeValue::any_value),
+            size_motion: size_motion.map(AttributeValue::any_value),
             aspect_ratio: aspect_ratio_attr(aspect_ratio, match_height_constraints_first),
             min_touch_target: opt_dp(min_touch_target),
             overlay: opt_paint(overlay),
@@ -4764,6 +5094,14 @@ pub fn Divider(
     /// inside its outline. Left out, nothing is sent.
     #[props(default)]
     backdrop: Option<Backdrop>,
+    /// A registered brush the node and its children are seen through, as CSS
+    /// `mask-image`: where the brush is clear, so is the node. Left out, nothing is sent.
+    #[props(default)]
+    mask: Option<compose_rust::ui::Mask>,
+    /// Moves the node's size to the size it is laid out at, while its children keep
+    /// theirs and are cut by the moving bounds. Left out, a change of size is at once.
+    #[props(default)]
+    size_motion: Option<compose_rust::ui::SizeMotion>,
     #[props(default)] aspect_ratio: Option<f32>,
     #[props(default)] match_height_constraints_first: bool,
     #[props(default)] min_touch_target: Option<f32>,
@@ -4795,6 +5133,8 @@ pub fn Divider(
             corner_curve: opt_dp(corner_curve),
             size_in: size_in.map(SizeIn::attribute),
             backdrop: backdrop.map(Backdrop::attribute),
+            mask: mask.map(AttributeValue::any_value),
+            size_motion: size_motion.map(AttributeValue::any_value),
             aspect_ratio: aspect_ratio_attr(aspect_ratio, match_height_constraints_first),
             min_touch_target: opt_dp(min_touch_target),
             overlay: opt_paint(overlay),
@@ -4864,6 +5204,14 @@ pub fn Navigation(
     /// inside its outline. Left out, nothing is sent.
     #[props(default)]
     backdrop: Option<Backdrop>,
+    /// A registered brush the node and its children are seen through, as CSS
+    /// `mask-image`: where the brush is clear, so is the node. Left out, nothing is sent.
+    #[props(default)]
+    mask: Option<compose_rust::ui::Mask>,
+    /// Moves the node's size to the size it is laid out at, while its children keep
+    /// theirs and are cut by the moving bounds. Left out, a change of size is at once.
+    #[props(default)]
+    size_motion: Option<compose_rust::ui::SizeMotion>,
     #[props(default)] aspect_ratio: Option<f32>,
     #[props(default)] match_height_constraints_first: bool,
     #[props(default)] min_touch_target: Option<f32>,
@@ -4908,6 +5256,8 @@ pub fn Navigation(
             corner_curve: opt_dp(corner_curve),
             size_in: size_in.map(SizeIn::attribute),
             backdrop: backdrop.map(Backdrop::attribute),
+            mask: mask.map(AttributeValue::any_value),
+            size_motion: size_motion.map(AttributeValue::any_value),
             aspect_ratio: aspect_ratio_attr(aspect_ratio, match_height_constraints_first),
             min_touch_target: opt_dp(min_touch_target),
             overlay: opt_paint(overlay),
@@ -4966,6 +5316,14 @@ pub fn NavigationItem(
     /// inside its outline. Left out, nothing is sent.
     #[props(default)]
     backdrop: Option<Backdrop>,
+    /// A registered brush the node and its children are seen through, as CSS
+    /// `mask-image`: where the brush is clear, so is the node. Left out, nothing is sent.
+    #[props(default)]
+    mask: Option<compose_rust::ui::Mask>,
+    /// Moves the node's size to the size it is laid out at, while its children keep
+    /// theirs and are cut by the moving bounds. Left out, a change of size is at once.
+    #[props(default)]
+    size_motion: Option<compose_rust::ui::SizeMotion>,
     #[props(default)] aspect_ratio: Option<f32>,
     #[props(default)] match_height_constraints_first: bool,
     #[props(default)] min_touch_target: Option<f32>,
@@ -5015,6 +5373,8 @@ pub fn NavigationItem(
             corner_curve: opt_dp(corner_curve),
             size_in: size_in.map(SizeIn::attribute),
             backdrop: backdrop.map(Backdrop::attribute),
+            mask: mask.map(AttributeValue::any_value),
+            size_motion: size_motion.map(AttributeValue::any_value),
             aspect_ratio: aspect_ratio_attr(aspect_ratio, match_height_constraints_first),
             min_touch_target: opt_dp(min_touch_target),
             overlay: opt_paint(overlay),
@@ -5102,6 +5462,14 @@ pub fn Sheet(
     /// inside its outline. Left out, nothing is sent.
     #[props(default)]
     backdrop: Option<Backdrop>,
+    /// A registered brush the node and its children are seen through, as CSS
+    /// `mask-image`: where the brush is clear, so is the node. Left out, nothing is sent.
+    #[props(default)]
+    mask: Option<compose_rust::ui::Mask>,
+    /// Moves the node's size to the size it is laid out at, while its children keep
+    /// theirs and are cut by the moving bounds. Left out, a change of size is at once.
+    #[props(default)]
+    size_motion: Option<compose_rust::ui::SizeMotion>,
     #[props(default)] aspect_ratio: Option<f32>,
     #[props(default)] match_height_constraints_first: bool,
     #[props(default)] min_touch_target: Option<f32>,
@@ -5149,6 +5517,8 @@ pub fn Sheet(
             corner_curve: opt_dp(corner_curve),
             size_in: size_in.map(SizeIn::attribute),
             backdrop: backdrop.map(Backdrop::attribute),
+            mask: mask.map(AttributeValue::any_value),
+            size_motion: size_motion.map(AttributeValue::any_value),
             aspect_ratio: aspect_ratio_attr(aspect_ratio, match_height_constraints_first),
             min_touch_target: opt_dp(min_touch_target),
             overlay: opt_paint(overlay),
@@ -5285,6 +5655,14 @@ pub fn LazyGrid(
     /// inside its outline. Left out, nothing is sent.
     #[props(default)]
     backdrop: Option<Backdrop>,
+    /// A registered brush the node and its children are seen through, as CSS
+    /// `mask-image`: where the brush is clear, so is the node. Left out, nothing is sent.
+    #[props(default)]
+    mask: Option<compose_rust::ui::Mask>,
+    /// Moves the node's size to the size it is laid out at, while its children keep
+    /// theirs and are cut by the moving bounds. Left out, a change of size is at once.
+    #[props(default)]
+    size_motion: Option<compose_rust::ui::SizeMotion>,
     #[props(default)] aspect_ratio: Option<f32>,
     #[props(default)] match_height_constraints_first: bool,
     #[props(default)] min_touch_target: Option<f32>,
@@ -5329,6 +5707,8 @@ pub fn LazyGrid(
             corner_curve: opt_dp(corner_curve),
             size_in: size_in.map(SizeIn::attribute),
             backdrop: backdrop.map(Backdrop::attribute),
+            mask: mask.map(AttributeValue::any_value),
+            size_motion: size_motion.map(AttributeValue::any_value),
             aspect_ratio: aspect_ratio_attr(aspect_ratio, match_height_constraints_first),
             min_touch_target: opt_dp(min_touch_target),
             overlay: opt_paint(overlay),
@@ -5390,6 +5770,14 @@ pub fn FileDropTarget(
     /// inside its outline. Left out, nothing is sent.
     #[props(default)]
     backdrop: Option<Backdrop>,
+    /// A registered brush the node and its children are seen through, as CSS
+    /// `mask-image`: where the brush is clear, so is the node. Left out, nothing is sent.
+    #[props(default)]
+    mask: Option<compose_rust::ui::Mask>,
+    /// Moves the node's size to the size it is laid out at, while its children keep
+    /// theirs and are cut by the moving bounds. Left out, a change of size is at once.
+    #[props(default)]
+    size_motion: Option<compose_rust::ui::SizeMotion>,
     #[props(default)] aspect_ratio: Option<f32>,
     #[props(default)] match_height_constraints_first: bool,
     #[props(default)] min_touch_target: Option<f32>,
@@ -5430,6 +5818,8 @@ pub fn FileDropTarget(
             corner_curve: opt_dp(corner_curve),
             size_in: size_in.map(SizeIn::attribute),
             backdrop: backdrop.map(Backdrop::attribute),
+            mask: mask.map(AttributeValue::any_value),
+            size_motion: size_motion.map(AttributeValue::any_value),
             aspect_ratio: aspect_ratio_attr(aspect_ratio, match_height_constraints_first),
             min_touch_target: opt_dp(min_touch_target),
             overlay: opt_paint(overlay),
@@ -5483,6 +5873,14 @@ pub fn Chip(
     /// inside its outline. Left out, nothing is sent.
     #[props(default)]
     backdrop: Option<Backdrop>,
+    /// A registered brush the node and its children are seen through, as CSS
+    /// `mask-image`: where the brush is clear, so is the node. Left out, nothing is sent.
+    #[props(default)]
+    mask: Option<compose_rust::ui::Mask>,
+    /// Moves the node's size to the size it is laid out at, while its children keep
+    /// theirs and are cut by the moving bounds. Left out, a change of size is at once.
+    #[props(default)]
+    size_motion: Option<compose_rust::ui::SizeMotion>,
     #[props(default)] fill_max_width: bool,
     #[props(into)] text: String,
     /// The meaning of a glyph before the label, never a picture.
@@ -5501,6 +5899,8 @@ pub fn Chip(
             padding: opt_dp(padding),
             padding_role: opt_role(padding_role),
             backdrop: backdrop.map(Backdrop::attribute),
+            mask: mask.map(AttributeValue::any_value),
+            size_motion: size_motion.map(AttributeValue::any_value),
             fill_max_width,
             text,
             icon: opt_role(icon),
@@ -5579,6 +5979,14 @@ pub fn Badge(
     /// inside its outline. Left out, nothing is sent.
     #[props(default)]
     backdrop: Option<Backdrop>,
+    /// A registered brush the node and its children are seen through, as CSS
+    /// `mask-image`: where the brush is clear, so is the node. Left out, nothing is sent.
+    #[props(default)]
+    mask: Option<compose_rust::ui::Mask>,
+    /// Moves the node's size to the size it is laid out at, while its children keep
+    /// theirs and are cut by the moving bounds. Left out, a change of size is at once.
+    #[props(default)]
+    size_motion: Option<compose_rust::ui::SizeMotion>,
     #[props(default)] aspect_ratio: Option<f32>,
     #[props(default)] match_height_constraints_first: bool,
     #[props(default)] min_touch_target: Option<f32>,
@@ -5620,6 +6028,8 @@ pub fn Badge(
             corner_curve: opt_dp(corner_curve),
             size_in: size_in.map(SizeIn::attribute),
             backdrop: backdrop.map(Backdrop::attribute),
+            mask: mask.map(AttributeValue::any_value),
+            size_motion: size_motion.map(AttributeValue::any_value),
             aspect_ratio: aspect_ratio_attr(aspect_ratio, match_height_constraints_first),
             min_touch_target: opt_dp(min_touch_target),
             overlay: opt_paint(overlay),
@@ -5676,6 +6086,14 @@ pub fn SelectionContainer(
     /// inside its outline. Left out, nothing is sent.
     #[props(default)]
     backdrop: Option<Backdrop>,
+    /// A registered brush the node and its children are seen through, as CSS
+    /// `mask-image`: where the brush is clear, so is the node. Left out, nothing is sent.
+    #[props(default)]
+    mask: Option<compose_rust::ui::Mask>,
+    /// Moves the node's size to the size it is laid out at, while its children keep
+    /// theirs and are cut by the moving bounds. Left out, a change of size is at once.
+    #[props(default)]
+    size_motion: Option<compose_rust::ui::SizeMotion>,
     #[props(default)] aspect_ratio: Option<f32>,
     #[props(default)] match_height_constraints_first: bool,
     #[props(default)] min_touch_target: Option<f32>,
@@ -5764,6 +6182,8 @@ pub fn SelectionContainer(
             corner_curve: opt_dp(corner_curve),
             size_in: size_in.map(SizeIn::attribute),
             backdrop: backdrop.map(Backdrop::attribute),
+            mask: mask.map(AttributeValue::any_value),
+            size_motion: size_motion.map(AttributeValue::any_value),
             aspect_ratio: aspect_ratio_attr(aspect_ratio, match_height_constraints_first),
             min_touch_target: opt_dp(min_touch_target),
             overlay: opt_paint(overlay),
@@ -5835,6 +6255,14 @@ pub fn SplitPane(
     /// inside its outline. Left out, nothing is sent.
     #[props(default)]
     backdrop: Option<Backdrop>,
+    /// A registered brush the node and its children are seen through, as CSS
+    /// `mask-image`: where the brush is clear, so is the node. Left out, nothing is sent.
+    #[props(default)]
+    mask: Option<compose_rust::ui::Mask>,
+    /// Moves the node's size to the size it is laid out at, while its children keep
+    /// theirs and are cut by the moving bounds. Left out, a change of size is at once.
+    #[props(default)]
+    size_motion: Option<compose_rust::ui::SizeMotion>,
     #[props(default)] aspect_ratio: Option<f32>,
     #[props(default)] match_height_constraints_first: bool,
     #[props(default)] min_touch_target: Option<f32>,
@@ -5895,6 +6323,8 @@ pub fn SplitPane(
             corner_curve: opt_dp(corner_curve),
             size_in: size_in.map(SizeIn::attribute),
             backdrop: backdrop.map(Backdrop::attribute),
+            mask: mask.map(AttributeValue::any_value),
+            size_motion: size_motion.map(AttributeValue::any_value),
             aspect_ratio: aspect_ratio_attr(aspect_ratio, match_height_constraints_first),
             min_touch_target: opt_dp(min_touch_target),
             overlay: opt_paint(overlay),
@@ -6087,6 +6517,14 @@ pub fn CodeEditor(
     /// inside its outline. Left out, nothing is sent.
     #[props(default)]
     backdrop: Option<Backdrop>,
+    /// A registered brush the node and its children are seen through, as CSS
+    /// `mask-image`: where the brush is clear, so is the node. Left out, nothing is sent.
+    #[props(default)]
+    mask: Option<compose_rust::ui::Mask>,
+    /// Moves the node's size to the size it is laid out at, while its children keep
+    /// theirs and are cut by the moving bounds. Left out, a change of size is at once.
+    #[props(default)]
+    size_motion: Option<compose_rust::ui::SizeMotion>,
     #[props(default)] aspect_ratio: Option<f32>,
     #[props(default)] match_height_constraints_first: bool,
     #[props(default)] min_touch_target: Option<f32>,
@@ -6199,6 +6637,8 @@ pub fn CodeEditor(
             corner_curve: opt_dp(corner_curve),
             size_in: size_in.map(SizeIn::attribute),
             backdrop: backdrop.map(Backdrop::attribute),
+            mask: mask.map(AttributeValue::any_value),
+            size_motion: size_motion.map(AttributeValue::any_value),
             aspect_ratio: aspect_ratio_attr(aspect_ratio, match_height_constraints_first),
             min_touch_target: opt_dp(min_touch_target),
             overlay: opt_paint(overlay),

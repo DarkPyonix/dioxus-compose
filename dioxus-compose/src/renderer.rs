@@ -161,11 +161,15 @@ pub mod slot {
     // Last, where compose-rust's own writer puts it too. Taking the next free position
     // moves no slot a node already holds a value in.
     pub const BACKDROP: u16 = BORDER + 20;
+    // A mask is laid over everything the node draws and a size motion moves its bounds,
+    // wherever in the chain they are written, so each takes the next free position.
+    pub const MASK: u16 = BORDER + 21;
+    pub const SIZE_MOTION: u16 = BORDER + 22;
 }
 
 /// How many Modifier slots a node has. The slot numbers are assigned in `set_modifier`,
 /// and this is one past the last of them.
-const MODIFIER_SLOTS: usize = slot::BACKDROP as usize + 1;
+const MODIFIER_SLOTS: usize = slot::SIZE_MOTION as usize + 1;
 
 /// How many background image layers one node can carry, one `BackgroundBrush` modifier
 /// each. The first is drawn at the bottom.
@@ -895,6 +899,8 @@ impl ComposeRenderer {
             "sticky" => Some(STICKY),
             "unbounded_width" => Some(UNBOUNDED_WIDTH),
             "backdrop" => Some(BACKDROP),
+            "mask" => Some(MASK),
+            "size_motion" => Some(SIZE_MOTION),
             _ => None,
         };
         let slot = slot_of(name)?;
@@ -1256,6 +1262,35 @@ impl ComposeRenderer {
                     m @ Modifier::Backdrop { .. } => Some(Some((BACKDROP, m))),
                     _ => None,
                 }
+            }
+            // CSS `mask-image`: a registered brush drawn over the node's layer, so the node
+            // is clear where the brush is.
+            "mask" => {
+                let AttributeValue::Any(any) = value else {
+                    return None;
+                };
+                let mask = any.as_any().downcast_ref::<compose_rust::ui::Mask>()?;
+                Some(Some((
+                    MASK,
+                    Modifier::Mask {
+                        brush: mask.brush,
+                        repeat: mask.repeat as u8,
+                        size_mode: mask.size_mode as u8,
+                        size_width: mask.size_width,
+                        size_height: mask.size_height,
+                        pos_x: mask.pos_x,
+                        pos_y: mask.pos_y,
+                    },
+                )))
+            }
+            // The node's own size moving towards the size it is laid out at, while its
+            // children keep theirs.
+            "size_motion" => {
+                let AttributeValue::Any(any) = value else {
+                    return None;
+                };
+                let motion = any.as_any().downcast_ref::<compose_rust::ui::SizeMotion>()?;
+                Some(Some((SIZE_MOTION, motion.to_modifier())))
             }
             "press_feedback" => {
                 if let Some((scale, tint_alpha)) = as_f32_pair(value) {
