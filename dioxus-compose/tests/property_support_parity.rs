@@ -178,6 +178,18 @@ fn property_of(attribute: &str) -> Option<&'static str> {
         "mixed_fill" => "MixedFill",
         "mixed_bar" => "MixedBar",
         "side_box" => "PopoverSideBox",
+        "media_url" => "MediaUrl",
+        "media_asset" => "MediaAsset",
+        "media_playing" => "MediaPlaying",
+        "media_muted" => "MediaMuted",
+        "media_volume" => "MediaVolume",
+        "media_looping" => "MediaLooping",
+        "media_rate" => "MediaRate",
+        "media_controls" => "MediaControls",
+        "media_position_interval_ms" => "MediaPositionIntervalMs",
+        "media_description" => "MediaDescription",
+        "media_background" => "MediaBackground",
+        "video_poster" => "VideoPoster",
         // Everything else is either a Modifier rather than a property, or a property this
         // comparison has not been taught. Returning None skips it rather than failing,
         // because a Modifier is not subject to the rule being checked here.

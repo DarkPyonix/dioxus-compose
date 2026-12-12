@@ -144,6 +144,9 @@ pub use compose_rust::ui::SemanticsState;
 pub use compose_rust::ui::{Mask, MaskRepeat, MaskSize, SizeMotion};
 // A paste a text field asks about before it makes it.
 pub use compose_rust::PasteRequest;
+// What a media player plays, reports and fails with.
+pub use compose_rust::schema::{MediaErrorCode, MediaState};
+pub use compose_rust::ui::{MediaEvent, MediaFailure, MediaSource};
 // What an input method gives a container that takes text without being a text field.
 pub use compose_rust::{TextInput, TextInputPhase};
 // One step of a nested scroll, the phases a node asks to hear, and what a step says of itself.
@@ -226,11 +229,11 @@ pub mod window_attr_markers {
 }
 pub use dioxus_view::{CompositionRuntime, DioxusView, composition_runtime};
 pub use hooks::{
-    Animated, CodeEditorHandle, RichTextHandle, WindowHandle, ZoomHandle, animate_color_as_state,
-    animate_float_as_state, animate_offset_as_state, current_window, use_animation_event,
-    use_application_reopen, use_code_editor, use_design_system, use_node_size,
-    use_notification_activated, use_notification_permission, use_reduced_motion, use_rich_text,
-    use_system_color_scheme, use_theme, use_window_requested, use_window_safe_area,
+    Animated, CodeEditorHandle, MediaHandle, RichTextHandle, WindowHandle, ZoomHandle,
+    animate_color_as_state, animate_float_as_state, animate_offset_as_state, current_window,
+    use_animation_event, use_application_reopen, use_code_editor, use_design_system, use_media,
+    use_node_size, use_notification_activated, use_notification_permission, use_reduced_motion,
+    use_rich_text, use_system_color_scheme, use_theme, use_window_requested, use_window_safe_area,
     use_window_size, use_zoom,
 };
 pub use host::{DioxusRuntime, Host, LaunchBuilder, launch, runtime_for};
@@ -239,13 +242,14 @@ pub use html_view::HtmlView;
 pub use html_widget::use_widget_box;
 pub use list_detail::ListDetail;
 pub use widgets::{
-    AbsoluteBox, BackRequest, Backdrop, BackgroundLayer, Badge, Button, Canvas, Card, Checkbox,
-    Chip, CodeEditor, Column, ColumnSpec, ColumnWidth, ComposeBox as Box, DatePicker, Dialog,
-    Divider, Dropdown, FileDropTarget, FloatingAction, FlowRow, FontFeatures, Icon, Image,
+    AbsoluteBox, AudioPlayer, BackRequest, Backdrop, BackgroundLayer, Badge, Button, Canvas, Card,
+    Checkbox, Chip, CodeEditor, Column, ColumnSpec, ColumnWidth, ComposeBox as Box, DatePicker,
+    Dialog, Divider, Dropdown, FileDropTarget, FloatingAction, FlowRow, FontFeatures, Icon, Image,
     LazyColumn, LazyGrid, LazyRow, Menu, NativeView, Navigation, NavigationItem, Popover,
     ProgressIndicator, RadioButton, Row, Scaffold, ScrollChange, ScrollColumn, ScrollRow,
     SelectionContainer, Semantics, Separator, ShadowLayer, Sheet, SizeIn, Slider, Spacer,
     SplitPane, Surface, Switch, Table, Tabs, Text, TextField, TimePicker, Tooltip, TopAppBar,
+    VideoPlayer,
 };
 
 #[cfg(target_family = "wasm")]
@@ -386,10 +390,10 @@ pub mod prelude {
     pub use crate::{BackRequest, BackSource, Backdrop, SheetDetents};
     // compose-rust a3942164 and after: a mask a node is seen through and a size that moves.
     pub use crate::{Mask, MaskRepeat, MaskSize, PasteRequest, SizeMotion};
-    pub use crate::{TextInput, TextInputPhase};
     pub use crate::{
         NestedScroll, NestedScrollKinds, NestedScrollPhase, NestedScrollPointer, NestedScrollSource,
     };
+    pub use crate::{TextInput, TextInputPhase};
     // A code editor, its handle, and the ranges and events it speaks in.
     pub use crate::{
         CodeChange, CodeEditor, CodeEditorHandle, CodeHover, CodeRange, Decoration, Decorations,
@@ -398,6 +402,11 @@ pub mod prelude {
     };
     // A rich text field's handle, and the formatting and document it speaks in.
     pub use crate::{RichTextHandle, use_rich_text};
+    // The media players, their handle, and what they play and report.
+    pub use crate::{
+        AudioPlayer, MediaErrorCode, MediaEvent, MediaFailure, MediaHandle, MediaSource,
+        MediaState, VideoPlayer, use_media,
+    };
     pub use compose_rust::rich_text::{
         CharacterRun, Format, ParagraphFormat, RichDocument, TextFormat, Toggle, Tri,
     };
@@ -483,7 +492,8 @@ pub mod elements {
             pub const onpointer: AttributeDescription = ("onpointer", None, false);
             // The scrolls inside a node are subscribed to the same way: the phases as a
             // mask, and the handler that hears them.
-            pub const nested_scroll_kinds: AttributeDescription = ("nested_scroll_kinds", None, false);
+            pub const nested_scroll_kinds: AttributeDescription =
+                ("nested_scroll_kinds", None, false);
             pub const onnestedscroll: AttributeDescription = ("onnestedscroll", None, false);
             // A container that draws its own text takes it from the input method by having
             // somewhere to report it, and says where its caret is drawn.
@@ -663,6 +673,46 @@ pub mod elements {
     // `content_scale` says how the picture is laid into the box, sent only when set.
     // `image_playback` says whether an animated picture plays, sent only when set.
     element!(image, "Image", [asset, content_scale, image_playback]);
+    // The platform's player. One source or the other; `editor` is the Host's own name for
+    // the handle that seeks it and is never sent.
+    element!(
+        videoplayer,
+        "VideoPlayer",
+        [
+            editor,
+            media_url,
+            media_asset,
+            media_playing,
+            media_muted,
+            media_volume,
+            media_looping,
+            media_rate,
+            media_controls,
+            media_position_interval_ms,
+            video_poster,
+            content_scale,
+            media_description,
+            media_background
+        ]
+    );
+    element!(
+        audioplayer,
+        "AudioPlayer",
+        [
+            editor,
+            media_url,
+            media_asset,
+            media_playing,
+            media_muted,
+            media_volume,
+            media_looping,
+            media_rate,
+            media_controls,
+            media_position_interval_ms,
+            media_description,
+            media_background
+        ]
+    );
     // An Icon takes a tint as well, through the same Paint attribute Text uses.
     // `icon_asset` is an SVG drawn in the icon slot and tinted with `color`, in place of
     // `asset`.
@@ -1194,6 +1244,9 @@ pub mod events {
     optional_event!(onnestedscroll, compose_rust::NestedScroll);
     // What an input method gave a focused container that draws its own text.
     optional_event!(ontextinput, compose_rust::TextInput);
+    // A media player's state, and its position while it plays; and why one failed.
+    optional_event!(onmediastatechanged, compose_rust::ui::MediaEvent);
+    optional_event!(onmediaerror, compose_rust::ui::MediaFailure);
     event!(onrangerequest, crate::RangeRequest);
     // A dismissal carries no value, so it reuses the empty event payload a click uses.
     event!(ondismiss, ());

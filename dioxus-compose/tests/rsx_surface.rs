@@ -18,7 +18,7 @@ use dioxus_compose::Host;
 use dioxus_compose::prelude::*;
 use dioxus_compose::protocol::{HostEvent, Mutation, PropertyValue, decode_batch};
 use dioxus_compose::schema::{
-    EventPayload, MODIFIER_SCHEMA, Modifier, PROPERTY_SCHEMA, PointerKind, PointerType,
+    EventPayload, MODIFIER_SCHEMA, MediaOp, Modifier, PROPERTY_SCHEMA, PointerKind, PointerType,
     PropertyKind, WIDGET_SCHEMA, WheelDeltaMode, WidgetKind,
 };
 use dioxus_compose::spans::{TextSpan, TextSpans};
@@ -383,6 +383,41 @@ fn surface() -> Element {
                             change.viewport_height_px
                         )),
                         Image { asset_id: 7, width: 64.0, height: 64.0, content_scale: ContentScale::Crop, playback: dioxus_compose::schema::ImagePlayback::Once }
+                        VideoPlayer {
+                            source: "https://example.com/film.mp4",
+                            playing: true,
+                            volume: 0.5,
+                            rate: 1.5,
+                            position_interval: std::time::Duration::from_millis(250),
+                            poster: 9_u32,
+                            content_scale: ContentScale::Crop,
+                            description: "The trailer",
+                            plays_in_background: true,
+                            on_state_changed: move |report: MediaEvent| {
+                                fired(format!(
+                                    "VideoPlayer.on_state_changed({:?},{},{})",
+                                    report.state(),
+                                    report.position().as_millis(),
+                                    report.is_position_report()
+                                ))
+                            },
+                            on_error: move |failure: MediaFailure| {
+                                fired(format!(
+                                    "VideoPlayer.on_error({:?},{})",
+                                    failure.code(),
+                                    failure.message()
+                                ))
+                            },
+                        }
+                        AudioPlayer {
+                            source: MediaSource::Asset(12),
+                            muted: true,
+                            looping: true,
+                            controls: false,
+                            on_state_changed: move |report: MediaEvent| {
+                                fired(format!("AudioPlayer.on_state_changed({:?})", report.state()))
+                            },
+                        }
                         Icon { asset_id: 8, color: TERTIARY }
                         Icon { icon_asset: 11_u32, color: PRIMARY }
                     }
@@ -935,7 +970,10 @@ fn expectations() -> Vec<(WidgetKind, Vec<(PropertyKind, Expect)>)> {
                 (
                     P::TextInputCaret,
                     is(Value::Bytes(
-                        [1.0_f32, 2.0, 3.0, 4.0].iter().flat_map(|value| value.to_le_bytes()).collect(),
+                        [1.0_f32, 2.0, 3.0, 4.0]
+                            .iter()
+                            .flat_map(|value| value.to_le_bytes())
+                            .collect(),
                     )),
                 ),
                 (P::TearOffKey, text("tab:inbox")),
@@ -1147,6 +1185,36 @@ fn expectations() -> Vec<(WidgetKind, Vec<(PropertyKind, Expect)>)> {
                 (P::Text, text("New")),
                 (P::Icon, role(IconRole::Add)),
                 (P::OnClick, Handler),
+            ],
+        ),
+        (
+            W::VideoPlayer,
+            vec![
+                (P::MediaUrl, text("https://example.com/film.mp4")),
+                (P::MediaPlaying, flag(true)),
+                (P::MediaMuted, flag(false)),
+                (P::MediaVolume, float(0.5)),
+                (P::MediaLooping, flag(false)),
+                (P::MediaRate, float(1.5)),
+                (P::MediaControls, flag(true)),
+                (P::MediaPositionIntervalMs, int(250)),
+                (P::VideoPoster, int(9)),
+                (P::ContentScale, role(ContentScale::Crop)),
+                (P::MediaDescription, text("The trailer")),
+                (P::MediaBackground, flag(true)),
+                (P::OnMediaStateChanged, Handler),
+                (P::OnMediaError, Handler),
+            ],
+        ),
+        (
+            W::AudioPlayer,
+            vec![
+                (P::MediaAsset, int(12)),
+                (P::MediaPlaying, flag(false)),
+                (P::MediaMuted, flag(true)),
+                (P::MediaLooping, flag(true)),
+                (P::MediaControls, flag(false)),
+                (P::OnMediaStateChanged, Handler),
             ],
         ),
         (
@@ -1372,13 +1440,16 @@ fn expectations() -> Vec<(WidgetKind, Vec<(PropertyKind, Expect)>)> {
         // What compose-rust 0.0.11 added, each on the widget that takes it.
         (
             W::Text,
-            vec![(
-                P::SpanFontFeatures,
-                is(Value::Bytes(featured_spans().feature_table().to_vec())),
-            ), (
-                P::SpanMetrics,
-                is(Value::Bytes(featured_spans().metrics_table().to_vec())),
-            )],
+            vec![
+                (
+                    P::SpanFontFeatures,
+                    is(Value::Bytes(featured_spans().feature_table().to_vec())),
+                ),
+                (
+                    P::SpanMetrics,
+                    is(Value::Bytes(featured_spans().metrics_table().to_vec())),
+                ),
+            ],
         ),
         (
             W::TextField,
@@ -1626,6 +1697,35 @@ fn fr15_every_event_handler_written_in_rsx_is_called() {
                 text: "가",
             },
             "Column.on_text_input(Commit,가)",
+        ),
+        (
+            W::VideoPlayer,
+            P::OnMediaStateChanged,
+            EventPayload::MediaPosition {
+                state: MediaState::Playing,
+                duration_ms: Some(90_000),
+                position_ms: 1_500,
+            },
+            "VideoPlayer.on_state_changed(Playing,1500,true)",
+        ),
+        (
+            W::VideoPlayer,
+            P::OnMediaError,
+            EventPayload::MediaError {
+                code: MediaErrorCode::Decode,
+                message: "no decoder",
+            },
+            "VideoPlayer.on_error(Decode,no decoder)",
+        ),
+        (
+            W::AudioPlayer,
+            P::OnMediaStateChanged,
+            EventPayload::MediaStateChanged {
+                state: MediaState::Ended,
+                duration_ms: None,
+                position_ms: 0,
+            },
+            "AudioPlayer.on_state_changed(Ended)",
         ),
         (
             W::TextField,
@@ -2161,15 +2261,104 @@ fn fr15_a_nested_scroll_handler_answers_with_what_it_took() {
         consumed_x: 0.0,
         consumed_y: 0.0,
     };
-    let answer = host
+    let (_, answer) = host
         .dispatch(HostEvent::new(node_id, handler_id, step(6.0, -40.0)))
         .expect("the step is delivered");
     let packed = (u64::from((-20.0_f32).to_bits()) << 32) | u64::from(3.0_f32.to_bits());
     assert_eq!(answer, packed as i64);
-    let nothing = host
+    let (_, nothing) = host
         .dispatch(HostEvent::new(node_id, handler_id, step(0.0, 0.0)))
         .expect("the step is delivered");
-    assert_eq!(nothing, 0, "a step with nothing to take is answered with nothing taken");
+    assert_eq!(
+        nothing, 0,
+        "a step with nothing to take is answered with nothing taken"
+    );
+}
+
+fn player_with_a_handle() -> Element {
+    let media = use_media();
+    let stray = use_media();
+    dioxus_core::use_hook(|| {
+        media.seek(std::time::Duration::from_secs(5));
+        media.play();
+        stray.pause();
+    });
+    rsx! {
+        Column {
+            AudioPlayer { source: "https://example.com/talk.mp3", handle: media }
+            Text { text: format!("{:?} {} {:?}", media.state(), media.position().as_millis(), media.duration()) }
+            Button { text: "Back", on_click: move |_| media.seek_back(std::time::Duration::from_secs(10)) }
+        }
+    }
+}
+
+/// What a media handle is asked goes to the player that carries it, in the order asked and
+/// in the batch that drew the player; a handle no player carries sends nothing. What the
+/// player reports is kept in the handle, so what reads it is drawn again.
+#[test]
+fn fr96_a_media_handle_moves_its_player_and_keeps_what_it_reports() {
+    let (mut host, batch) = first_frame(player_with_a_handle);
+    let mutations = decoded(&batch);
+    let asked: Vec<_> = mutations
+        .iter()
+        .filter_map(|mutation| match mutation {
+            Mutation::MediaAction {
+                node_id,
+                op,
+                position_ms,
+            } => Some((*node_id, *op, *position_ms)),
+            _ => None,
+        })
+        .collect();
+    let heard = announced(&mutations, PropertyKind::OnMediaStateChanged);
+    assert_eq!(
+        heard.len(),
+        1,
+        "the handle listens for the player: {mutations:?}"
+    );
+    let (player, on_state) = heard[0];
+    assert_eq!(
+        asked,
+        [(player, MediaOp::Seek, 5_000), (player, MediaOp::Play, 0)],
+        "{mutations:?}"
+    );
+
+    let (batch, _) = host
+        .dispatch(HostEvent::new(
+            player,
+            on_state,
+            EventPayload::MediaStateChanged {
+                state: MediaState::Playing,
+                duration_ms: Some(60_000),
+                position_ms: 5_000,
+            },
+        ))
+        .expect("the report is delivered");
+    let batch = batch.to_vec();
+    assert!(
+        decoded(&batch).iter().any(|mutation| matches!(
+            mutation,
+            Mutation::SetProp { property: PropertyKind::Text, value: PropertyValue::String(text), .. }
+                if *text == "Playing 5000 Some(60s)"
+        )),
+        "{:?}",
+        decoded(&batch)
+    );
+
+    let (_, on_click) = announced(&mutations, PropertyKind::OnClick)[0];
+    let (button, _) = announced(&mutations, PropertyKind::OnClick)[0];
+    let (batch, _) = host
+        .dispatch(HostEvent::new(button, on_click, EventPayload::Clicked))
+        .expect("the press is delivered");
+    let batch = batch.to_vec();
+    assert!(
+        decoded(&batch).iter().any(|mutation| matches!(
+            mutation,
+            Mutation::MediaAction { node_id, op: MediaOp::SeekBy, position_ms: -10_000 } if *node_id == player
+        )),
+        "{:?}",
+        decoded(&batch)
+    );
 }
 
 fn nothing_asked() -> Element {

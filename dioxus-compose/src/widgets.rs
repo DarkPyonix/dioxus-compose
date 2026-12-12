@@ -4276,6 +4276,382 @@ pub fn Image(
     }
 }
 
+/// A video the platform's own player draws in the node's box, with the platform's controls
+/// unless `controls` is false. Children are drawn over the picture.
+///
+/// `playing` is what the application wants, and the player follows it: the reader pressing
+/// pause in the platform's controls is reported to `on_state_changed`, and the application
+/// says what `playing` is from then on. A [`crate::MediaHandle`] seeks and reads where the
+/// player is.
+#[component]
+pub fn VideoPlayer(
+    #[props(default)] weight: Option<f32>,
+    /// With `false`, `weight` takes up to its share of the room left without stretching a
+    /// shorter child to fill it, as Compose's `weight(w, fill = false)`.
+    #[props(default = true)]
+    weight_fill: bool,
+    #[props(default)] width: Option<f32>,
+    #[props(default)] height: Option<f32>,
+    #[props(default)] padding: Option<f32>,
+    #[props(default)] padding_role: Option<SpaceRole>,
+    #[props(default)] background: Option<Paint>,
+    #[props(default)] shape_role: Option<ShapeRole>,
+    #[props(default)] corner_radius: Option<f32>,
+    #[props(default)] corner_curve: Option<f32>,
+    #[props(default)] size_in: Option<SizeIn>,
+    /// What the application drew behind the node, blurred, desaturated and tinted
+    /// inside its outline. Left out, nothing is sent.
+    #[props(default)]
+    backdrop: Option<Backdrop>,
+    /// A registered brush the node and its children are seen through, as CSS
+    /// `mask-image`: where the brush is clear, so is the node. Left out, nothing is sent.
+    #[props(default)]
+    mask: Option<compose_rust::ui::Mask>,
+    /// Moves the node's size to the size it is laid out at, while its children keep
+    /// theirs and are cut by the moving bounds. Left out, a change of size is at once.
+    #[props(default)]
+    size_motion: Option<compose_rust::ui::SizeMotion>,
+    #[props(default)] aspect_ratio: Option<f32>,
+    #[props(default)] match_height_constraints_first: bool,
+    #[props(default)] min_touch_target: Option<f32>,
+    #[props(default)] overlay: Option<Paint>,
+    #[props(default)] sticky: bool,
+    #[props(default)] unbounded_width: bool,
+    #[props(default)] semantics: Option<Semantics>,
+    #[props(into, default)] accessible_name: Option<String>,
+    #[props(into, default)] descendant_key: Option<String>,
+    #[props(into, default)] active_descendant: Option<String>,
+    #[props(default)] border_width: Option<f32>,
+    #[props(default)] border_color: Option<Paint>,
+    #[props(default)] elevation: Option<f32>,
+    #[props(default)] fill_max_width: bool,
+    #[props(default)] fill_max_height: bool,
+    /// What plays: a URL, or a registered asset.
+    #[props(into)]
+    source: compose_rust::ui::MediaSource,
+    #[props(default)] playing: bool,
+    #[props(default)] muted: bool,
+    /// From 0 to 1. Left out, the player's own volume and nothing is sent.
+    #[props(default)]
+    volume: Option<f32>,
+    #[props(default)] looping: bool,
+    /// How fast it plays, from 0.5 to 2. Left out, normal speed and nothing is sent.
+    #[props(default)]
+    rate: Option<f32>,
+    /// Whether the platform's controls are drawn.
+    #[props(default = true)]
+    controls: bool,
+    /// How often a playing player reports its position to `on_state_changed`. Left out, it
+    /// reports changes of state only.
+    #[props(default)]
+    position_interval: Option<std::time::Duration>,
+    /// A registered picture shown until the first frame is there.
+    #[props(default)]
+    poster: Option<u32>,
+    /// How the picture is laid into the box. Left out, it is fitted and nothing is sent.
+    #[props(default)]
+    content_scale: Option<compose_rust::ContentScale>,
+    /// What the player is, for a reader who cannot see or hear it.
+    #[props(into, default)]
+    description: Option<String>,
+    /// Whether it keeps playing while the application is not in front.
+    #[props(default)]
+    plays_in_background: bool,
+    /// The handle that seeks this player and keeps its state, position and length.
+    #[props(default)]
+    handle: Option<crate::MediaHandle>,
+    /// Called when the player's state changes, and at `position_interval` while it plays.
+    #[props(default)]
+    on_state_changed: Option<EventHandler<compose_rust::ui::MediaEvent>>,
+    /// Called when the player fails, with why.
+    #[props(default)]
+    on_error: Option<EventHandler<compose_rust::ui::MediaFailure>>,
+    children: Element,
+) -> Element {
+    let (url, asset) = match source {
+        compose_rust::ui::MediaSource::Url(url) => (Some(url), None),
+        compose_rust::ui::MediaSource::Asset(id) => (None, Some(i64::from(id))),
+    };
+    // Out of range or not a number is the player's default, as the Renderer would refuse it.
+    let volume = volume.map(|volume| {
+        if volume.is_finite() {
+            volume.clamp(0.0, 1.0)
+        } else {
+            1.0
+        }
+    });
+    let rate = rate.map(|rate| {
+        if rate.is_finite() {
+            rate.clamp(0.5, 2.0)
+        } else {
+            1.0
+        }
+    });
+    // The handle keeps what the player reports, so it listens whether or not the
+    // application does.
+    let state_listener = (handle.is_some() || on_state_changed.is_some()).then(|| {
+        dioxus_core::ListenerCallback::new(
+            move |event: dioxus_core::Event<compose_rust::ui::MediaEvent>| {
+                let report = *event.data();
+                if let Some(handle) = handle {
+                    handle.read(&report);
+                }
+                if let Some(handler) = on_state_changed {
+                    handler.call(report);
+                }
+            },
+        )
+    });
+    let error_listener = (handle.is_some() || on_error.is_some()).then(|| {
+        dioxus_core::ListenerCallback::new(
+            move |event: dioxus_core::Event<compose_rust::ui::MediaFailure>| {
+                if let Some(handle) = handle {
+                    handle.failed();
+                }
+                if let Some(handler) = on_error {
+                    handler.call((*event.data()).clone());
+                }
+            },
+        )
+    });
+    rsx! {
+        videoplayer {
+            weight: opt_dp(weight.filter(|_| weight_fill)),
+            weight_unfilled: opt_dp(weight.filter(|_| !weight_fill)),
+            width: opt_dp(width),
+            height: opt_dp(height),
+            padding: opt_dp(padding),
+            padding_role: opt_role(padding_role),
+            background: opt_paint(background),
+            shape_role: opt_role(shape_role),
+            corner_radius: opt_dp(corner_radius),
+            corner_curve: opt_dp(corner_curve),
+            size_in: size_in.map(SizeIn::attribute),
+            backdrop: backdrop.map(Backdrop::attribute),
+            mask: mask.map(AttributeValue::any_value),
+            size_motion: size_motion.map(AttributeValue::any_value),
+            aspect_ratio: aspect_ratio_attr(aspect_ratio, match_height_constraints_first),
+            min_touch_target: opt_dp(min_touch_target),
+            overlay: opt_paint(overlay),
+            sticky: sticky.then_some(true),
+            unbounded_width: unbounded_width.then_some(true),
+            semantics: semantics.map(Semantics::attribute),
+            accessible_name,
+            descendant_key,
+            active_descendant,
+            border_width: opt_dp(border_width),
+            border_color: opt_paint(border_color),
+            elevation: opt_dp(elevation),
+            fill_max_width,
+            fill_max_height,
+            editor: handle.map(|handle| i64::from(handle.token())),
+            media_url: url,
+            media_asset: asset,
+            // The booleans are written every time, so turning one off is a change the
+            // Renderer sees.
+            media_playing: playing,
+            media_muted: muted,
+            media_volume: opt_dp(volume),
+            media_looping: looping,
+            media_rate: opt_dp(rate),
+            media_controls: controls,
+            media_position_interval_ms: position_interval
+                .map(|interval| i64::from(u32::try_from(interval.as_millis()).unwrap_or(u32::MAX))),
+            video_poster: poster.map(i64::from),
+            content_scale: opt_role(content_scale),
+            media_description: description,
+            media_background: plays_in_background.then_some(true),
+            onmediastatechanged: state_listener,
+            onmediaerror: error_listener,
+            {children}
+        }
+    }
+}
+
+/// Sound the platform's own player plays, drawn as the platform's controls unless
+/// `controls` is false, when the node draws nothing of its own. Children are drawn in its box.
+///
+/// `playing` is what the application wants, and the player follows it: the reader pressing
+/// pause in the platform's controls is reported to `on_state_changed`, and the application
+/// says what `playing` is from then on. A [`crate::MediaHandle`] seeks and reads where the
+/// player is.
+#[component]
+pub fn AudioPlayer(
+    #[props(default)] weight: Option<f32>,
+    /// With `false`, `weight` takes up to its share of the room left without stretching a
+    /// shorter child to fill it, as Compose's `weight(w, fill = false)`.
+    #[props(default = true)]
+    weight_fill: bool,
+    #[props(default)] width: Option<f32>,
+    #[props(default)] height: Option<f32>,
+    #[props(default)] padding: Option<f32>,
+    #[props(default)] padding_role: Option<SpaceRole>,
+    #[props(default)] background: Option<Paint>,
+    #[props(default)] shape_role: Option<ShapeRole>,
+    #[props(default)] corner_radius: Option<f32>,
+    #[props(default)] corner_curve: Option<f32>,
+    #[props(default)] size_in: Option<SizeIn>,
+    /// What the application drew behind the node, blurred, desaturated and tinted
+    /// inside its outline. Left out, nothing is sent.
+    #[props(default)]
+    backdrop: Option<Backdrop>,
+    /// A registered brush the node and its children are seen through, as CSS
+    /// `mask-image`: where the brush is clear, so is the node. Left out, nothing is sent.
+    #[props(default)]
+    mask: Option<compose_rust::ui::Mask>,
+    /// Moves the node's size to the size it is laid out at, while its children keep
+    /// theirs and are cut by the moving bounds. Left out, a change of size is at once.
+    #[props(default)]
+    size_motion: Option<compose_rust::ui::SizeMotion>,
+    #[props(default)] aspect_ratio: Option<f32>,
+    #[props(default)] match_height_constraints_first: bool,
+    #[props(default)] min_touch_target: Option<f32>,
+    #[props(default)] overlay: Option<Paint>,
+    #[props(default)] sticky: bool,
+    #[props(default)] unbounded_width: bool,
+    #[props(default)] semantics: Option<Semantics>,
+    #[props(into, default)] accessible_name: Option<String>,
+    #[props(into, default)] descendant_key: Option<String>,
+    #[props(into, default)] active_descendant: Option<String>,
+    #[props(default)] border_width: Option<f32>,
+    #[props(default)] border_color: Option<Paint>,
+    #[props(default)] elevation: Option<f32>,
+    #[props(default)] fill_max_width: bool,
+    #[props(default)] fill_max_height: bool,
+    /// What plays: a URL, or a registered asset.
+    #[props(into)]
+    source: compose_rust::ui::MediaSource,
+    #[props(default)] playing: bool,
+    #[props(default)] muted: bool,
+    /// From 0 to 1. Left out, the player's own volume and nothing is sent.
+    #[props(default)]
+    volume: Option<f32>,
+    #[props(default)] looping: bool,
+    /// How fast it plays, from 0.5 to 2. Left out, normal speed and nothing is sent.
+    #[props(default)]
+    rate: Option<f32>,
+    /// Whether the platform's controls are drawn.
+    #[props(default = true)]
+    controls: bool,
+    /// How often a playing player reports its position to `on_state_changed`. Left out, it
+    /// reports changes of state only.
+    #[props(default)]
+    position_interval: Option<std::time::Duration>,
+    /// What the player is, for a reader who cannot see or hear it.
+    #[props(into, default)]
+    description: Option<String>,
+    /// Whether it keeps playing while the application is not in front.
+    #[props(default)]
+    plays_in_background: bool,
+    /// The handle that seeks this player and keeps its state, position and length.
+    #[props(default)]
+    handle: Option<crate::MediaHandle>,
+    /// Called when the player's state changes, and at `position_interval` while it plays.
+    #[props(default)]
+    on_state_changed: Option<EventHandler<compose_rust::ui::MediaEvent>>,
+    /// Called when the player fails, with why.
+    #[props(default)]
+    on_error: Option<EventHandler<compose_rust::ui::MediaFailure>>,
+    children: Element,
+) -> Element {
+    let (url, asset) = match source {
+        compose_rust::ui::MediaSource::Url(url) => (Some(url), None),
+        compose_rust::ui::MediaSource::Asset(id) => (None, Some(i64::from(id))),
+    };
+    // Out of range or not a number is the player's default, as the Renderer would refuse it.
+    let volume = volume.map(|volume| {
+        if volume.is_finite() {
+            volume.clamp(0.0, 1.0)
+        } else {
+            1.0
+        }
+    });
+    let rate = rate.map(|rate| {
+        if rate.is_finite() {
+            rate.clamp(0.5, 2.0)
+        } else {
+            1.0
+        }
+    });
+    // The handle keeps what the player reports, so it listens whether or not the
+    // application does.
+    let state_listener = (handle.is_some() || on_state_changed.is_some()).then(|| {
+        dioxus_core::ListenerCallback::new(
+            move |event: dioxus_core::Event<compose_rust::ui::MediaEvent>| {
+                let report = *event.data();
+                if let Some(handle) = handle {
+                    handle.read(&report);
+                }
+                if let Some(handler) = on_state_changed {
+                    handler.call(report);
+                }
+            },
+        )
+    });
+    let error_listener = (handle.is_some() || on_error.is_some()).then(|| {
+        dioxus_core::ListenerCallback::new(
+            move |event: dioxus_core::Event<compose_rust::ui::MediaFailure>| {
+                if let Some(handle) = handle {
+                    handle.failed();
+                }
+                if let Some(handler) = on_error {
+                    handler.call((*event.data()).clone());
+                }
+            },
+        )
+    });
+    rsx! {
+        audioplayer {
+            weight: opt_dp(weight.filter(|_| weight_fill)),
+            weight_unfilled: opt_dp(weight.filter(|_| !weight_fill)),
+            width: opt_dp(width),
+            height: opt_dp(height),
+            padding: opt_dp(padding),
+            padding_role: opt_role(padding_role),
+            background: opt_paint(background),
+            shape_role: opt_role(shape_role),
+            corner_radius: opt_dp(corner_radius),
+            corner_curve: opt_dp(corner_curve),
+            size_in: size_in.map(SizeIn::attribute),
+            backdrop: backdrop.map(Backdrop::attribute),
+            mask: mask.map(AttributeValue::any_value),
+            size_motion: size_motion.map(AttributeValue::any_value),
+            aspect_ratio: aspect_ratio_attr(aspect_ratio, match_height_constraints_first),
+            min_touch_target: opt_dp(min_touch_target),
+            overlay: opt_paint(overlay),
+            sticky: sticky.then_some(true),
+            unbounded_width: unbounded_width.then_some(true),
+            semantics: semantics.map(Semantics::attribute),
+            accessible_name,
+            descendant_key,
+            active_descendant,
+            border_width: opt_dp(border_width),
+            border_color: opt_paint(border_color),
+            elevation: opt_dp(elevation),
+            fill_max_width,
+            fill_max_height,
+            editor: handle.map(|handle| i64::from(handle.token())),
+            media_url: url,
+            media_asset: asset,
+            // The booleans are written every time, so turning one off is a change the
+            // Renderer sees.
+            media_playing: playing,
+            media_muted: muted,
+            media_volume: opt_dp(volume),
+            media_looping: looping,
+            media_rate: opt_dp(rate),
+            media_controls: controls,
+            media_position_interval_ms: position_interval
+                .map(|interval| i64::from(u32::try_from(interval.as_millis()).unwrap_or(u32::MAX))),
+            media_description: description,
+            media_background: plays_in_background.then_some(true),
+            onmediastatechanged: state_listener,
+            onmediaerror: error_listener,
+            {children}
+        }
+    }
+}
+
 /// A registered icon, tinted by a role. `Host::register_icon` registers the meaning rather
 /// than a picture, so the same declaration comes out as the icon each design system draws.
 #[component]

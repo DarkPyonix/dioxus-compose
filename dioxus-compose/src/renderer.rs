@@ -192,6 +192,26 @@ const SENT_WHEN_SET: &[PropertyKind] = &[
     PropertyKind::PointerKinds,
     PropertyKind::NestedScrollKinds,
     PropertyKind::TextInputCaret,
+    // A player's source is a URL or an asset, never both, so the one not given is absent.
+    PropertyKind::MediaUrl,
+    PropertyKind::MediaAsset,
+    PropertyKind::MediaVolume,
+    PropertyKind::MediaRate,
+    PropertyKind::MediaPositionIntervalMs,
+    PropertyKind::VideoPoster,
+    PropertyKind::MediaDescription,
+    PropertyKind::MediaBackground,
+    // A web view's source is a URL or a document, and what it is made with is mostly unset.
+    PropertyKind::WebUrl,
+    PropertyKind::WebHtml,
+    PropertyKind::WebBaseUrl,
+    PropertyKind::WebDevTools,
+    PropertyKind::WebProfile,
+    PropertyKind::WebDocumentStartScripts,
+    PropertyKind::WebUserAgentSuffix,
+    PropertyKind::WebSchemes,
+    PropertyKind::WebAllowedOrigins,
+    PropertyKind::WebFileRoot,
     PropertyKind::Cursor,
     PropertyKind::UserSelect,
     PropertyKind::TearOffKey,
@@ -614,7 +634,11 @@ impl ComposeRenderer {
         if !std::mem::take(&mut self.descendants_dirty) {
             return;
         }
-        let active = key_pointer_changes(&self.descendant_keys, &self.active_wanted, &self.active_sent);
+        let active = key_pointer_changes(
+            &self.descendant_keys,
+            &self.active_wanted,
+            &self.active_sent,
+        );
         let side = key_pointer_changes(&self.descendant_keys, &self.side_wanted, &self.side_sent);
         for (changes, property) in [
             (active, PropertyKind::ActiveDescendant),
@@ -758,6 +782,15 @@ impl ComposeRenderer {
             } => {
                 self.batch
                     .insert_snippet(node_id, *base_version, *range, snippet);
+            }
+            EditorRequest::Media {
+                op, position_ms, ..
+            } => {
+                self.write(Mutation::MediaAction {
+                    node_id,
+                    op: *op,
+                    position_ms: *position_ms,
+                });
             }
             EditorRequest::FormatText { format, .. } => {
                 let (op, value, paint) = format.to_command();
@@ -1309,7 +1342,9 @@ impl ComposeRenderer {
                 let AttributeValue::Any(any) = value else {
                     return None;
                 };
-                let motion = any.as_any().downcast_ref::<compose_rust::ui::SizeMotion>()?;
+                let motion = any
+                    .as_any()
+                    .downcast_ref::<compose_rust::ui::SizeMotion>()?;
                 Some(Some((SIZE_MOTION, motion.to_modifier())))
             }
             "press_feedback" => {
@@ -2699,6 +2734,8 @@ fn event_property(name: &str) -> Option<PropertyKind> {
         "paste" | "onpaste" => Some(PropertyKind::OnPaste),
         "nestedscroll" | "onnestedscroll" => Some(PropertyKind::OnNestedScroll),
         "textinput" | "ontextinput" => Some(PropertyKind::OnTextInput),
+        "mediastatechanged" | "onmediastatechanged" => Some(PropertyKind::OnMediaStateChanged),
+        "mediaerror" | "onmediaerror" => Some(PropertyKind::OnMediaError),
         "rangerequest" | "onrangerequest" => Some(PropertyKind::OnRangeRequested),
         "dismiss" | "ondismiss" => Some(PropertyKind::OnDismiss),
         "filesentered" | "onfilesentered" => Some(PropertyKind::OnFilesEntered),
