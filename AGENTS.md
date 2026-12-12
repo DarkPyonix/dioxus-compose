@@ -114,6 +114,12 @@ directly under `docs/`.
    example DioxusLabs/blitz) without the owner's explicit approval, asked through the
    leader first. An upstream bug stays as our own issue, patch and SPEC note until the
    owner approves posting (owner, 2026-12-12).
+10. **Keep external libraries on their latest release, and drop patches they make
+    unneeded.** An upstream fix stays as our local patch. Every external library stays on
+    its latest release; on each upgrade, re-test each patch and delete the ones the new
+    release makes unneeded, in the same pull request. The owner's words, 2026-12-12: "계속
+    패치로 유지하되, 외부 라이브러리 버전은 계속해서 최신 버전으로 업데이트 해서 패치가 필요
+    엇ㅂ어지면 바로 제거해."
 
 ## Where files go
 
