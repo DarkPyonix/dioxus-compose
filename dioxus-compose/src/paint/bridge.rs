@@ -449,6 +449,9 @@ pub struct PlanBridge {
     zoom_sent: Option<f32>,
     /// The size the scroll of a whole-screen page was last given.
     viewport_sent: Option<(f32, f32)>,
+    /// The canvas colour the island root of a whole-screen page was last painted in, and
+    /// `None` while it paints nothing.
+    island_fill: Option<Rgba>,
     nodes: HashMap<PlanKey, Placed>,
     handlers: HashMap<u64, BridgeHandler>,
     /// The plan applied last, or only its revision when it was lent rather than handed over.
@@ -519,6 +522,7 @@ impl PlanBridge {
             zoom: 1.0,
             zoom_sent: None,
             viewport_sent: None,
+            island_fill: None,
             nodes: HashMap::new(),
             handlers: HashMap::new(),
             previous: None,
@@ -716,6 +720,40 @@ impl PlanBridge {
             property: PropertyKind::IslandZoom,
             value: PropertyValue::Float(self.zoom),
         });
+    }
+
+    /// Paints the island root of a whole-screen page in the page's canvas colour, and
+    /// clears it when the page has none.
+    ///
+    /// The window fills the band above its content, the strip beside its own buttons, with
+    /// the colour its root node paints, and with the design system's background when the
+    /// root paints none. The canvas colour is drawn by the page node, two levels below the
+    /// island root, where the window does not look, so a dark page sat under a band in the
+    /// theme's light background. A browser paints the canvas over the whole window, and
+    /// the root carrying the colour gives the band the page's colour in the same way.
+    fn sync_island_fill(&mut self, page: &PlanNode, batch: &mut Batch) {
+        let Some(island) = self.island_node else {
+            return;
+        };
+        let fill = page.modifiers.iter().find_map(|modifier| match modifier {
+            PlanModifier::Background(color) => Some(*color),
+            _ => None,
+        });
+        if fill == self.island_fill {
+            return;
+        }
+        self.island_fill = fill;
+        batch.write(Mutation::SetModifier {
+            node_id: island,
+            index: self.island_fill_slot(),
+            modifier: fill.map_or(Modifier::Empty, literal),
+        });
+    }
+
+    /// The modifier slot the island root's colour is written in: after its fill and the
+    /// size observation when it has one.
+    fn island_fill_slot(&self) -> u16 {
+        if self.island_token.is_some() { 3 } else { 2 }
     }
 
     /// Writes into `batch` what turns the renderer's tree into `plan`: everything on the
@@ -947,6 +985,7 @@ impl PlanBridge {
             }
         }
         self.sync_zoom(viewport, batch);
+        self.sync_island_fill(&plan.root, batch);
         let asked = match &changes_seen {
             Some((revision, moved, kind_changed)) => {
                 Asked::of(clicks, *revision, *moved, kind_changed)
