@@ -109,6 +109,11 @@ directly under `docs/`.
 
    Never tag `develop` or `release`. Tell the leader before the merge into `main`, since
    the merge is what starts a release.
+9. **Outside repositories need the owner's approval.** No issue, comment, pull request or
+   fork on a repository outside the DarkPyonix, thisisthepy and LogitAI organizations (for
+   example DioxusLabs/blitz) without the owner's explicit approval, asked through the
+   leader first. An upstream bug stays as our own issue, patch and SPEC note until the
+   owner approves posting (owner, 2026-12-12).
 
 ## Where files go
 
