@@ -33,6 +33,10 @@ bench = false
 default = ["native-renderer"]
 mock-renderer = ["compose-rust/mock-renderer"]
 native-renderer = ["compose-rust/native-renderer"]
+# The `WebView` component: a web page in the window, in the platform's own web view. Off by
+# default, as it is in compose-rust, because the renderer built with it is a different one
+# and links the platform's web view. Without it the crate has no `WebView` to write.
+webview = ["compose-rust/webview"]
 # Calls the blitz-dom API that scripts/patches/blitz-dom-0.3.0-beta.7/ adds, so `:focus-visible`
 # follows where the focus came from, `resolve` leaves out the layout pass the HTML path
 # lays over with its own, and `@font-face` rules inside a `@media` block that names a

@@ -144,6 +144,16 @@ pub use compose_rust::ui::SemanticsState;
 pub use compose_rust::ui::{Mask, MaskRepeat, MaskSize, SizeMotion};
 // A paste a text field asks about before it makes it.
 pub use compose_rust::PasteRequest;
+// A web view: what it shows, how it is made, its handle, and what it reports.
+#[cfg(feature = "webview")]
+pub use compose_rust::ui::{WebSource, WebViewConfig};
+#[cfg(feature = "webview")]
+pub use compose_rust::web_view::{
+    WebEvent, WebFocusDirection, WebNavigation, WebResourceRequest, WebResourceResponder,
+    WebViewHandle, WebViewUnavailable,
+};
+#[cfg(feature = "webview")]
+pub use widgets::{WebReport, WebView, use_web_view};
 // What a media player plays, reports and fails with.
 pub use compose_rust::schema::{MediaErrorCode, MediaState};
 pub use compose_rust::ui::{MediaEvent, MediaFailure, MediaSource};
@@ -402,6 +412,11 @@ pub mod prelude {
     };
     // A rich text field's handle, and the formatting and document it speaks in.
     pub use crate::{RichTextHandle, use_rich_text};
+    #[cfg(feature = "webview")]
+    pub use crate::{
+        WebFocusDirection, WebNavigation, WebResourceRequest, WebSource, WebView, WebViewConfig,
+        WebViewHandle, WebViewUnavailable, use_web_view,
+    };
     // The media players, their handle, and what they play and report.
     pub use crate::{
         AudioPlayer, MediaErrorCode, MediaEvent, MediaFailure, MediaHandle, MediaSource,
@@ -520,6 +535,33 @@ pub mod elements {
             pub const animated_offset: AttributeDescription = ("animated_offset", None, false);
             pub const tear_off_key: AttributeDescription = ("tear_off_key", None, false);
             pub const onwindowdragover: AttributeDescription = ("onwindowdragover", None, false);
+            #[cfg(feature = "webview")]
+            pub const onwebnavigationstarting: AttributeDescription =
+                ("onwebnavigationstarting", None, false);
+            #[cfg(feature = "webview")]
+            pub const onwebnewwindowrequested: AttributeDescription =
+                ("onwebnewwindowrequested", None, false);
+            #[cfg(feature = "webview")]
+            pub const onwebloadfinished: AttributeDescription = ("onwebloadfinished", None, false);
+            #[cfg(feature = "webview")]
+            pub const onwebtitlechanged: AttributeDescription = ("onwebtitlechanged", None, false);
+            #[cfg(feature = "webview")]
+            pub const onwebmessage: AttributeDescription = ("onwebmessage", None, false);
+            #[cfg(feature = "webview")]
+            pub const onwebresourcerequested: AttributeDescription =
+                ("onwebresourcerequested", None, false);
+            #[cfg(feature = "webview")]
+            pub const onwebresourcecancelled: AttributeDescription =
+                ("onwebresourcecancelled", None, false);
+            #[cfg(feature = "webview")]
+            pub const onwebscriptresult: AttributeDescription = ("onwebscriptresult", None, false);
+            #[cfg(feature = "webview")]
+            pub const onwebfocusleaving: AttributeDescription = ("onwebfocusleaving", None, false);
+            #[cfg(feature = "webview")]
+            pub const onwebprocessgone: AttributeDescription = ("onwebprocessgone", None, false);
+            #[cfg(feature = "webview")]
+            pub const onwebviewunavailable: AttributeDescription =
+                ("onwebviewunavailable", None, false);
             pub const on_window_drag_over: AttributeDescription = ("onwindowdragover", None, false);
             pub const match_parent_size: AttributeDescription = ("match_parent_size", None, false);
             pub const window_drag: AttributeDescription = ("window_drag", None, false);
@@ -966,6 +1008,29 @@ pub mod elements {
     // out as a command rather than a property, and `native_visible` hides it without
     // taking it out of the window.
     element!(nativeview, "NativeView", [handle, native_visible]);
+    // A web page in the platform's own web view. `web_handle` and `web_create_key` are the
+    // Host's own and are never sent: the handle that talks to the page, and a number that
+    // changes when a property read only as the view is made does.
+    #[cfg(feature = "webview")]
+    element!(
+        webview,
+        "WebView",
+        [
+            web_handle,
+            web_create_key,
+            native_visible,
+            web_url,
+            web_html,
+            web_base_url,
+            web_dev_tools,
+            web_profile,
+            web_document_start_scripts,
+            web_user_agent_suffix,
+            web_schemes,
+            web_allowed_origins,
+            web_file_root
+        ]
+    );
     // A platform window in a multi-window application, valid only directly under the root.
     pub mod window {
         use super::AttributeDescription;
@@ -1232,6 +1297,29 @@ pub mod events {
     // A node's size motion came to rest, with the size it settled at in dp. Any node can
     // take it; only one whose size moves, through a `motion` role, ever reports it.
     optional_event!(onmotionfinished, crate::MotionFinished);
+    // What a web view reports, one listener an event. Each is handed the report once.
+    #[cfg(feature = "webview")]
+    optional_event!(onwebnavigationstarting, crate::WebReport);
+    #[cfg(feature = "webview")]
+    optional_event!(onwebnewwindowrequested, crate::WebReport);
+    #[cfg(feature = "webview")]
+    optional_event!(onwebloadfinished, crate::WebReport);
+    #[cfg(feature = "webview")]
+    optional_event!(onwebtitlechanged, crate::WebReport);
+    #[cfg(feature = "webview")]
+    optional_event!(onwebmessage, crate::WebReport);
+    #[cfg(feature = "webview")]
+    optional_event!(onwebresourcerequested, crate::WebReport);
+    #[cfg(feature = "webview")]
+    optional_event!(onwebresourcecancelled, crate::WebReport);
+    #[cfg(feature = "webview")]
+    optional_event!(onwebscriptresult, crate::WebReport);
+    #[cfg(feature = "webview")]
+    optional_event!(onwebfocusleaving, crate::WebReport);
+    #[cfg(feature = "webview")]
+    optional_event!(onwebprocessgone, crate::WebReport);
+    #[cfg(feature = "webview")]
+    optional_event!(onwebviewunavailable, crate::WebReport);
     // A native view took the keyboard focus (true) or lost it.
     optional_event!(onnativeviewfocus, bool);
     // A request to go back that no open overlay and no focused control took, heard by a

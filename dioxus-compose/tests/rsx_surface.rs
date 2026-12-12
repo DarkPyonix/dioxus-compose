@@ -142,6 +142,73 @@ const TWO_SELECTIONS: [u8; 32] = [
 ];
 
 /// Every element the prelude exports, once, with its main properties and handlers.
+/// The web view of `surface()`. Without the `webview` feature the crate has no `WebView`
+/// to write, and the checks below leave the web view's widget and properties out.
+#[cfg(feature = "webview")]
+fn web_part() -> Element {
+    let web = use_web_view();
+    rsx! {
+        WebView {
+            source: WebSource::html_with_base("<p>hello</p>", "https://example.com/"),
+            width: 320.0,
+            height: 200.0,
+            visible: false,
+            handle: web,
+            config: WebViewConfig {
+                dev_tools: true,
+                profile: Some("mail".to_owned()),
+                document_start_scripts: vec!["window.a = 1".to_owned()],
+                user_agent_suffix: Some("Inbox/1".to_owned()),
+                schemes: vec!["app".to_owned()],
+                allowed_origins: vec!["https://example.com".to_owned()],
+                file_root: Some(std::path::PathBuf::from("/srv/pages")),
+            },
+            on_navigation_starting: move |navigation: WebNavigation| {
+                navigation.consume();
+                fired(format!("WebView.on_navigation_starting({},{})", navigation.url(), navigation.user_initiated()))
+            },
+            on_new_window_requested: move |(url, asked): (String, bool)| {
+                fired(format!("WebView.on_new_window_requested({url},{asked})"))
+            },
+            on_load_finished: move |(url, loaded): (String, bool)| {
+                fired(format!("WebView.on_load_finished({url},{loaded})"))
+            },
+            on_title_changed: move |title: String| fired(format!("WebView.on_title_changed({title})")),
+            on_message: move |json: String| fired(format!("WebView.on_message({json})")),
+            on_resource_requested: move |request: WebResourceRequest| {
+                fired(format!("WebView.on_resource_requested({} {})", request.method, request.url));
+                request.responder.answer(200, "text/plain", &[], b"ok".to_vec());
+            },
+            on_resource_cancelled: move |request: u32| {
+                fired(format!("WebView.on_resource_cancelled({request})"))
+            },
+            on_script_result: move |(request, result): (u32, Result<String, String>)| {
+                fired(format!("WebView.on_script_result({request},{result:?})"))
+            },
+            on_focus_leaving: move |direction: WebFocusDirection| {
+                fired(format!("WebView.on_focus_leaving({direction:?})"))
+            },
+            on_focus_change: move |focused: bool| fired(format!("WebView.on_focus_change({focused})")),
+            on_process_gone: move |reason: String| fired(format!("WebView.on_process_gone({reason})")),
+            on_unavailable: move |unavailable: WebViewUnavailable| {
+                fired(format!("WebView.on_unavailable({})", unavailable.reason()))
+            },
+            Text { text: "No web view here" }
+        }
+    }
+}
+
+#[cfg(not(feature = "webview"))]
+fn web_part() -> Element {
+    rsx! {}
+}
+
+/// Whether a widget or a property of the schema belongs to the web view, which only a
+/// build with the `webview` feature can write.
+fn web_only(name: &str) -> bool {
+    !cfg!(feature = "webview") && (name.starts_with("Web") || name.starts_with("OnWeb"))
+}
+
 fn surface() -> Element {
     let (text, spans) = spans();
     let rich = use_rich_text();
@@ -383,6 +450,7 @@ fn surface() -> Element {
                             change.viewport_height_px
                         )),
                         Image { asset_id: 7, width: 64.0, height: 64.0, content_scale: ContentScale::Crop, playback: dioxus_compose::schema::ImagePlayback::Once }
+                        {web_part()}
                         VideoPlayer {
                             source: "https://example.com/film.mp4",
                             playing: true,
@@ -1517,7 +1585,7 @@ fn fr15_every_widget_in_the_schema_has_an_rsx_element() {
     let created: BTreeSet<u16> = wire.nodes.values().map(|node| node.kind as u16).collect();
     let missing: Vec<String> = WIDGET_SCHEMA
         .iter()
-        .filter(|widget| !created.contains(&widget.tag))
+        .filter(|widget| !created.contains(&widget.tag) && !web_only(widget.name))
         .map(|widget| format!("{} (tag {})", widget.name, widget.tag))
         .collect();
     assert!(
@@ -1577,7 +1645,7 @@ fn fr15_every_property_in_the_schema_is_reachable_from_rsx() {
         .collect();
     let missing: Vec<String> = PROPERTY_SCHEMA
         .iter()
-        .filter(|property| !sent.contains(&property.tag))
+        .filter(|property| !sent.contains(&property.tag) && !web_only(property.name))
         .map(|property| format!("{} (tag {})", property.name, property.tag))
         .collect();
     assert!(

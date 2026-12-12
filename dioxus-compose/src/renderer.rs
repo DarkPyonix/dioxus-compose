@@ -374,6 +374,12 @@ pub struct ComposeRenderer {
     /// The platform view last handed to each `NativeView` node. The view goes out as a
     /// command rather than a property, so it is written only when it changed.
     native_views: HashMap<u32, u64>,
+    /// The handle bound to each `WebView` node, so it is told when the node leaves.
+    #[cfg(feature = "webview")]
+    web_handles: HashMap<u32, compose_rust::web_view::WebViewHandle>,
+    /// The number each `WebView` node's create-only properties were last written under.
+    #[cfg(feature = "webview")]
+    web_create_keys: HashMap<u32, i64>,
     /// The elements whose `pointer_kinds` is not empty. A pointer handler is announced to
     /// the Renderer only for these, so a node that names no kinds takes no pointer input.
     pointer_on: HashSet<usize>,
@@ -570,6 +576,10 @@ impl ComposeRenderer {
             // Empty for a screen without an editor handle, which allocates nothing.
             editors: HashMap::new(),
             native_views: HashMap::new(),
+            #[cfg(feature = "webview")]
+            web_handles: HashMap::new(),
+            #[cfg(feature = "webview")]
+            web_create_keys: HashMap::new(),
             pointer_on: HashSet::new(),
             pointer_announced: HashSet::new(),
             sent_when_set: HashSet::new(),
@@ -2210,6 +2220,13 @@ impl ComposeRenderer {
             self.editors.retain(|_, node| *node != node_id);
         }
         self.native_views.remove(&node_id);
+        #[cfg(feature = "webview")]
+        {
+            if let Some(handle) = self.web_handles.remove(&node_id) {
+                handle.unbind();
+            }
+            self.web_create_keys.remove(&node_id);
+        }
         for slot in self.children.remove(&node_id).unwrap_or_default() {
             match slot {
                 Slot::Node(child) => self.forget(child),
@@ -2458,6 +2475,44 @@ impl WriteMutations for ComposeRenderer {
                     && let Ok(token) = u32::try_from(*token)
                 {
                     self.editors.insert(token, node_id);
+                }
+                return;
+            }
+            // The handle that talks to a `WebView`'s page, the Host's own and never sent.
+            // Taking it away, or the node, leaves the handle asking nothing.
+            #[cfg(feature = "webview")]
+            if name == "web_handle" {
+                let given = match value {
+                    AttributeValue::Any(any) => any
+                        .as_any()
+                        .downcast_ref::<compose_rust::web_view::WebViewHandle>()
+                        .cloned(),
+                    _ => None,
+                };
+                let previous = match &given {
+                    Some(handle) => {
+                        handle.bind(node_id);
+                        self.web_handles.insert(node_id, handle.clone())
+                    }
+                    None => self.web_handles.remove(&node_id),
+                };
+                if let Some(previous) = previous
+                    && Some(&previous) != given.as_ref()
+                {
+                    previous.unbind();
+                }
+                return;
+            }
+            // What a `WebView` is made with, as one number, never sent. The Renderer makes
+            // the view again when one of those properties changes and the page loses its
+            // state, so the first change on a node is said out loud.
+            #[cfg(feature = "webview")]
+            if name == "web_create_key" {
+                if let AttributeValue::Int(key) = value
+                    && let Some(previous) = self.web_create_keys.insert(node_id, *key)
+                    && previous != *key
+                {
+                    compose_rust::web_view::note_create_only_change(node_id);
                 }
                 return;
             }
@@ -2730,6 +2785,25 @@ fn event_property(name: &str) -> Option<PropertyKind> {
         "editgroupresult" | "oneditgroupresult" => Some(PropertyKind::OnEditGroupResult),
         "motionfinished" | "onmotionfinished" => Some(PropertyKind::OnMotionFinished),
         "nativeviewfocus" | "onnativeviewfocus" => Some(PropertyKind::OnNativeViewFocus),
+        "webnavigationstarting" | "onwebnavigationstarting" => {
+            Some(PropertyKind::OnWebNavigationStarting)
+        }
+        "webnewwindowrequested" | "onwebnewwindowrequested" => {
+            Some(PropertyKind::OnWebNewWindowRequested)
+        }
+        "webloadfinished" | "onwebloadfinished" => Some(PropertyKind::OnWebLoadFinished),
+        "webtitlechanged" | "onwebtitlechanged" => Some(PropertyKind::OnWebTitleChanged),
+        "webmessage" | "onwebmessage" => Some(PropertyKind::OnWebMessage),
+        "webresourcerequested" | "onwebresourcerequested" => {
+            Some(PropertyKind::OnWebResourceRequested)
+        }
+        "webresourcecancelled" | "onwebresourcecancelled" => {
+            Some(PropertyKind::OnWebResourceCancelled)
+        }
+        "webscriptresult" | "onwebscriptresult" => Some(PropertyKind::OnWebScriptResult),
+        "webfocusleaving" | "onwebfocusleaving" => Some(PropertyKind::OnWebFocusLeaving),
+        "webprocessgone" | "onwebprocessgone" => Some(PropertyKind::OnWebProcessGone),
+        "webviewunavailable" | "onwebviewunavailable" => Some(PropertyKind::OnWebViewUnavailable),
         "backrequested" | "onbackrequested" => Some(PropertyKind::OnBackRequested),
         "paste" | "onpaste" => Some(PropertyKind::OnPaste),
         "nestedscroll" | "onnestedscroll" => Some(PropertyKind::OnNestedScroll),

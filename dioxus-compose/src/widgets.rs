@@ -4652,6 +4652,284 @@ pub fn AudioPlayer(
     }
 }
 
+/// What a `WebView` reported, handed to the listener for that report. The report is taken
+/// out once, because a page's request comes with the one responder that answers it.
+#[cfg(feature = "webview")]
+pub struct WebReport(std::cell::RefCell<Option<compose_rust::web_view::WebEvent>>);
+
+#[cfg(feature = "webview")]
+impl WebReport {
+    pub(crate) fn new(event: compose_rust::web_view::WebEvent) -> Self {
+        Self(std::cell::RefCell::new(Some(event)))
+    }
+
+    /// The report, the first time it is asked for.
+    pub fn take(&self) -> Option<compose_rust::web_view::WebEvent> {
+        self.0.borrow_mut().take()
+    }
+}
+
+/// A handle to the web view this component draws, the same one on every render.
+#[cfg(feature = "webview")]
+pub fn use_web_view() -> compose_rust::web_view::WebViewHandle {
+    dioxus_core::use_hook(compose_rust::web_view::WebViewHandle::new)
+}
+
+#[cfg(feature = "webview")]
+fn web_listener(
+    listens: bool,
+    hear: impl Fn(compose_rust::web_view::WebEvent) + 'static,
+) -> Option<dioxus_core::ListenerCallback<WebReport>> {
+    listens.then(|| {
+        dioxus_core::ListenerCallback::new(move |event: dioxus_core::Event<WebReport>| {
+            if let Some(report) = event.data().take() {
+                hear(report);
+            }
+        })
+    })
+}
+
+#[cfg(feature = "webview")]
+fn web_string_list(items: &[String]) -> Option<AttributeValue> {
+    if items.is_empty() {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    compose_rust::protocol::encode_string_list(items, &mut bytes);
+    Some(AttributeValue::any_value(crate::renderer::PropertyBytes(
+        bytes,
+    )))
+}
+
+/// A web page in the window, in the platform's own web view. Behind the `webview` feature.
+///
+/// The node has no size of its own. Its children are what is drawn where the platform has
+/// no web view, when `on_unavailable` says so. What `config` holds is read as the view is
+/// made: changing it makes the view again, and the page loses its state. A
+/// [`WebViewHandle`](compose_rust::web_view::WebViewHandle) from [`use_web_view`] posts
+/// messages to the page, runs scripts in it and moves through its history.
+#[cfg(feature = "webview")]
+#[component]
+pub fn WebView(
+    #[props(default)] weight: Option<f32>,
+    /// With `false`, `weight` takes up to its share of the room left without stretching a
+    /// shorter child to fill it, as Compose's `weight(w, fill = false)`.
+    #[props(default = true)]
+    weight_fill: bool,
+    #[props(default)] width: Option<f32>,
+    #[props(default)] height: Option<f32>,
+    #[props(default)] padding: Option<f32>,
+    #[props(default)] padding_role: Option<SpaceRole>,
+    #[props(default)] background: Option<Paint>,
+    #[props(default)] shape_role: Option<ShapeRole>,
+    #[props(default)] corner_radius: Option<f32>,
+    #[props(default)] corner_curve: Option<f32>,
+    #[props(default)] size_in: Option<SizeIn>,
+    /// What the application drew behind the node, blurred, desaturated and tinted
+    /// inside its outline. Left out, nothing is sent.
+    #[props(default)]
+    backdrop: Option<Backdrop>,
+    /// A registered brush the node and its children are seen through, as CSS
+    /// `mask-image`: where the brush is clear, so is the node. Left out, nothing is sent.
+    #[props(default)]
+    mask: Option<compose_rust::ui::Mask>,
+    /// Moves the node's size to the size it is laid out at, while its children keep
+    /// theirs and are cut by the moving bounds. Left out, a change of size is at once.
+    #[props(default)]
+    size_motion: Option<compose_rust::ui::SizeMotion>,
+    #[props(default)] aspect_ratio: Option<f32>,
+    #[props(default)] match_height_constraints_first: bool,
+    #[props(default)] min_touch_target: Option<f32>,
+    #[props(default)] overlay: Option<Paint>,
+    #[props(default)] sticky: bool,
+    #[props(default)] unbounded_width: bool,
+    #[props(default)] semantics: Option<Semantics>,
+    #[props(into, default)] accessible_name: Option<String>,
+    #[props(into, default)] descendant_key: Option<String>,
+    #[props(into, default)] active_descendant: Option<String>,
+    #[props(default)] border_width: Option<f32>,
+    #[props(default)] border_color: Option<Paint>,
+    #[props(default)] elevation: Option<f32>,
+    #[props(default)] fill_max_width: bool,
+    #[props(default)] fill_max_height: bool,
+    /// What the view shows: a URL, or a document given as text.
+    #[props(into)]
+    source: compose_rust::ui::WebSource,
+    /// Whether the view shows. A hidden view keeps its page.
+    #[props(default = true)]
+    visible: bool,
+    #[props(default)] handle: Option<compose_rust::web_view::WebViewHandle>,
+    #[props(default)] config: compose_rust::ui::WebViewConfig,
+    /// Called before the page goes to another address. Consuming the navigation stops it.
+    #[props(default)]
+    on_navigation_starting: Option<EventHandler<compose_rust::web_view::WebNavigation>>,
+    /// Called when the page asks for a new window, with the address and whether the
+    /// reader asked. No window is opened: the application decides what the request means.
+    #[props(default)]
+    on_new_window_requested: Option<EventHandler<(String, bool)>>,
+    /// Called when a page finished loading, with its address and whether it loaded.
+    #[props(default)]
+    on_load_finished: Option<EventHandler<(String, bool)>>,
+    #[props(default)] on_title_changed: Option<EventHandler<String>>,
+    /// Called with the JSON text the page posted to the application.
+    #[props(default)]
+    on_message: Option<EventHandler<String>>,
+    /// Called when the page asks for something under one of `config.schemes`. The request
+    /// carries the responder that answers it; dropping it unanswered fails the request.
+    #[props(default)]
+    on_resource_requested: Option<EventHandler<compose_rust::web_view::WebResourceRequest>>,
+    /// Called with the number of a request the page gave up on.
+    #[props(default)]
+    on_resource_cancelled: Option<EventHandler<u32>>,
+    /// Called with the number `evaluate_javascript` returned and what the script gave,
+    /// as JSON text, or why it failed.
+    #[props(default)]
+    on_script_result: Option<EventHandler<(u32, Result<String, String>)>>,
+    /// Called when the keyboard focus walks out of the page with Tab, with which way.
+    #[props(default)]
+    on_focus_leaving: Option<EventHandler<compose_rust::web_view::WebFocusDirection>>,
+    /// Called when the view takes the keyboard focus (true) or loses it.
+    #[props(default)]
+    on_focus_change: Option<EventHandler<bool>>,
+    /// Called when the page's process ended, with why.
+    #[props(default)]
+    on_process_gone: Option<EventHandler<String>>,
+    /// Called when no web view can be made here, with why. The children are drawn then.
+    #[props(default)]
+    on_unavailable: Option<EventHandler<compose_rust::web_view::WebViewUnavailable>>,
+    children: Element,
+) -> Element {
+    use compose_rust::ui::WebSource;
+    use compose_rust::web_view::WebEvent;
+    use std::hash::{Hash, Hasher};
+
+    let (url, html, base_url) = match source {
+        WebSource::Url(url) => (Some(url), None, None),
+        WebSource::Html { html, base_url } => (None, Some(html), base_url),
+    };
+    // The Renderer cannot see the Rust profile, so the Host decides: a release build never
+    // opens the page's developer tools.
+    let dev_tools = cfg!(debug_assertions) && config.dev_tools;
+    let create_key = {
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        dev_tools.hash(&mut hasher);
+        config.profile.hash(&mut hasher);
+        config.document_start_scripts.hash(&mut hasher);
+        config.user_agent_suffix.hash(&mut hasher);
+        config.schemes.hash(&mut hasher);
+        config.allowed_origins.hash(&mut hasher);
+        config.file_root.hash(&mut hasher);
+        hasher.finish() as i64
+    };
+    // Heard whenever requests are answered, so the Host knows which requests the page let
+    // go of and drops their answers, with or without the application listening.
+    let hears_cancelled = on_resource_requested.is_some() || on_resource_cancelled.is_some();
+    rsx! {
+        webview {
+            weight: opt_dp(weight.filter(|_| weight_fill)),
+            weight_unfilled: opt_dp(weight.filter(|_| !weight_fill)),
+            width: opt_dp(width),
+            height: opt_dp(height),
+            padding: opt_dp(padding),
+            padding_role: opt_role(padding_role),
+            background: opt_paint(background),
+            shape_role: opt_role(shape_role),
+            corner_radius: opt_dp(corner_radius),
+            corner_curve: opt_dp(corner_curve),
+            size_in: size_in.map(SizeIn::attribute),
+            backdrop: backdrop.map(Backdrop::attribute),
+            mask: mask.map(AttributeValue::any_value),
+            size_motion: size_motion.map(AttributeValue::any_value),
+            aspect_ratio: aspect_ratio_attr(aspect_ratio, match_height_constraints_first),
+            min_touch_target: opt_dp(min_touch_target),
+            overlay: opt_paint(overlay),
+            sticky: sticky.then_some(true),
+            unbounded_width: unbounded_width.then_some(true),
+            semantics: semantics.map(Semantics::attribute),
+            accessible_name,
+            descendant_key,
+            active_descendant,
+            border_width: opt_dp(border_width),
+            border_color: opt_paint(border_color),
+            elevation: opt_dp(elevation),
+            fill_max_width,
+            fill_max_height,
+            web_handle: handle.map(AttributeValue::any_value),
+            web_create_key: create_key,
+            native_visible: (!visible).then_some(false),
+            web_url: url,
+            web_html: html,
+            web_base_url: base_url,
+            web_dev_tools: dev_tools.then_some(true),
+            web_profile: config.profile.clone().filter(|name| !name.is_empty()),
+            web_document_start_scripts: web_string_list(&config.document_start_scripts),
+            web_user_agent_suffix: config.user_agent_suffix.clone(),
+            web_schemes: web_string_list(&config.schemes),
+            web_allowed_origins: web_string_list(&config.allowed_origins),
+            web_file_root: config.file_root.as_ref().map(|root| root.to_string_lossy().into_owned()),
+            onwebnavigationstarting: web_listener(on_navigation_starting.is_some(), move |event| {
+                if let (WebEvent::Navigation(navigation), Some(handler)) = (event, on_navigation_starting) {
+                    handler.call(navigation);
+                }
+            }),
+            onwebnewwindowrequested: web_listener(on_new_window_requested.is_some(), move |event| {
+                if let (WebEvent::NewWindow { url, user_initiated }, Some(handler)) =
+                    (event, on_new_window_requested)
+                {
+                    handler.call((url, user_initiated));
+                }
+            }),
+            onwebloadfinished: web_listener(on_load_finished.is_some(), move |event| {
+                if let (WebEvent::LoadFinished { url, success }, Some(handler)) = (event, on_load_finished) {
+                    handler.call((url, success));
+                }
+            }),
+            onwebtitlechanged: web_listener(on_title_changed.is_some(), move |event| {
+                if let (WebEvent::Title(title), Some(handler)) = (event, on_title_changed) {
+                    handler.call(title);
+                }
+            }),
+            onwebmessage: web_listener(on_message.is_some(), move |event| {
+                if let (WebEvent::Message(json), Some(handler)) = (event, on_message) {
+                    handler.call(json);
+                }
+            }),
+            onwebresourcerequested: web_listener(on_resource_requested.is_some(), move |event| {
+                if let (WebEvent::Resource(request), Some(handler)) = (event, on_resource_requested) {
+                    handler.call(request);
+                }
+            }),
+            onwebresourcecancelled: web_listener(hears_cancelled, move |event| {
+                if let (WebEvent::Cancelled(request), Some(handler)) = (event, on_resource_cancelled) {
+                    handler.call(request);
+                }
+            }),
+            onwebscriptresult: web_listener(on_script_result.is_some(), move |event| {
+                if let (WebEvent::ScriptResult(request, result), Some(handler)) = (event, on_script_result) {
+                    handler.call((request, result));
+                }
+            }),
+            onwebfocusleaving: web_listener(on_focus_leaving.is_some(), move |event| {
+                if let (WebEvent::FocusLeaving(direction), Some(handler)) = (event, on_focus_leaving) {
+                    handler.call(direction);
+                }
+            }),
+            onwebprocessgone: web_listener(on_process_gone.is_some(), move |event| {
+                if let (WebEvent::ProcessGone(reason), Some(handler)) = (event, on_process_gone) {
+                    handler.call(reason);
+                }
+            }),
+            onwebviewunavailable: web_listener(on_unavailable.is_some(), move |event| {
+                if let (WebEvent::Unavailable(unavailable), Some(handler)) = (event, on_unavailable) {
+                    handler.call(unavailable);
+                }
+            }),
+            onnativeviewfocus: optional_listener(on_focus_change, |focused: &bool| *focused),
+            {children}
+        }
+    }
+}
+
 /// A registered icon, tinted by a role. `Host::register_icon` registers the meaning rather
 /// than a picture, so the same declaration comes out as the icon each design system draws.
 #[component]

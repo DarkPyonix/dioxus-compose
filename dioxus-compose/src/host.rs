@@ -259,6 +259,8 @@ pub(crate) fn deliver_event(
     let mut back_request = None;
     let mut paste_request = None;
     let mut nested_scroll = None;
+    #[cfg(feature = "webview")]
+    let mut web_navigation = None;
     // A press on a link run arrives as a click on the handler the run was given, and
     // reaches the `Text`'s link listener with the value the application named it by.
     let link = renderer.link_value(event.handler_id);
@@ -331,6 +333,24 @@ pub(crate) fn deliver_event(
             );
             pointer_event = Some(value.clone());
             Event::new(Rc::new(value), true).into_any()
+        }
+        // What a web view reports, to the listener for that report on its node. The
+        // listener takes the report out, so a request's responder has one owner. A
+        // navigation about to start answers with whether the application consumed it.
+        #[cfg(feature = "webview")]
+        EventPayload::WebText { .. } | EventPayload::WebResourceRequest { .. } => {
+            if !name.trim_start_matches("on").starts_with("web") {
+                return Err(ProtocolError::InvalidValueKind(0));
+            }
+            let Some(value) =
+                compose_rust::web_view::WebEvent::from_payload(node_id, &event.payload)
+            else {
+                return Err(ProtocolError::InvalidValueKind(0));
+            };
+            if let compose_rust::web_view::WebEvent::Navigation(navigation) = &value {
+                web_navigation = Some(navigation.clone());
+            }
+            Event::new(Rc::new(crate::WebReport::new(value)), false).into_any()
         }
         // What a media player says of itself: a change of state, or where it is while it
         // plays. Both go to the one handler, which can tell them apart.
@@ -745,6 +765,10 @@ pub(crate) fn deliver_event(
     // A nested scroll step answers with how much was taken, not with whether it was.
     if let Some(step) = nested_scroll {
         return Ok(nested_scroll_answer(step.consumed()));
+    }
+    #[cfg(feature = "webview")]
+    if let Some(navigation) = web_navigation {
+        return Ok(i64::from(navigation.consumed()));
     }
     Ok(i64::from(
         key_event.is_some_and(|event| event.consumed())
