@@ -394,11 +394,16 @@ pub(crate) fn deliver_event(
             line,
             column,
             phase,
+            modifiers,
+            x_dp,
+            y_dp,
         } => Event::new(
             Rc::new(CodeHover {
                 decoration: (decoration != 0).then_some(decoration),
                 position: Position::new(line, column),
                 phase,
+                modifiers: compose_rust::Modifiers::from_bits(modifiers),
+                pointer: (x_dp, y_dp),
             }),
             true,
         )

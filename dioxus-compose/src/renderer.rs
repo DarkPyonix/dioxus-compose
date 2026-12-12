@@ -334,9 +334,9 @@ pub struct ComposeRenderer {
     /// The properties in `SENT_WHEN_SET` each node was given a value for, so one that was
     /// never set is never cleared and an unset one costs no record.
     sent_when_set: HashSet<(u32, u16)>,
-    /// The animated attributes each node has already been given a value for. The first
-    /// value is where the node starts; every later one is a change to animate.
-    animated: std::collections::HashSet<(u32, &'static str)>,
+    /// The value each node's animated attributes were last given. The first value is where
+    /// the node starts; every later one is a change to animate from the one before it.
+    animated: std::collections::HashMap<(u32, &'static str), compose_rust::KeyframeValue>,
     next_animation_id: u32,
     /// The `Window` nodes currently alive in this tree.
     windows: HashSet<u32>,
@@ -523,7 +523,7 @@ impl ComposeRenderer {
             pointer_on: HashSet::new(),
             pointer_announced: HashSet::new(),
             sent_when_set: HashSet::new(),
-            animated: std::collections::HashSet::new(),
+            animated: std::collections::HashMap::new(),
             next_animation_id: 1,
             windows: HashSet::new(),
             forgotten_windows: Vec::new(),
@@ -1102,16 +1102,19 @@ impl ComposeRenderer {
                     };
                 // A node that appears with a starting value plays from it to the target; a
                 // later change plays from whatever is on screen.
-                let first = self.animated.insert((node_id, name));
-                if !first || from.is_some() {
+                // The value before this one is where the transition starts when nothing is
+                // playing on the node, so the last target is kept for the next change.
+                let before = self.animated.insert((node_id, name), to.clone());
+                let first = before.is_none();
+                if let Some(start) = before.or(from) {
                     let animation_id = self.next_animation_id;
                     self.next_animation_id = self.next_animation_id.wrapping_add(1).max(1);
                     let mut animation =
-                        compose_rust::transition(node_id, animation_id, property, to, spec);
-                    if let (true, Some(from)) = (first, from) {
-                        let start = &mut animation.keyframes.to_mut()[0];
-                        start.value = from;
-                        start.from_presented = false;
+                        compose_rust::transition(node_id, animation_id, property, start, to, spec);
+                    if first {
+                        // Nothing is on screen yet to carry on from: the node appears at
+                        // its starting value.
+                        animation.keyframes.to_mut()[0].from_presented = false;
                     }
                     if watch != 0 {
                         animation.events = compose_rust::AnimationEvents::END;
