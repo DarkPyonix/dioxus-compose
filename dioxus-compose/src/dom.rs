@@ -3036,12 +3036,24 @@ impl HasAnimationData for AnimationEventData {
 /// `dioxus-html` gives a page no accessors on its `TransitionData`, so a page reads these
 /// by downcasting the event's data to this type:
 ///
-/// ```ignore
-/// ontransitionend: move |evt| {
-///     if let Some(data) = evt.data().downcast::<TransitionEventData>() {
-///         let (property, seconds) = (data.property_name(), data.elapsed_time());
+/// ```
+/// use dioxus_compose::html::prelude::*;
+///
+/// fn page() -> Element {
+///     rsx! {
+///         div {
+///             style: "transition: opacity 0.2s",
+///             ontransitionend: move |evt| {
+///                 if let Some(data) = evt.data().downcast::<TransitionEventData>() {
+///                     let (property, seconds) = (data.property_name(), data.elapsed_time());
+///                     println!("{property} ran for {seconds}s");
+///                 }
+///             },
+///         }
 ///     }
 /// }
+/// # let mut dom = HtmlDom::new(page);
+/// # dom.layout(800.0, 600.0, 1.0);
 /// ```
 ///
 /// [`transition`](crate::html::transition) does the downcast. It returns `None` for an

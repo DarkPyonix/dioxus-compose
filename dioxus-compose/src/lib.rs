@@ -248,8 +248,15 @@ pub use host::web_start as __web_start;
 /// root component is registered from `JNI_OnLoad`, which the generated shims reach through
 /// the symbol this macro defines.
 ///
-/// ```ignore
+/// ```
+/// use dioxus_compose::prelude::*;
+///
+/// fn app() -> Element {
+///     rsx! { Text { text: "Hello" } }
+/// }
+///
 /// dioxus_compose::android_main!(app);
+/// # fn main() {}
 /// ```
 ///
 /// The export exists only in a build for Android. Anywhere else nothing calls it, and an
@@ -281,8 +288,15 @@ macro_rules! android_main {
 /// at load time; a browser refuses to instantiate a module whose imports are not all
 /// supplied, so the entry point is defined where the root component is.
 ///
-/// ```ignore
+/// ```
+/// use dioxus_compose::prelude::*;
+///
+/// fn app() -> Element {
+///     rsx! { Text { text: "Hello" } }
+/// }
+///
 /// dioxus_compose::web_main!(app);
+/// # fn main() {}
 /// ```
 #[macro_export]
 macro_rules! web_main {

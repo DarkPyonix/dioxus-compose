@@ -190,15 +190,26 @@ struct State {
 
 /// Shows `children` while `visible` is true, and plays `enter` and `exit` as it changes.
 ///
-/// ```ignore
-/// rsx! {
-///     AnimatedVisibility {
-///         visible: open(),
-///         enter: Enter::fade().and(Enter::expand_vertically()),
-///         exit: Exit::fade().and(Exit::shrink_vertically()),
-///         ToolCallGroup {}
+/// ```
+/// use dioxus_compose::prelude::*;
+///
+/// fn reply() -> Element {
+///     let open = use_signal(|| true);
+///     rsx! {
+///         AnimatedVisibility {
+///             visible: open(),
+///             enter: Enter::fade().and(Enter::expand_vertically()),
+///             exit: Exit::fade().and(Exit::shrink_vertically()),
+///             ToolCallGroup {}
+///         }
 ///     }
 /// }
+///
+/// #[component]
+/// fn ToolCallGroup() -> Element {
+///     rsx! { Text { text: "Read 3 files" } }
+/// }
+/// # dioxus_compose::Host::new(reply).rebuild().unwrap();
 /// ```
 ///
 /// The fade and the slide are played by the Renderer as animations of the child's opacity

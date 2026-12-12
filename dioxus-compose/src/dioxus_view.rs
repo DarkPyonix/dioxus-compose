@@ -160,12 +160,25 @@ fn release(id: u32) {
 /// that `modifier` sizes; give it `fill_max_size()` to fill a window. The composition has
 /// to be launched with [`composition_runtime`].
 ///
-/// ```ignore
+/// ```no_run
+/// use compose_rust::runtime::{Composable, mutable_state_of, remember};
+/// use compose_rust::ui::{Modifier, Window};
+/// use dioxus_compose::{DioxusView, composition_runtime};
+///
+/// mod editor {
+///     use dioxus_compose::prelude::*;
+///
+///     pub fn root() -> Element {
+///         rsx! { Text { text: "Editor" } }
+///     }
+/// }
+///
 /// #[Composable]
 /// fn shell() {
+///     let editor_open = remember(|| mutable_state_of(true));
 ///     if editor_open.get() {
 ///         Window!(move || editor_open.set(false), title = "Editor", {
-///             DioxusView(editor_root, Modifier.fill_max_size());
+///             DioxusView(editor::root, Modifier.fill_max_width().fill_max_height());
 ///         });
 ///     }
 /// }
@@ -173,9 +186,12 @@ fn release(id: u32) {
 /// fn main() {
 ///     compose_rust::LaunchBuilder::new()
 ///         .windows()
-///         .launch_runtime(dioxus_compose::composition_runtime(shell));
+///         .launch_runtime(composition_runtime(shell));
 /// }
 /// ```
+///
+/// (`no_run`: `launch_runtime` starts the renderer's event loop and returns only when the
+/// last window closes, so the example is compiled and not run.)
 #[Composable]
 pub fn DioxusView(app: fn() -> Element, modifier: Modifier) {
     let size = compose_rust::runtime::remember_node_size();

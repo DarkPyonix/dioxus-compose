@@ -372,19 +372,39 @@ struct WidgetState<P> {
 /// margins, `position`). Its size is the one the renderer measures for the tree, unless
 /// `style` gives a `width` or a `height`.
 ///
-/// ```ignore
-/// #[component]
-/// fn Editor(path: String) -> Element {
-///     rsx! { Text { text: "{path}" } }
-/// }
+/// ```
+/// mod widgets {
+///     use dioxus_compose::prelude::*;
 ///
-/// rsx! {
-///     div { onclick: move |_| clicks += 1,
-///         "Name: "
-///         WidgetView { app: name_field, style: "display: inline-block" }
-///         WidgetView { app: Editor, props: EditorProps { path: path() } }
+///     pub fn name_field() -> Element {
+///         rsx! { TextField { placeholder: "Name" } }
+///     }
+///
+///     #[component]
+///     pub fn Editor(path: String) -> Element {
+///         rsx! { Text { text: "{path}" } }
 ///     }
 /// }
+///
+/// mod page {
+///     use super::widgets::{Editor, EditorProps, name_field};
+///     use dioxus_compose::html::prelude::*;
+///     use dioxus_hooks::use_signal;
+///
+///     pub fn app() -> Element {
+///         let mut clicks = use_signal(|| 0_u32);
+///         let path = use_signal(|| "notes.md".to_string());
+///         rsx! {
+///             div { onclick: move |_| clicks += 1,
+///                 "Name: "
+///                 WidgetView { app: name_field, style: "display: inline-block" }
+///                 WidgetView { app: Editor, props: EditorProps { path: path() } }
+///             }
+///         }
+///     }
+/// }
+/// # let mut dom = dioxus_compose::html::HtmlDom::new(page::app);
+/// # dom.layout(800.0, 600.0, 1.0);
 /// ```
 ///
 /// When the page draws again with props that differ (`PartialEq`), the same tree draws

@@ -301,14 +301,33 @@ static NEXT_GENERATION: AtomicU64 = AtomicU64::new(1);
 
 /// A markdown document fed in pieces, typically from the thread a reply streams in on.
 ///
-/// ```ignore
-/// let stream = use_signal_sync(|| MarkdownStream::new(MarkdownOptions::default()));
+/// ```
+/// use dioxus_compose::prelude::*;
+/// use dioxus_compose_markdown::{Markdown, MarkdownOptions, MarkdownStream};
+/// # use std::cell::Cell;
+/// # thread_local! {
+/// #     static REPLY: Cell<Option<SyncSignal<MarkdownStream>>> = const { Cell::new(None) };
+/// # }
+///
+/// fn reply() -> Element {
+///     let stream = use_signal_sync(|| MarkdownStream::new(MarkdownOptions::default()));
+/// #   REPLY.with(|slot| slot.set(Some(stream)));
+///     // on screen:
+///     rsx! { Markdown { stream, on_link: move |url: String| println!("open {url}") } }
+/// }
+/// # let mut host = dioxus_compose::Host::new(reply);
+/// # host.rebuild().unwrap();
+/// # let mut stream = REPLY.with(Cell::get).unwrap();
+///
 /// // on the network worker:
-/// stream.write().push_delta(&delta);
-/// // when the reply is complete:
-/// stream.write().finish();
-/// // on screen:
-/// rsx! { Markdown { stream, on_link: open_link } }
+/// std::thread::spawn(move || {
+///     let delta = String::from("Streaming *markdown*");
+///     stream.write().push_delta(&delta);
+///     // when the reply is complete:
+///     stream.write().finish();
+/// })
+/// .join()
+/// .unwrap();
 /// ```
 ///
 /// It is `Send`, and the result it holds is a list of neutral blocks with no handler or

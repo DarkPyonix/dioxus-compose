@@ -5189,14 +5189,24 @@ pub fn Sheet(
 /// Nothing about that arithmetic reaches the application, which is the point: a screen
 /// that computed its own inset would be wrong the moment the Renderer chose differently.
 ///
-/// ```ignore
-/// rsx! {
-///     Scaffold {
-///         top_bar: rsx! { TopAppBar { title: "Standard" } },
-///         bottom_bar: rsx! { Navigation { /* destinations */ } },
-///         Column { /* the page */ }
+/// ```
+/// use dioxus_compose::prelude::*;
+///
+/// fn screen() -> Element {
+///     rsx! {
+///         Scaffold {
+///             top_bar: rsx! { TopAppBar { title: "Standard" } },
+///             bottom_bar: rsx! {
+///                 Navigation {
+///                     NavigationItem { text: "Inbox", icon: IconRole::Inbox }
+///                     NavigationItem { text: "Sent", icon: IconRole::Send }
+///                 }
+///             },
+///             Column { Text { text: "The page" } }
+///         }
 ///     }
 /// }
+/// # dioxus_compose::Host::new(screen).rebuild().unwrap();
 /// ```
 #[component]
 pub fn Scaffold(
@@ -6328,13 +6338,37 @@ impl ColumnSpec {
 /// rows. There is no horizontal scrolling: when the width runs short, the `Weight`
 /// columns give way.
 ///
-/// ```ignore
-/// Table {
-///     columns: vec![ColumnSpec::content("name"), ColumnSpec::weight("status", 1.0)],
-///     row_count: rows.len(),
-///     row_key: move |i| rows[i].id.to_string(),
-///     cell: move |(row, col): (usize, usize)| rsx! { Text { text: rows[row].cell(col) } },
+/// ```
+/// use dioxus_compose::prelude::*;
+///
+/// #[derive(Clone, PartialEq)]
+/// struct Job {
+///     id: u32,
+///     name: String,
+///     status: String,
 /// }
+///
+/// impl Job {
+///     fn cell(&self, col: usize) -> String {
+///         if col == 0 { self.name.clone() } else { self.status.clone() }
+///     }
+/// }
+///
+/// fn jobs() -> Element {
+///     let rows = use_signal(|| {
+///         vec![Job { id: 1, name: "build".into(), status: "running".into() }]
+///     })();
+///     let keys = rows.clone();
+///     rsx! {
+///         Table {
+///             columns: vec![ColumnSpec::content("name"), ColumnSpec::weight("status", 1.0)],
+///             row_count: rows.len(),
+///             row_key: move |i: usize| keys[i].id.to_string(),
+///             cell: move |(row, col): (usize, usize)| rsx! { Text { text: rows[row].cell(col) } },
+///         }
+///     }
+/// }
+/// # dioxus_compose::Host::new(jobs).rebuild().unwrap();
 /// ```
 #[component]
 pub fn Table(

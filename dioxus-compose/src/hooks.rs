@@ -261,15 +261,30 @@ pub fn use_application_reopen(mut handler: impl FnMut() + 'static) {
 /// Reads the window's size class inside a component, and re-renders it when the class
 /// changes.
 ///
-/// ```ignore
-/// let window = use_window_size();
-/// rsx! {
-///     if window.is_expanded() {
-///         Row { Sidebar {} Content {} }
-///     } else {
-///         Content {}
+/// ```
+/// use dioxus_compose::prelude::*;
+///
+/// fn screen() -> Element {
+///     let window = use_window_size();
+///     rsx! {
+///         if window.is_expanded() {
+///             Row { Sidebar {} Content {} }
+///         } else {
+///             Content {}
+///         }
 ///     }
 /// }
+///
+/// #[component]
+/// fn Sidebar() -> Element {
+///     rsx! { Text { text: "Sidebar" } }
+/// }
+///
+/// #[component]
+/// fn Content() -> Element {
+///     rsx! { Text { text: "Content" } }
+/// }
+/// # dioxus_compose::Host::new(screen).rebuild().unwrap();
 /// ```
 ///
 /// Only components that call this are woken, and only when the class actually changes.
@@ -313,9 +328,20 @@ pub fn use_window_size() -> WindowSize {
 /// size class, a change of the safe area alone (entering or leaving full screen, say)
 /// redraws every component that called this, and only those.
 ///
-/// ```ignore
-/// let safe = use_window_safe_area();
-/// rsx! { Row { padding: (0.0, safe.leading, 0.0, 0.0), Toolbar {} } }
+/// ```
+/// use dioxus_compose::prelude::*;
+///
+/// fn toolbar() -> Element {
+///     let safe = use_window_safe_area();
+///     rsx! {
+///         Row {
+///             Spacer { width: safe.leading }
+///             Text { text: "Toolbar" }
+///             Spacer { width: safe.trailing }
+///         }
+///     }
+/// }
+/// # dioxus_compose::Host::new(toolbar).rebuild().unwrap();
 /// ```
 pub fn use_window_safe_area() -> compose_rust::window::WindowSafeArea {
     use_window_size().safe_area
@@ -410,12 +436,19 @@ enum EitherZoomSub {
 /// drawn at `k`, so this hook is for what the page cannot know about itself: a menu's
 /// "Zoom In", a status bar that shows the level.
 ///
-/// ```ignore
-/// let zoom = use_zoom();
-/// rsx! {
-///     button { onclick: move |_| zoom.zoom_in(), "Zoom in" }
-///     span { "{zoom.get().k:.2}x, level {zoom.get().level}" }
+/// ```
+/// use dioxus_compose::html::prelude::*;
+///
+/// fn status() -> Element {
+///     let zoom = use_zoom();
+///     let (k, level) = (zoom.get().k, zoom.get().level);
+///     rsx! {
+///         button { onclick: move |_| zoom.zoom_in(), "Zoom in" }
+///         span { "{k:.2}x, level {level}" }
+///     }
 /// }
+/// # let mut dom = HtmlDom::new(status);
+/// # dom.layout(800.0, 600.0, 1.0);
 /// ```
 ///
 /// The component re-renders when the renderer reports a different `k`, `os` or `level`.
@@ -449,14 +482,29 @@ pub fn use_zoom() -> ZoomHandle {
 /// Renderer and never crosses back as something the Host chose. Attach it with
 /// `observe_size` and read the size here.
 ///
-/// ```ignore
-/// let panel = use_node_size();
-/// rsx! {
-///     Card {
-///         observe_size: panel.token(),
-///         if panel.is_expanded() { Row { Left {} Right {} } } else { Left {} }
+/// ```
+/// use dioxus_compose::prelude::*;
+///
+/// fn panel() -> Element {
+///     let panel = use_node_size();
+///     rsx! {
+///         Card {
+///             observe_size: panel.token(),
+///             if panel.is_expanded() { Row { Left {} Right {} } } else { Left {} }
+///         }
 ///     }
 /// }
+///
+/// #[component]
+/// fn Left() -> Element {
+///     rsx! { Text { text: "Left" } }
+/// }
+///
+/// #[component]
+/// fn Right() -> Element {
+///     rsx! { Text { text: "Right" } }
+/// }
+/// # dioxus_compose::Host::new(panel).rebuild().unwrap();
 /// ```
 ///
 /// A component that never calls this costs nothing: the modifier is the only thing that
@@ -475,13 +523,25 @@ pub fn use_node_size() -> NodeSize {
 /// Reads the resolved design system inside a component, and re-renders it when the answer
 /// changes.
 ///
-/// ```ignore
-/// let design = use_design_system();
-/// if design.is_apple() {
-///     // AC, and no memory row
-/// } else {
-///     // C, and a memory row
+/// ```
+/// use dioxus_compose::prelude::*;
+///
+/// fn keypad() -> Element {
+///     let design = use_design_system();
+///     if matches!(design, DesignSystem::Cupertino | DesignSystem::LiquidGlass) {
+///         // AC, and no memory row
+///         rsx! { Button { text: "AC" } }
+///     } else {
+///         // C, and a memory row
+///         rsx! {
+///             Column {
+///                 Row { Button { text: "MC" } Button { text: "MR" } }
+///                 Button { text: "C" }
+///             }
+///         }
+///     }
 /// }
+/// # dioxus_compose::Host::new(keypad).rebuild().unwrap();
 /// ```
 ///
 /// **This is not how an application chooses a design system.** Choosing is
@@ -502,16 +562,21 @@ pub fn use_design_system() -> DesignSystem {
 
 /// The application's theme, to read and to change while it runs.
 ///
-/// ```ignore
-/// let theme = use_theme();
-/// rsx! {
-///     Button {
-///         text: "Ember",
-///         on_click: move |_| theme.set_palette(
-///             Palette::new().with(ColorRole::Primary, Color::rgb(0xE8590C), Color::rgb(0xFF8A4C)),
-///         ),
+/// ```
+/// use dioxus_compose::prelude::*;
+///
+/// fn picker() -> Element {
+///     let theme = use_theme();
+///     rsx! {
+///         Button {
+///             text: "Ember",
+///             on_click: move |_| theme.set_palette(
+///                 Palette::new().with(ColorRole::Primary, Color::rgb(0xE8590C), Color::rgb(0xFF8A4C)),
+///             ),
+///         }
 ///     }
 /// }
+/// # dioxus_compose::Host::new(picker).rebuild().unwrap();
 /// ```
 ///
 /// A change is one `SetTheme` record in the batch the handler produces. Turning dark
@@ -523,11 +588,17 @@ pub fn use_theme() -> ThemeHandle {
 
 /// Reads whether notifications may be shown, and re-renders when that changes.
 ///
-/// ```ignore
-/// match use_notification_permission() {
-///     NotificationPermission::Denied => rsx! { Text { text: "Notifications are off in Settings" } },
-///     _ => rsx! { Switch { checked: wants, onchange: move |_| request_notification_permission() } },
+/// ```
+/// use dioxus_compose::prelude::*;
+///
+/// fn notifications_setting() -> Element {
+///     let wants = use_signal(|| false);
+///     match use_notification_permission() {
+///         NotificationPermission::Denied => rsx! { Text { text: "Notifications are off in Settings" } },
+///         _ => rsx! { Switch { checked: wants(), on_change: move |_| request_notification_permission() } },
+///     }
 /// }
+/// # dioxus_compose::Host::new(notifications_setting).rebuild().unwrap();
 /// ```
 ///
 /// What to show instead of a notification nobody will see is the application's decision.
@@ -549,12 +620,19 @@ pub fn use_notification_permission() -> NotificationPermission {
 /// posted it is gone, so what it carries back is the key it was posted under, which the
 /// application can read at any time:
 ///
-/// ```ignore
-/// use_notification_activated(move |activation| {
-///     if let Some(id) = activation.key.strip_prefix("session/") {
-///         open_session(id);
-///     }
-/// });
+/// ```
+/// use dioxus_compose::prelude::*;
+///
+/// fn sessions() -> Element {
+///     let mut open = use_signal(|| None::<String>);
+///     use_notification_activated(move |activation| {
+///         if let Some(id) = activation.key.strip_prefix("session/") {
+///             open.set(Some(id.to_string()));
+///         }
+///     });
+///     rsx! { Text { text: "{open:?}" } }
+/// }
+/// # dioxus_compose::Host::new(sessions).rebuild().unwrap();
 /// ```
 ///
 /// With no component holding this hook, an activation is dropped.

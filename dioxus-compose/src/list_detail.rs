@@ -25,13 +25,34 @@ use crate::widgets::{Column, SplitPane};
 /// design system decides. Crossing the threshold rebuilds the panes, because they move
 /// between parents.
 ///
-/// ```ignore
-/// ListDetail::<SessionId> {
-///     selected: selected(),
-///     on_select_change: move |next| selected.set(next),
-///     list: rsx! { SessionList {} },
-///     detail: rsx! { SessionView {} },
+/// ```
+/// use dioxus_compose::prelude::*;
+///
+/// #[derive(Clone, Copy, Debug, PartialEq)]
+/// struct SessionId(u32);
+///
+/// fn sessions() -> Element {
+///     let mut selected = use_signal(|| None::<SessionId>);
+///     rsx! {
+///         ListDetail::<SessionId> {
+///             selected: selected(),
+///             on_select_change: move |next: Option<SessionId>| selected.set(next),
+///             list: rsx! { SessionList {} },
+///             detail: rsx! { SessionView {} },
+///         }
+///     }
 /// }
+///
+/// #[component]
+/// fn SessionList() -> Element {
+///     rsx! { Text { text: "Sessions" } }
+/// }
+///
+/// #[component]
+/// fn SessionView() -> Element {
+///     rsx! { Text { text: "Session" } }
+/// }
+/// # dioxus_compose::Host::new(sessions).rebuild().unwrap();
 /// ```
 #[component]
 pub fn ListDetail<K: Clone + PartialEq + 'static>(
