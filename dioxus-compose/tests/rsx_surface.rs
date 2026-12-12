@@ -262,6 +262,11 @@ fn surface() -> Element {
                     on_pointer: move |event: PointerEvent| {
                         fired(format!("Column.on_pointer({:?})", event.kind()))
                     },
+                    nested_scroll_kinds: NestedScrollKinds::PRE_SCROLL.union(NestedScrollKinds::POST_SCROLL),
+                    on_nested_scroll: move |step: NestedScroll| {
+                        step.consume(0.0, 5.0);
+                        fired(format!("Column.on_nested_scroll({:?})", step.phase()))
+                    },
                     Row {
                         width: 320.0,
                         height: 48.0,
@@ -919,6 +924,8 @@ fn expectations() -> Vec<(WidgetKind, Vec<(PropertyKind, Expect)>)> {
                 (P::UserSelect, role(UserSelect::None)),
                 (P::PointerKinds, int(1 | 64)),
                 (P::OnPointer, Handler),
+                (P::NestedScrollKinds, int(1 | 2)),
+                (P::OnNestedScroll, Handler),
                 (P::TearOffKey, text("tab:inbox")),
                 (P::OnWindowDragOver, Handler),
                 (P::AccessibleName, text("Mail")),
@@ -1584,6 +1591,20 @@ fn fr15_every_event_handler_written_in_rsx_is_called() {
             "Column.on_pointer(Move)",
         ),
         (
+            W::Column,
+            P::OnNestedScroll,
+            EventPayload::NestedScroll {
+                phase: NestedScrollPhase::PreScroll,
+                source: NestedScrollSource::Drag,
+                pointer_type: NestedScrollPointer::Touch,
+                available_x: 0.0,
+                available_y: 12.0,
+                consumed_x: 0.0,
+                consumed_y: 0.0,
+            },
+            "Column.on_nested_scroll(PreScroll)",
+        ),
+        (
             W::TextField,
             P::OnValueChange,
             EventPayload::TextChanged("한글"),
@@ -2084,6 +2105,48 @@ fn fr15_on_key_up_delivers_the_key_event_on_key_down_does() {
         calls, ["ArrowDown,false,true,true,false,false,81,ArrowDown"; 2],
         "the key going down and the key going up should read the same"
     );
+}
+
+fn half_taker() -> Element {
+    rsx! {
+        ScrollColumn {
+            nested_scroll_kinds: NestedScrollKinds::POST_SCROLL,
+            on_nested_scroll: move |step: NestedScroll| {
+                let (x, y) = step.available();
+                step.consume(x / 2.0, y / 2.0);
+            },
+            Text { text: "rows" }
+        }
+    }
+}
+
+/// A nested scroll step is answered with how much the handler took of it, the two amounts
+/// in the one number the Renderer reads: x in its low half and y in its high half.
+#[test]
+fn fr15_a_nested_scroll_handler_answers_with_what_it_took() {
+    let (mut host, batch) = first_frame(half_taker);
+    let mutations = decoded(&batch);
+    let heard = announced(&mutations, PropertyKind::OnNestedScroll);
+    assert_eq!(heard.len(), 1, "{mutations:?}");
+    let (node_id, handler_id) = heard[0];
+    let step = |available_x: f32, available_y: f32| EventPayload::NestedScroll {
+        phase: NestedScrollPhase::PostScroll,
+        source: NestedScrollSource::Drag,
+        pointer_type: NestedScrollPointer::Touch,
+        available_x,
+        available_y,
+        consumed_x: 0.0,
+        consumed_y: 0.0,
+    };
+    let answer = host
+        .dispatch(HostEvent::new(node_id, handler_id, step(6.0, -40.0)))
+        .expect("the step is delivered");
+    let packed = (u64::from((-20.0_f32).to_bits()) << 32) | u64::from(3.0_f32.to_bits());
+    assert_eq!(answer, packed as i64);
+    let nothing = host
+        .dispatch(HostEvent::new(node_id, handler_id, step(0.0, 0.0)))
+        .expect("the step is delivered");
+    assert_eq!(nothing, 0, "a step with nothing to take is answered with nothing taken");
 }
 
 fn nothing_asked() -> Element {

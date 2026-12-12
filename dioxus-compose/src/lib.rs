@@ -144,6 +144,10 @@ pub use compose_rust::ui::SemanticsState;
 pub use compose_rust::ui::{Mask, MaskRepeat, MaskSize, SizeMotion};
 // A paste a text field asks about before it makes it.
 pub use compose_rust::PasteRequest;
+// One step of a nested scroll, the phases a node asks to hear, and what a step says of itself.
+pub use compose_rust::{
+    NestedScroll, NestedScrollKinds, NestedScrollPhase, NestedScrollPointer, NestedScrollSource,
+};
 pub use dioxus_core_macro::{Props, component, rsx};
 pub use elements::window;
 pub use elements::*;
@@ -380,6 +384,9 @@ pub mod prelude {
     pub use crate::{BackRequest, BackSource, Backdrop, SheetDetents};
     // compose-rust a3942164 and after: a mask a node is seen through and a size that moves.
     pub use crate::{Mask, MaskRepeat, MaskSize, PasteRequest, SizeMotion};
+    pub use crate::{
+        NestedScroll, NestedScrollKinds, NestedScrollPhase, NestedScrollPointer, NestedScrollSource,
+    };
     // A code editor, its handle, and the ranges and events it speaks in.
     pub use crate::{
         CodeChange, CodeEditor, CodeEditorHandle, CodeHover, CodeRange, Decoration, Decorations,
@@ -471,6 +478,10 @@ pub mod elements {
             // announced to the Renderer for a node that names some.
             pub const pointer_kinds: AttributeDescription = ("pointer_kinds", None, false);
             pub const onpointer: AttributeDescription = ("onpointer", None, false);
+            // The scrolls inside a node are subscribed to the same way: the phases as a
+            // mask, and the handler that hears them.
+            pub const nested_scroll_kinds: AttributeDescription = ("nested_scroll_kinds", None, false);
+            pub const onnestedscroll: AttributeDescription = ("onnestedscroll", None, false);
             // What the Host resolved from CSS for the node, or the application chose.
             pub const cursor: AttributeDescription = ("cursor", None, false);
             pub const user_select: AttributeDescription = ("user_select", None, false);
@@ -1171,6 +1182,9 @@ pub mod events {
     optional_event!(onbackrequested, crate::BackRequest);
     // A paste a text field is about to make. Consuming it drops the paste.
     optional_event!(onpaste, compose_rust::PasteRequest);
+    // One step of a scroll inside a node that subscribed to its phase with
+    // `nested_scroll_kinds`. What the handler consumes is taken from the step.
+    optional_event!(onnestedscroll, compose_rust::NestedScroll);
     event!(onrangerequest, crate::RangeRequest);
     // A dismissal carries no value, so it reuses the empty event payload a click uses.
     event!(ondismiss, ());

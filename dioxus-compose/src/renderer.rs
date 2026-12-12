@@ -190,6 +190,7 @@ pub const MAX_BACKGROUND_LAYERS: usize = 4;
 /// costs no record, and a value that is taken away is cleared once.
 const SENT_WHEN_SET: &[PropertyKind] = &[
     PropertyKind::PointerKinds,
+    PropertyKind::NestedScrollKinds,
     PropertyKind::Cursor,
     PropertyKind::UserSelect,
     PropertyKind::TearOffKey,
@@ -2666,6 +2667,7 @@ fn event_property(name: &str) -> Option<PropertyKind> {
         "nativeviewfocus" | "onnativeviewfocus" => Some(PropertyKind::OnNativeViewFocus),
         "backrequested" | "onbackrequested" => Some(PropertyKind::OnBackRequested),
         "paste" | "onpaste" => Some(PropertyKind::OnPaste),
+        "nestedscroll" | "onnestedscroll" => Some(PropertyKind::OnNestedScroll),
         "rangerequest" | "onrangerequest" => Some(PropertyKind::OnRangeRequested),
         "dismiss" | "ondismiss" => Some(PropertyKind::OnDismiss),
         "filesentered" | "onfilesentered" => Some(PropertyKind::OnFilesEntered),

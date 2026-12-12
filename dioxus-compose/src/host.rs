@@ -258,6 +258,7 @@ pub(crate) fn deliver_event(
     let mut pointer_event = None;
     let mut back_request = None;
     let mut paste_request = None;
+    let mut nested_scroll = None;
     // A press on a link run arrives as a click on the handler the run was given, and
     // reaches the `Text`'s link listener with the value the application named it by.
     let link = renderer.link_value(event.handler_id);
@@ -330,6 +331,28 @@ pub(crate) fn deliver_event(
             );
             pointer_event = Some(value.clone());
             Event::new(Rc::new(value), true).into_any()
+        }
+        // One step of a scroll inside the node. It is that node's own report, so it does
+        // not bubble: an ancestor that subscribed is sent its own. What the handler took
+        // is the call's result.
+        EventPayload::NestedScroll {
+            phase,
+            source,
+            pointer_type,
+            available_x,
+            available_y,
+            consumed_x,
+            consumed_y,
+        } => {
+            let value = compose_rust::NestedScroll::new(
+                phase,
+                source,
+                pointer_type,
+                (available_x, available_y),
+                (consumed_x, consumed_y),
+            );
+            nested_scroll = Some(value.clone());
+            Event::new(Rc::new(value), false).into_any()
         }
         // A pointer over a code editor, with the character under it. Consuming a press keeps
         // the caret where it was, so the result goes back as a pointer handler's does.
@@ -686,12 +709,23 @@ pub(crate) fn deliver_event(
     let _window_guard = crate::hooks::ActiveWindowGuard::enter(renderer.window_of(node_id));
     let name = if selections { "selectionschange" } else { name };
     dom.runtime().handle_event(name, event_data, element);
+    // A nested scroll step answers with how much was taken, not with whether it was.
+    if let Some(step) = nested_scroll {
+        return Ok(nested_scroll_answer(step.consumed()));
+    }
     Ok(i64::from(
         key_event.is_some_and(|event| event.consumed())
             || pointer_event.is_some_and(|event| event.consumed())
             || back_request.is_some_and(|request| request.consumed())
             || paste_request.is_some_and(|request| request.consumed()),
     ))
+}
+
+/// What a nested scroll handler took, as the one `i64` an event answers with: the bits of
+/// `x` in the low 32 bits and those of `y` in the high 32, which is how the Renderer reads
+/// it. Nothing taken is 0, the answer of a handler that never consumes.
+fn nested_scroll_answer((x, y): (f32, f32)) -> i64 {
+    ((u64::from(y.to_bits()) << 32) | u64::from(x.to_bits())) as i64
 }
 
 /// The runtime factory for one Dioxus application.

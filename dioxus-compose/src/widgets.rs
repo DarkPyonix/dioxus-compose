@@ -16,7 +16,8 @@ use compose_rust::schema::{
 };
 use compose_rust::ui::SemanticsState;
 use compose_rust::{
-    FileDrop, FontFeature, KeyEvent, MotionFinished, PointerEvent, PointerKinds, RangeRequest,
+    FileDrop, FontFeature, KeyEvent, MotionFinished, NestedScroll, NestedScrollKinds, PointerEvent,
+    PointerKinds, RangeRequest,
 };
 
 /// What a node is to assistive technology: the role it plays and the state a screen reader
@@ -1022,6 +1023,15 @@ pub fn Column(
     /// Called when a torn-off window is dragged over or dropped onto this node.
     #[props(default)]
     on_window_drag_over: Option<EventHandler<compose_rust::WindowDragOver>>,
+    /// The phases of the scrolls inside this node that `on_nested_scroll` hears. Left out,
+    /// or empty, the node hears none.
+    #[props(default)]
+    nested_scroll_kinds: Option<NestedScrollKinds>,
+    /// Called for each step, in the phases `nested_scroll_kinds` names, of this node's own
+    /// scroll and of every scroll inside it. Calling `consume` on the step takes that much
+    /// of it before it is applied.
+    #[props(default)]
+    on_nested_scroll: Option<EventHandler<NestedScroll>>,
 ) -> Element {
     let pointer_gestures = PointerGestures {
         on_pointer_enter,
@@ -1036,6 +1046,8 @@ pub fn Column(
     };
     rsx! {
         column {
+            nested_scroll_kinds: nested_scroll_kinds.map(|kinds| i64::from(kinds.bits())),
+            onnestedscroll: optional_listener(on_nested_scroll, NestedScroll::clone),
             onbackrequested: optional_listener(on_back_requested, BackRequest::clone),
             onmotionfinished: optional_listener(on_motion_finished, |size: &MotionFinished| *size),
             match_parent_size: match_parent_size.then_some(true),
@@ -1241,6 +1253,15 @@ pub fn Row(
     /// Called when a torn-off window is dragged over or dropped onto this node.
     #[props(default)]
     on_window_drag_over: Option<EventHandler<compose_rust::WindowDragOver>>,
+    /// The phases of the scrolls inside this node that `on_nested_scroll` hears. Left out,
+    /// or empty, the node hears none.
+    #[props(default)]
+    nested_scroll_kinds: Option<NestedScrollKinds>,
+    /// Called for each step, in the phases `nested_scroll_kinds` names, of this node's own
+    /// scroll and of every scroll inside it. Calling `consume` on the step takes that much
+    /// of it before it is applied.
+    #[props(default)]
+    on_nested_scroll: Option<EventHandler<NestedScroll>>,
 ) -> Element {
     let pointer_gestures = PointerGestures {
         on_pointer_enter,
@@ -1255,6 +1276,8 @@ pub fn Row(
     };
     rsx! {
         row {
+            nested_scroll_kinds: nested_scroll_kinds.map(|kinds| i64::from(kinds.bits())),
+            onnestedscroll: optional_listener(on_nested_scroll, NestedScroll::clone),
             onbackrequested: optional_listener(on_back_requested, BackRequest::clone),
             onmotionfinished: optional_listener(on_motion_finished, |size: &MotionFinished| *size),
             match_parent_size: match_parent_size.then_some(true),
@@ -1556,6 +1579,15 @@ pub fn ComposeBox(
     /// Called when a torn-off window is dragged over or dropped onto this node.
     #[props(default)]
     on_window_drag_over: Option<EventHandler<compose_rust::WindowDragOver>>,
+    /// The phases of the scrolls inside this node that `on_nested_scroll` hears. Left out,
+    /// or empty, the node hears none.
+    #[props(default)]
+    nested_scroll_kinds: Option<NestedScrollKinds>,
+    /// Called for each step, in the phases `nested_scroll_kinds` names, of this node's own
+    /// scroll and of every scroll inside it. Calling `consume` on the step takes that much
+    /// of it before it is applied.
+    #[props(default)]
+    on_nested_scroll: Option<EventHandler<NestedScroll>>,
 ) -> Element {
     let pointer_gestures = PointerGestures {
         on_pointer_enter,
@@ -1570,6 +1602,8 @@ pub fn ComposeBox(
     };
     rsx! {
         composebox {
+            nested_scroll_kinds: nested_scroll_kinds.map(|kinds| i64::from(kinds.bits())),
+            onnestedscroll: optional_listener(on_nested_scroll, NestedScroll::clone),
             onbackrequested: optional_listener(on_back_requested, BackRequest::clone),
             onmotionfinished: optional_listener(on_motion_finished, |size: &MotionFinished| *size),
             match_parent_size: match_parent_size.then_some(true),
@@ -1736,6 +1770,15 @@ pub fn ScrollColumn(
     /// Called on wheel or trackpad scroll over this node. Subscribes to `PointerKinds::WHEEL`.
     #[props(default)]
     on_scroll: Option<EventHandler<PointerEvent>>,
+    /// The phases of the scrolls inside this node that `on_nested_scroll` hears. Left out,
+    /// or empty, the node hears none.
+    #[props(default)]
+    nested_scroll_kinds: Option<NestedScrollKinds>,
+    /// Called for each step, in the phases `nested_scroll_kinds` names, of this node's own
+    /// scroll and of every scroll inside it. Calling `consume` on the step takes that much
+    /// of it before it is applied.
+    #[props(default)]
+    on_nested_scroll: Option<EventHandler<NestedScroll>>,
 ) -> Element {
     let pointer_gestures = PointerGestures {
         on_pointer_enter,
@@ -1750,6 +1793,8 @@ pub fn ScrollColumn(
     };
     rsx! {
         scrollcolumn {
+            nested_scroll_kinds: nested_scroll_kinds.map(|kinds| i64::from(kinds.bits())),
+            onnestedscroll: optional_listener(on_nested_scroll, NestedScroll::clone),
             onbackrequested: optional_listener(on_back_requested, BackRequest::clone),
             snap: opt_role(snap.filter(|snap| *snap != Snap::None)),
             scrollbar_width: opt_role(
@@ -1906,6 +1951,15 @@ pub fn ScrollRow(
     /// Called on wheel or trackpad scroll over this node. Subscribes to `PointerKinds::WHEEL`.
     #[props(default)]
     on_scroll: Option<EventHandler<PointerEvent>>,
+    /// The phases of the scrolls inside this node that `on_nested_scroll` hears. Left out,
+    /// or empty, the node hears none.
+    #[props(default)]
+    nested_scroll_kinds: Option<NestedScrollKinds>,
+    /// Called for each step, in the phases `nested_scroll_kinds` names, of this node's own
+    /// scroll and of every scroll inside it. Calling `consume` on the step takes that much
+    /// of it before it is applied.
+    #[props(default)]
+    on_nested_scroll: Option<EventHandler<NestedScroll>>,
 ) -> Element {
     let pointer_gestures = PointerGestures {
         on_pointer_enter,
@@ -1920,6 +1974,8 @@ pub fn ScrollRow(
     };
     rsx! {
         scrollrow {
+            nested_scroll_kinds: nested_scroll_kinds.map(|kinds| i64::from(kinds.bits())),
+            onnestedscroll: optional_listener(on_nested_scroll, NestedScroll::clone),
             onbackrequested: optional_listener(on_back_requested, BackRequest::clone),
             snap: opt_role(snap.filter(|snap| *snap != Snap::None)),
             scrollbar_width: opt_role(
@@ -2673,6 +2729,15 @@ pub fn Spacer(
     /// Called on wheel or trackpad scroll over this node. Subscribes to `PointerKinds::WHEEL`.
     #[props(default)]
     on_scroll: Option<EventHandler<PointerEvent>>,
+    /// The phases of the scrolls inside this node that `on_nested_scroll` hears. Left out,
+    /// or empty, the node hears none.
+    #[props(default)]
+    nested_scroll_kinds: Option<NestedScrollKinds>,
+    /// Called for each step, in the phases `nested_scroll_kinds` names, of this node's own
+    /// scroll and of every scroll inside it. Calling `consume` on the step takes that much
+    /// of it before it is applied.
+    #[props(default)]
+    on_nested_scroll: Option<EventHandler<NestedScroll>>,
 ) -> Element {
     let pointer_gestures = PointerGestures {
         on_pointer_enter,
@@ -2687,6 +2752,8 @@ pub fn Spacer(
     };
     rsx! {
         spacer {
+            nested_scroll_kinds: nested_scroll_kinds.map(|kinds| i64::from(kinds.bits())),
+            onnestedscroll: optional_listener(on_nested_scroll, NestedScroll::clone),
             cursor: opt_role(cursor),
             user_select: opt_role(user_select),
             pointer_kinds: pointer_gestures.kinds(pointer_kinds),
@@ -2781,6 +2848,15 @@ pub fn LazyColumn(
     item_count: usize,
     #[props(default)] key_of: Option<Callback<usize, String>>,
     item: Callback<usize, Element>,
+    /// The phases of the scrolls inside this node that `on_nested_scroll` hears. Left out,
+    /// or empty, the node hears none.
+    #[props(default)]
+    nested_scroll_kinds: Option<NestedScrollKinds>,
+    /// Called for each step, in the phases `nested_scroll_kinds` names, of this node's own
+    /// scroll and of every scroll inside it. Calling `consume` on the step takes that much
+    /// of it before it is applied.
+    #[props(default)]
+    on_nested_scroll: Option<EventHandler<NestedScroll>>,
 ) -> Element {
     let mut range = use_signal(|| (0_usize, 0_usize));
     let (start, count) = range();
@@ -2788,6 +2864,8 @@ pub fn LazyColumn(
     let last = first.saturating_add(count).min(item_count);
     rsx! {
         lazycolumn {
+            nested_scroll_kinds: nested_scroll_kinds.map(|kinds| i64::from(kinds.bits())),
+            onnestedscroll: optional_listener(on_nested_scroll, NestedScroll::clone),
             onscrollchanged: optional_listener(on_scroll_changed, |change: &ScrollChange| *change),
             weight: opt_dp(weight.filter(|_| weight_fill)),
             weight_unfilled: opt_dp(weight.filter(|_| !weight_fill)),
@@ -2962,6 +3040,15 @@ pub fn Card(
     /// Called when a torn-off window is dragged over or dropped onto this node.
     #[props(default)]
     on_window_drag_over: Option<EventHandler<compose_rust::WindowDragOver>>,
+    /// The phases of the scrolls inside this node that `on_nested_scroll` hears. Left out,
+    /// or empty, the node hears none.
+    #[props(default)]
+    nested_scroll_kinds: Option<NestedScrollKinds>,
+    /// Called for each step, in the phases `nested_scroll_kinds` names, of this node's own
+    /// scroll and of every scroll inside it. Calling `consume` on the step takes that much
+    /// of it before it is applied.
+    #[props(default)]
+    on_nested_scroll: Option<EventHandler<NestedScroll>>,
 ) -> Element {
     let pointer_gestures = PointerGestures {
         on_pointer_enter,
@@ -2976,6 +3063,8 @@ pub fn Card(
     };
     rsx! {
         card {
+            nested_scroll_kinds: nested_scroll_kinds.map(|kinds| i64::from(kinds.bits())),
+            onnestedscroll: optional_listener(on_nested_scroll, NestedScroll::clone),
             onmotionfinished: optional_listener(on_motion_finished, |size: &MotionFinished| *size),
             match_parent_size: match_parent_size.then_some(true),
             window_drag,
@@ -3155,6 +3244,15 @@ pub fn Surface(
     /// Called when a torn-off window is dragged over or dropped onto this node.
     #[props(default)]
     on_window_drag_over: Option<EventHandler<compose_rust::WindowDragOver>>,
+    /// The phases of the scrolls inside this node that `on_nested_scroll` hears. Left out,
+    /// or empty, the node hears none.
+    #[props(default)]
+    nested_scroll_kinds: Option<NestedScrollKinds>,
+    /// Called for each step, in the phases `nested_scroll_kinds` names, of this node's own
+    /// scroll and of every scroll inside it. Calling `consume` on the step takes that much
+    /// of it before it is applied.
+    #[props(default)]
+    on_nested_scroll: Option<EventHandler<NestedScroll>>,
 ) -> Element {
     let pointer_gestures = PointerGestures {
         on_pointer_enter,
@@ -3169,6 +3267,8 @@ pub fn Surface(
     };
     rsx! {
         surface {
+            nested_scroll_kinds: nested_scroll_kinds.map(|kinds| i64::from(kinds.bits())),
+            onnestedscroll: optional_listener(on_nested_scroll, NestedScroll::clone),
             onmotionfinished: optional_listener(on_motion_finished, |size: &MotionFinished| *size),
             match_parent_size: match_parent_size.then_some(true),
             window_drag,
@@ -3787,6 +3887,15 @@ pub fn LazyRow(
     item_count: usize,
     #[props(default)] key_of: Option<Callback<usize, String>>,
     item: Callback<usize, Element>,
+    /// The phases of the scrolls inside this node that `on_nested_scroll` hears. Left out,
+    /// or empty, the node hears none.
+    #[props(default)]
+    nested_scroll_kinds: Option<NestedScrollKinds>,
+    /// Called for each step, in the phases `nested_scroll_kinds` names, of this node's own
+    /// scroll and of every scroll inside it. Calling `consume` on the step takes that much
+    /// of it before it is applied.
+    #[props(default)]
+    on_nested_scroll: Option<EventHandler<NestedScroll>>,
 ) -> Element {
     let mut range = use_signal(|| (0_usize, 0_usize));
     let (start, count) = range();
@@ -3794,6 +3903,8 @@ pub fn LazyRow(
     let last = first.saturating_add(count).min(item_count);
     rsx! {
         lazyrow {
+            nested_scroll_kinds: nested_scroll_kinds.map(|kinds| i64::from(kinds.bits())),
+            onnestedscroll: optional_listener(on_nested_scroll, NestedScroll::clone),
             onscrollchanged: optional_listener(on_scroll_changed, |change: &ScrollChange| *change),
             weight: opt_dp(weight.filter(|_| weight_fill)),
             weight_unfilled: opt_dp(weight.filter(|_| !weight_fill)),
@@ -5770,6 +5881,15 @@ pub fn LazyGrid(
     item_count: usize,
     #[props(default)] key_of: Option<Callback<usize, String>>,
     item: Callback<usize, Element>,
+    /// The phases of the scrolls inside this node that `on_nested_scroll` hears. Left out,
+    /// or empty, the node hears none.
+    #[props(default)]
+    nested_scroll_kinds: Option<NestedScrollKinds>,
+    /// Called for each step, in the phases `nested_scroll_kinds` names, of this node's own
+    /// scroll and of every scroll inside it. Calling `consume` on the step takes that much
+    /// of it before it is applied.
+    #[props(default)]
+    on_nested_scroll: Option<EventHandler<NestedScroll>>,
 ) -> Element {
     let mut range = use_signal(|| (0_usize, 0_usize));
     let (start, count) = range();
@@ -5777,6 +5897,8 @@ pub fn LazyGrid(
     let last = first.saturating_add(count).min(item_count);
     rsx! {
         lazygrid {
+            nested_scroll_kinds: nested_scroll_kinds.map(|kinds| i64::from(kinds.bits())),
+            onnestedscroll: optional_listener(on_nested_scroll, NestedScroll::clone),
             onscrollchanged: optional_listener(on_scroll_changed, |change: &ScrollChange| *change),
             weight: opt_dp(weight.filter(|_| weight_fill)),
             weight_unfilled: opt_dp(weight.filter(|_| !weight_fill)),
@@ -6247,6 +6369,15 @@ pub fn SelectionContainer(
     /// Called on wheel or trackpad scroll over this node. Subscribes to `PointerKinds::WHEEL`.
     #[props(default)]
     on_scroll: Option<EventHandler<PointerEvent>>,
+    /// The phases of the scrolls inside this node that `on_nested_scroll` hears. Left out,
+    /// or empty, the node hears none.
+    #[props(default)]
+    nested_scroll_kinds: Option<NestedScrollKinds>,
+    /// Called for each step, in the phases `nested_scroll_kinds` names, of this node's own
+    /// scroll and of every scroll inside it. Calling `consume` on the step takes that much
+    /// of it before it is applied.
+    #[props(default)]
+    on_nested_scroll: Option<EventHandler<NestedScroll>>,
 ) -> Element {
     let pointer_gestures = PointerGestures {
         on_pointer_enter,
@@ -6261,6 +6392,8 @@ pub fn SelectionContainer(
     };
     rsx! {
         selectioncontainer {
+            nested_scroll_kinds: nested_scroll_kinds.map(|kinds| i64::from(kinds.bits())),
+            onnestedscroll: optional_listener(on_nested_scroll, NestedScroll::clone),
             cursor: opt_role(cursor),
             user_select: opt_role(user_select),
             pointer_kinds: pointer_gestures.kinds(pointer_kinds),
@@ -6687,9 +6820,20 @@ pub fn CodeEditor(
     /// An input method started (true) or ended (false) a composition.
     #[props(default)]
     on_composition_change: EventHandler<bool>,
+    /// The phases of the scrolls inside this node that `on_nested_scroll` hears. Left out,
+    /// or empty, the node hears none.
+    #[props(default)]
+    nested_scroll_kinds: Option<NestedScrollKinds>,
+    /// Called for each step, in the phases `nested_scroll_kinds` names, of this node's own
+    /// scroll and of every scroll inside it. Calling `consume` on the step takes that much
+    /// of it before it is applied.
+    #[props(default)]
+    on_nested_scroll: Option<EventHandler<NestedScroll>>,
 ) -> Element {
     rsx! {
         codeeditor {
+            nested_scroll_kinds: nested_scroll_kinds.map(|kinds| i64::from(kinds.bits())),
+            onnestedscroll: optional_listener(on_nested_scroll, NestedScroll::clone),
             onscrollchanged: optional_listener(on_scroll_changed, |change: &ScrollChange| *change),
             line_numbers,
             gutter_min_width_dp: opt_dp(gutter_min_width),
