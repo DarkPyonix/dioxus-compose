@@ -2665,6 +2665,7 @@ fn event_property(name: &str) -> Option<PropertyKind> {
         "motionfinished" | "onmotionfinished" => Some(PropertyKind::OnMotionFinished),
         "nativeviewfocus" | "onnativeviewfocus" => Some(PropertyKind::OnNativeViewFocus),
         "backrequested" | "onbackrequested" => Some(PropertyKind::OnBackRequested),
+        "paste" | "onpaste" => Some(PropertyKind::OnPaste),
         "rangerequest" | "onrangerequest" => Some(PropertyKind::OnRangeRequested),
         "dismiss" | "ondismiss" => Some(PropertyKind::OnDismiss),
         "filesentered" | "onfilesentered" => Some(PropertyKind::OnFilesEntered),

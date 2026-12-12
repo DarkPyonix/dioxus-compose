@@ -257,6 +257,7 @@ pub(crate) fn deliver_event(
     let mut key_event = None;
     let mut pointer_event = None;
     let mut back_request = None;
+    let mut paste_request = None;
     // A press on a link run arrives as a click on the handler the run was given, and
     // reaches the `Text`'s link listener with the value the application named it by.
     let link = renderer.link_value(event.handler_id);
@@ -537,6 +538,22 @@ pub(crate) fn deliver_event(
         // each container out that has a handler in turn, and stops at the one whose handler
         // consumed it, so the request does not bubble here and whether it was consumed is
         // the call's result, as a previewed key's is.
+        // A paste a text field is about to make, put to its handler first. It is that
+        // field's own, so it does not bubble, and whether the handler consumed it is the
+        // call's result: consumed, the field inserts nothing.
+        EventPayload::PasteRequested { status, len, text } => {
+            let value = match status {
+                compose_rust::clipboard::read_status::TEXT => compose_rust::PasteRequest::new(text),
+                compose_rust::clipboard::read_status::TOO_LONG => {
+                    compose_rust::PasteRequest::too_long(len as usize)
+                }
+                // A paste is asked about only when there is text, so any other word is a
+                // newer or a broken Renderer, and a guess could insert what nobody saw.
+                _ => return Err(ProtocolError::InvalidValueKind(0)),
+            };
+            paste_request = Some(value.clone());
+            Event::new(Rc::new(value), false).into_any()
+        }
         EventPayload::BackRequested { source } => {
             let value = crate::BackRequest::new(source);
             back_request = Some(value.clone());
@@ -672,7 +689,8 @@ pub(crate) fn deliver_event(
     Ok(i64::from(
         key_event.is_some_and(|event| event.consumed())
             || pointer_event.is_some_and(|event| event.consumed())
-            || back_request.is_some_and(|request| request.consumed()),
+            || back_request.is_some_and(|request| request.consumed())
+            || paste_request.is_some_and(|request| request.consumed()),
     ))
 }
 

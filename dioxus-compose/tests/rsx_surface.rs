@@ -325,6 +325,9 @@ fn surface() -> Element {
                         on_focus_lost: move |_| fired("TextField.on_focus_lost"),
                         on_key_down: move |event: KeyEvent| fired(format!("TextField.on_key_down({:?})", event.key())),
                         bare: true,
+                        on_paste: move |request: dioxus_compose::PasteRequest| fired(format!(
+                            "TextField.on_paste({:?})", request.text()
+                        )),
                         line_height_em: 1.25,
                         obscured: true,
                         input_kind: dioxus_compose::schema::TextInputKind::Number,
@@ -1944,6 +1947,16 @@ fn fr15_every_event_handler_written_in_rsx_is_called() {
                 source: BackSource::Escape,
             },
             "window.onbackrequested(Escape)",
+        ),
+        (
+            W::TextField,
+            P::OnPaste,
+            EventPayload::PasteRequested {
+                status: 1,
+                len: 5,
+                text: "paste",
+            },
+            "TextField.on_paste(Ok(\"paste\"))",
         ),
     ];
     let mut failures = Vec::new();

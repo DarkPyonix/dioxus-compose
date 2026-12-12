@@ -2287,6 +2287,11 @@ pub fn TextField(
     #[props(default)] on_submit: EventHandler<String>,
     #[props(default)] on_focus_lost: EventHandler<()>,
     #[props(default)] on_key_down: EventHandler<KeyEvent>,
+    /// Asked before the field pastes, from the shortcut, the context menu or any other
+    /// way the platform pastes. Calling `consume` on the request drops the paste; leaving
+    /// it lets the field insert the text. Left out, the field pastes and asks nobody.
+    #[props(default)]
+    on_paste: Option<EventHandler<compose_rust::PasteRequest>>,
     /// Drawn without the design system's frame: no fill, line, underline, corner clip,
     /// inner padding, minimum height or focus line. A `background` or a border given here
     /// is still drawn.
@@ -2412,6 +2417,7 @@ pub fn TextField(
             onsubmit: move |event| on_submit.call((*event.data()).clone()),
             onfocuslost: move |_| on_focus_lost.call(()),
             onkeydown: move |event| on_key_down.call((*event.data()).clone()),
+            onpaste: optional_listener(on_paste, compose_rust::PasteRequest::clone),
             bare: bare.then_some(true),
             line_height_em: line_height_em.map(f64::from),
             text_field_obscured: obscured.then_some(true),

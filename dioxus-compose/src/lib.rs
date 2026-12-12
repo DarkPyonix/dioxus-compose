@@ -142,6 +142,8 @@ pub use compose_rust::code::escape_snippet_text;
 pub use compose_rust::ui::SemanticsState;
 // A mask a node is seen through, and a node's size moving on the Renderer's clock.
 pub use compose_rust::ui::{Mask, MaskRepeat, MaskSize, SizeMotion};
+// A paste a text field asks about before it makes it.
+pub use compose_rust::PasteRequest;
 pub use dioxus_core_macro::{Props, component, rsx};
 pub use elements::window;
 pub use elements::*;
@@ -377,7 +379,7 @@ pub mod prelude {
     // bottom sheet rests at, and a backdrop with values of the application's own.
     pub use crate::{BackRequest, BackSource, Backdrop, SheetDetents};
     // compose-rust a3942164 and after: a mask a node is seen through and a size that moves.
-    pub use crate::{Mask, MaskRepeat, MaskSize, SizeMotion};
+    pub use crate::{Mask, MaskRepeat, MaskSize, PasteRequest, SizeMotion};
     // A code editor, its handle, and the ranges and events it speaks in.
     pub use crate::{
         CodeChange, CodeEditor, CodeEditorHandle, CodeHover, CodeRange, Decoration, Decorations,
@@ -1167,6 +1169,8 @@ pub mod events {
     // A request to go back that no open overlay and no focused control took, heard by a
     // container or a window. Consuming it keeps it from the containers further out.
     optional_event!(onbackrequested, crate::BackRequest);
+    // A paste a text field is about to make. Consuming it drops the paste.
+    optional_event!(onpaste, compose_rust::PasteRequest);
     event!(onrangerequest, crate::RangeRequest);
     // A dismissal carries no value, so it reuses the empty event payload a click uses.
     event!(ondismiss, ());
