@@ -403,8 +403,10 @@ struct WidgetState<P> {
 ///         }
 ///     }
 /// }
-/// # let mut dom = dioxus_compose::html::HtmlDom::new(page::app);
-/// # dom.layout(800.0, 600.0, 1.0);
+/// # fn main() {
+/// #     let mut dom = dioxus_compose::html::HtmlDom::new(page::app);
+/// #     dom.layout(800.0, 600.0, 1.0);
+/// # }
 /// ```
 ///
 /// When the page draws again with props that differ (`PartialEq`), the same tree draws
