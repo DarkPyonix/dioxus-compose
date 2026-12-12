@@ -710,16 +710,17 @@ fn fr55_a_worker_answer_runs_in_no_tree() {
     let mut host = compose_rust::Host::new(composition_runtime(callbacks::two_readers_shell));
     host.set_window(dioxus_compose::schema::Window::new().with_windows());
     let first = decode_batch(host.rebuild().unwrap()).unwrap();
-    assert_eq!(window_nodes(&first).len(), 2, "the composition opens two windows");
+    assert_eq!(
+        window_nodes(&first).len(),
+        2,
+        "the composition opens two windows"
+    );
 
     std::thread::spawn(|| {
-        compose_rust::FileDialogSender::new().show(
-            compose_rust::FileDialog::open_file(),
-            |_| {
-                let in_a_tree = dioxus_core::Runtime::try_current().is_some();
-                IN_A_TREE.lock().unwrap().push(in_a_tree);
-            },
-        );
+        compose_rust::FileDialogSender::new().show(compose_rust::FileDialog::open_file(), |_| {
+            let in_a_tree = dioxus_core::Runtime::try_current().is_some();
+            IN_A_TREE.lock().unwrap().push(in_a_tree);
+        });
     })
     .join()
     .unwrap();
