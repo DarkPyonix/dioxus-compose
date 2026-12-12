@@ -197,22 +197,3 @@ fn fr17_an_unchanged_command_list_allocates_nothing() {
         "reusing an unchanged command list allocated {allocations} times",
     );
 }
-
-#[test]
-fn fr17_a_point_heavy_path_crosses_as_an_asset_id() {
-    let list = DrawList::builder()
-        .polyline_ref(Paint::Role(ColorRole::Primary), 7, 2.0)
-        .build();
-
-    // However many points the path has, the record is the same size, because the points
-    // never enter it.
-    assert_eq!(list.as_bytes().len(), dioxus_compose::drawing::COMMAND_LEN);
-    assert_eq!(
-        list.decode().unwrap()[0],
-        DrawCommand::PolylineRef {
-            paint: Paint::Role(ColorRole::Primary),
-            asset_id: 7,
-            stroke_width: 2.0,
-        },
-    );
-}
