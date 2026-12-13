@@ -195,6 +195,8 @@ fn web_part() -> Element {
             },
             Text { text: "No web view here" }
         }
+        // A page by address: the other way a web view is given its content.
+        WebView { source: WebSource::url("https://example.com/"), width: 320.0, height: 200.0 }
     }
 }
 
