@@ -512,7 +512,10 @@ fn fr36_notification_records_are_in_the_protocol_vectors() {
         while position < bytes.len() {
             // An event is read from what is left of the buffer, except a web view's: that
             // one must end where its record ends, and its header gives the whole length.
-            let stated = usize::from(u16::from_le_bytes([bytes[position + 2], bytes[position + 3]]));
+            let stated = usize::from(u16::from_le_bytes([
+                bytes[position + 2],
+                bytes[position + 3],
+            ]));
             let event = decode_event(&bytes[position..])
                 .or_else(|_| decode_event(&bytes[position..position + stated]))
                 .unwrap();

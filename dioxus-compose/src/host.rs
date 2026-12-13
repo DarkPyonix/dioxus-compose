@@ -354,29 +354,16 @@ pub(crate) fn deliver_event(
         }
         // What a media player says of itself: a change of state, or where it is while it
         // plays. Both go to the one handler, which can tell them apart.
-        EventPayload::MediaStateChanged {
-            state,
-            duration_ms,
-            position_ms,
-        } => Event::new(
-            Rc::new(compose_rust::ui::MediaEvent::new(state, duration_ms, position_ms, false)),
-            false,
-        )
-        .into_any(),
-        EventPayload::MediaPosition {
-            state,
-            duration_ms,
-            position_ms,
-        } => Event::new(
-            Rc::new(compose_rust::ui::MediaEvent::new(state, duration_ms, position_ms, true)),
-            false,
-        )
-        .into_any(),
-        EventPayload::MediaError { code, message } => Event::new(
-            Rc::new(compose_rust::ui::MediaFailure::new(code, message)),
-            false,
-        )
-        .into_any(),
+        ref payload @ (EventPayload::MediaStateChanged { .. } | EventPayload::MediaPosition { .. }) => {
+            let report = compose_rust::ui::MediaEvent::from_payload(payload)
+                .ok_or(ProtocolError::InvalidValueKind(0))?;
+            Event::new(Rc::new(report), false).into_any()
+        }
+        ref payload @ EventPayload::MediaError { .. } => {
+            let failure = compose_rust::ui::MediaFailure::from_payload(payload)
+                .ok_or(ProtocolError::InvalidValueKind(0))?;
+            Event::new(Rc::new(failure), false).into_any()
+        }
         // Text from the input method, for a container that draws its own. What is being
         // composed stays the Renderer's; the handler is told and sends nothing back.
         EventPayload::TextInput { phase, text } => {
