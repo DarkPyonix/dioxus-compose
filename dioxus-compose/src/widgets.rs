@@ -16,7 +16,8 @@ use compose_rust::schema::{
 };
 use compose_rust::ui::SemanticsState;
 use compose_rust::{
-    FileDrop, FontFeature, KeyEvent, MotionFinished, PointerEvent, PointerKinds, RangeRequest,
+    FileDrop, FontFeature, KeyEvent, MotionFinished, NestedScroll, NestedScrollKinds, PointerEvent,
+    PointerKinds, RangeRequest, TextInput,
 };
 
 /// What a node is to assistive technology: the role it plays and the state a screen reader
@@ -681,6 +682,14 @@ pub fn AbsoluteBox(
     /// inside its outline. Left out, nothing is sent.
     #[props(default)]
     backdrop: Option<Backdrop>,
+    /// A registered brush the node and its children are seen through, as CSS
+    /// `mask-image`: where the brush is clear, so is the node. Left out, nothing is sent.
+    #[props(default)]
+    mask: Option<compose_rust::ui::Mask>,
+    /// Moves the node's size to the size it is laid out at, while its children keep
+    /// theirs and are cut by the moving bounds. Left out, a change of size is at once.
+    #[props(default)]
+    size_motion: Option<compose_rust::ui::SizeMotion>,
     #[props(default)] aspect_ratio: Option<f32>,
     #[props(default)] match_height_constraints_first: bool,
     #[props(default)] min_touch_target: Option<f32>,
@@ -851,6 +860,8 @@ pub fn AbsoluteBox(
             corner_curve: opt_dp(corner_curve),
             size_in: size_in.map(SizeIn::attribute),
             backdrop: backdrop.map(Backdrop::attribute),
+            mask: mask.map(AttributeValue::any_value),
+            size_motion: size_motion.map(AttributeValue::any_value),
             aspect_ratio: aspect_ratio_attr(aspect_ratio, match_height_constraints_first),
             min_touch_target: opt_dp(min_touch_target),
             overlay: opt_paint(overlay),
@@ -914,6 +925,14 @@ pub fn Column(
     /// inside its outline. Left out, nothing is sent.
     #[props(default)]
     backdrop: Option<Backdrop>,
+    /// A registered brush the node and its children are seen through, as CSS
+    /// `mask-image`: where the brush is clear, so is the node. Left out, nothing is sent.
+    #[props(default)]
+    mask: Option<compose_rust::ui::Mask>,
+    /// Moves the node's size to the size it is laid out at, while its children keep
+    /// theirs and are cut by the moving bounds. Left out, a change of size is at once.
+    #[props(default)]
+    size_motion: Option<compose_rust::ui::SizeMotion>,
     #[props(default)] aspect_ratio: Option<f32>,
     #[props(default)] match_height_constraints_first: bool,
     #[props(default)] min_touch_target: Option<f32>,
@@ -1004,6 +1023,26 @@ pub fn Column(
     /// Called when a torn-off window is dragged over or dropped onto this node.
     #[props(default)]
     on_window_drag_over: Option<EventHandler<compose_rust::WindowDragOver>>,
+    /// The phases of the scrolls inside this node that `on_nested_scroll` hears. Left out,
+    /// or empty, the node hears none.
+    #[props(default)]
+    nested_scroll_kinds: Option<NestedScrollKinds>,
+    /// Called for each step, in the phases `nested_scroll_kinds` names, of this node's own
+    /// scroll and of every scroll inside it. Calling `consume` on the step takes that much
+    /// of it before it is applied.
+    #[props(default)]
+    on_nested_scroll: Option<EventHandler<NestedScroll>>,
+    /// Called with what the input method gives this node while it is focused:
+    /// compositions starting, changing and ending, and text committed without one. Giving
+    /// a handler is what makes the node take platform text input, for a container that
+    /// draws its own text.
+    #[props(default)]
+    on_text_input: Option<EventHandler<TextInput>>,
+    /// Where the node draws its caret, `[x, y, width, height]` in dp from its top left,
+    /// so the input method puts its candidate window there. Left out, the node's own
+    /// rectangle is used.
+    #[props(default)]
+    text_input_caret: Option<[f32; 4]>,
 ) -> Element {
     let pointer_gestures = PointerGestures {
         on_pointer_enter,
@@ -1018,6 +1057,13 @@ pub fn Column(
     };
     rsx! {
         column {
+            ontextinput: optional_listener(on_text_input, TextInput::clone),
+            text_input_caret: text_input_caret.map(|caret| {
+                let bytes = caret.iter().flat_map(|value| value.to_le_bytes()).collect();
+                AttributeValue::any_value(crate::renderer::PropertyBytes(bytes))
+            }),
+            nested_scroll_kinds: nested_scroll_kinds.map(|kinds| i64::from(kinds.bits())),
+            onnestedscroll: optional_listener(on_nested_scroll, NestedScroll::clone),
             onbackrequested: optional_listener(on_back_requested, BackRequest::clone),
             onmotionfinished: optional_listener(on_motion_finished, |size: &MotionFinished| *size),
             match_parent_size: match_parent_size.then_some(true),
@@ -1051,6 +1097,8 @@ pub fn Column(
             corner_curve: opt_dp(corner_curve),
             size_in: size_in.map(SizeIn::attribute),
             backdrop: backdrop.map(Backdrop::attribute),
+            mask: mask.map(AttributeValue::any_value),
+            size_motion: size_motion.map(AttributeValue::any_value),
             aspect_ratio: aspect_ratio_attr(aspect_ratio, match_height_constraints_first),
             min_touch_target: opt_dp(min_touch_target),
             overlay: opt_paint(overlay),
@@ -1123,6 +1171,14 @@ pub fn Row(
     /// inside its outline. Left out, nothing is sent.
     #[props(default)]
     backdrop: Option<Backdrop>,
+    /// A registered brush the node and its children are seen through, as CSS
+    /// `mask-image`: where the brush is clear, so is the node. Left out, nothing is sent.
+    #[props(default)]
+    mask: Option<compose_rust::ui::Mask>,
+    /// Moves the node's size to the size it is laid out at, while its children keep
+    /// theirs and are cut by the moving bounds. Left out, a change of size is at once.
+    #[props(default)]
+    size_motion: Option<compose_rust::ui::SizeMotion>,
     #[props(default)] aspect_ratio: Option<f32>,
     #[props(default)] match_height_constraints_first: bool,
     #[props(default)] min_touch_target: Option<f32>,
@@ -1213,6 +1269,26 @@ pub fn Row(
     /// Called when a torn-off window is dragged over or dropped onto this node.
     #[props(default)]
     on_window_drag_over: Option<EventHandler<compose_rust::WindowDragOver>>,
+    /// The phases of the scrolls inside this node that `on_nested_scroll` hears. Left out,
+    /// or empty, the node hears none.
+    #[props(default)]
+    nested_scroll_kinds: Option<NestedScrollKinds>,
+    /// Called for each step, in the phases `nested_scroll_kinds` names, of this node's own
+    /// scroll and of every scroll inside it. Calling `consume` on the step takes that much
+    /// of it before it is applied.
+    #[props(default)]
+    on_nested_scroll: Option<EventHandler<NestedScroll>>,
+    /// Called with what the input method gives this node while it is focused:
+    /// compositions starting, changing and ending, and text committed without one. Giving
+    /// a handler is what makes the node take platform text input, for a container that
+    /// draws its own text.
+    #[props(default)]
+    on_text_input: Option<EventHandler<TextInput>>,
+    /// Where the node draws its caret, `[x, y, width, height]` in dp from its top left,
+    /// so the input method puts its candidate window there. Left out, the node's own
+    /// rectangle is used.
+    #[props(default)]
+    text_input_caret: Option<[f32; 4]>,
 ) -> Element {
     let pointer_gestures = PointerGestures {
         on_pointer_enter,
@@ -1227,6 +1303,13 @@ pub fn Row(
     };
     rsx! {
         row {
+            ontextinput: optional_listener(on_text_input, TextInput::clone),
+            text_input_caret: text_input_caret.map(|caret| {
+                let bytes = caret.iter().flat_map(|value| value.to_le_bytes()).collect();
+                AttributeValue::any_value(crate::renderer::PropertyBytes(bytes))
+            }),
+            nested_scroll_kinds: nested_scroll_kinds.map(|kinds| i64::from(kinds.bits())),
+            onnestedscroll: optional_listener(on_nested_scroll, NestedScroll::clone),
             onbackrequested: optional_listener(on_back_requested, BackRequest::clone),
             onmotionfinished: optional_listener(on_motion_finished, |size: &MotionFinished| *size),
             match_parent_size: match_parent_size.then_some(true),
@@ -1260,6 +1343,8 @@ pub fn Row(
             corner_curve: opt_dp(corner_curve),
             size_in: size_in.map(SizeIn::attribute),
             backdrop: backdrop.map(Backdrop::attribute),
+            mask: mask.map(AttributeValue::any_value),
+            size_motion: size_motion.map(AttributeValue::any_value),
             aspect_ratio: aspect_ratio_attr(aspect_ratio, match_height_constraints_first),
             min_touch_target: opt_dp(min_touch_target),
             overlay: opt_paint(overlay),
@@ -1313,6 +1398,14 @@ pub fn FlowRow(
     /// inside its outline. Left out, nothing is sent.
     #[props(default)]
     backdrop: Option<Backdrop>,
+    /// A registered brush the node and its children are seen through, as CSS
+    /// `mask-image`: where the brush is clear, so is the node. Left out, nothing is sent.
+    #[props(default)]
+    mask: Option<compose_rust::ui::Mask>,
+    /// Moves the node's size to the size it is laid out at, while its children keep
+    /// theirs and are cut by the moving bounds. Left out, a change of size is at once.
+    #[props(default)]
+    size_motion: Option<compose_rust::ui::SizeMotion>,
     #[props(default)] aspect_ratio: Option<f32>,
     #[props(default)] match_height_constraints_first: bool,
     #[props(default)] min_touch_target: Option<f32>,
@@ -1359,6 +1452,8 @@ pub fn FlowRow(
             corner_curve: opt_dp(corner_curve),
             size_in: size_in.map(SizeIn::attribute),
             backdrop: backdrop.map(Backdrop::attribute),
+            mask: mask.map(AttributeValue::any_value),
+            size_motion: size_motion.map(AttributeValue::any_value),
             aspect_ratio: aspect_ratio_attr(aspect_ratio, match_height_constraints_first),
             min_touch_target: opt_dp(min_touch_target),
             overlay: opt_paint(overlay),
@@ -1429,6 +1524,14 @@ pub fn ComposeBox(
     /// inside its outline. Left out, nothing is sent.
     #[props(default)]
     backdrop: Option<Backdrop>,
+    /// A registered brush the node and its children are seen through, as CSS
+    /// `mask-image`: where the brush is clear, so is the node. Left out, nothing is sent.
+    #[props(default)]
+    mask: Option<compose_rust::ui::Mask>,
+    /// Moves the node's size to the size it is laid out at, while its children keep
+    /// theirs and are cut by the moving bounds. Left out, a change of size is at once.
+    #[props(default)]
+    size_motion: Option<compose_rust::ui::SizeMotion>,
     #[props(default)] aspect_ratio: Option<f32>,
     #[props(default)] match_height_constraints_first: bool,
     #[props(default)] min_touch_target: Option<f32>,
@@ -1508,6 +1611,26 @@ pub fn ComposeBox(
     /// Called when a torn-off window is dragged over or dropped onto this node.
     #[props(default)]
     on_window_drag_over: Option<EventHandler<compose_rust::WindowDragOver>>,
+    /// The phases of the scrolls inside this node that `on_nested_scroll` hears. Left out,
+    /// or empty, the node hears none.
+    #[props(default)]
+    nested_scroll_kinds: Option<NestedScrollKinds>,
+    /// Called for each step, in the phases `nested_scroll_kinds` names, of this node's own
+    /// scroll and of every scroll inside it. Calling `consume` on the step takes that much
+    /// of it before it is applied.
+    #[props(default)]
+    on_nested_scroll: Option<EventHandler<NestedScroll>>,
+    /// Called with what the input method gives this node while it is focused:
+    /// compositions starting, changing and ending, and text committed without one. Giving
+    /// a handler is what makes the node take platform text input, for a container that
+    /// draws its own text.
+    #[props(default)]
+    on_text_input: Option<EventHandler<TextInput>>,
+    /// Where the node draws its caret, `[x, y, width, height]` in dp from its top left,
+    /// so the input method puts its candidate window there. Left out, the node's own
+    /// rectangle is used.
+    #[props(default)]
+    text_input_caret: Option<[f32; 4]>,
 ) -> Element {
     let pointer_gestures = PointerGestures {
         on_pointer_enter,
@@ -1522,6 +1645,13 @@ pub fn ComposeBox(
     };
     rsx! {
         composebox {
+            ontextinput: optional_listener(on_text_input, TextInput::clone),
+            text_input_caret: text_input_caret.map(|caret| {
+                let bytes = caret.iter().flat_map(|value| value.to_le_bytes()).collect();
+                AttributeValue::any_value(crate::renderer::PropertyBytes(bytes))
+            }),
+            nested_scroll_kinds: nested_scroll_kinds.map(|kinds| i64::from(kinds.bits())),
+            onnestedscroll: optional_listener(on_nested_scroll, NestedScroll::clone),
             onbackrequested: optional_listener(on_back_requested, BackRequest::clone),
             onmotionfinished: optional_listener(on_motion_finished, |size: &MotionFinished| *size),
             match_parent_size: match_parent_size.then_some(true),
@@ -1555,6 +1685,8 @@ pub fn ComposeBox(
             corner_curve: opt_dp(corner_curve),
             size_in: size_in.map(SizeIn::attribute),
             backdrop: backdrop.map(Backdrop::attribute),
+            mask: mask.map(AttributeValue::any_value),
+            size_motion: size_motion.map(AttributeValue::any_value),
             aspect_ratio: aspect_ratio_attr(aspect_ratio, match_height_constraints_first),
             min_touch_target: opt_dp(min_touch_target),
             overlay: opt_paint(overlay),
@@ -1592,6 +1724,10 @@ pub fn ScrollColumn(
     /// the visible area, like CSS `scroll-snap-align: start`. Left out, it scrolls freely.
     #[props(default)]
     snap: Option<Snap>,
+    /// How the scrollbar is drawn: `Thin`, or `None` for no bar at all, with scrolling
+    /// as it was. Left out, the design system's bar.
+    #[props(default)]
+    scrollbar_width: Option<compose_rust::schema::ScrollbarWidth>,
     /// Called with a request to go back that no open overlay and no focused control
     /// took. The innermost container with a handler hears it first; calling `consume`
     /// on it stops it there, and leaving it lets the next container out hear it. Left
@@ -1616,6 +1752,14 @@ pub fn ScrollColumn(
     /// inside its outline. Left out, nothing is sent.
     #[props(default)]
     backdrop: Option<Backdrop>,
+    /// A registered brush the node and its children are seen through, as CSS
+    /// `mask-image`: where the brush is clear, so is the node. Left out, nothing is sent.
+    #[props(default)]
+    mask: Option<compose_rust::ui::Mask>,
+    /// Moves the node's size to the size it is laid out at, while its children keep
+    /// theirs and are cut by the moving bounds. Left out, a change of size is at once.
+    #[props(default)]
+    size_motion: Option<compose_rust::ui::SizeMotion>,
     #[props(default)] aspect_ratio: Option<f32>,
     #[props(default)] match_height_constraints_first: bool,
     #[props(default)] min_touch_target: Option<f32>,
@@ -1674,6 +1818,15 @@ pub fn ScrollColumn(
     /// Called on wheel or trackpad scroll over this node. Subscribes to `PointerKinds::WHEEL`.
     #[props(default)]
     on_scroll: Option<EventHandler<PointerEvent>>,
+    /// The phases of the scrolls inside this node that `on_nested_scroll` hears. Left out,
+    /// or empty, the node hears none.
+    #[props(default)]
+    nested_scroll_kinds: Option<NestedScrollKinds>,
+    /// Called for each step, in the phases `nested_scroll_kinds` names, of this node's own
+    /// scroll and of every scroll inside it. Calling `consume` on the step takes that much
+    /// of it before it is applied.
+    #[props(default)]
+    on_nested_scroll: Option<EventHandler<NestedScroll>>,
 ) -> Element {
     let pointer_gestures = PointerGestures {
         on_pointer_enter,
@@ -1688,8 +1841,13 @@ pub fn ScrollColumn(
     };
     rsx! {
         scrollcolumn {
+            nested_scroll_kinds: nested_scroll_kinds.map(|kinds| i64::from(kinds.bits())),
+            onnestedscroll: optional_listener(on_nested_scroll, NestedScroll::clone),
             onbackrequested: optional_listener(on_back_requested, BackRequest::clone),
             snap: opt_role(snap.filter(|snap| *snap != Snap::None)),
+            scrollbar_width: opt_role(
+                scrollbar_width.filter(|width| *width != compose_rust::schema::ScrollbarWidth::Auto),
+            ),
             onscrollchanged: optional_listener(on_scroll_changed, |change: &ScrollChange| *change),
             match_parent_size: match_parent_size.then_some(true),
             window_drag,
@@ -1710,6 +1868,8 @@ pub fn ScrollColumn(
             corner_curve: opt_dp(corner_curve),
             size_in: size_in.map(SizeIn::attribute),
             backdrop: backdrop.map(Backdrop::attribute),
+            mask: mask.map(AttributeValue::any_value),
+            size_motion: size_motion.map(AttributeValue::any_value),
             aspect_ratio: aspect_ratio_attr(aspect_ratio, match_height_constraints_first),
             min_touch_target: opt_dp(min_touch_target),
             overlay: opt_paint(overlay),
@@ -1745,6 +1905,10 @@ pub fn ScrollRow(
     /// the visible area, like CSS `scroll-snap-align: start`. Left out, it scrolls freely.
     #[props(default)]
     snap: Option<Snap>,
+    /// How the scrollbar is drawn: `Thin`, or `None` for no bar at all, with scrolling
+    /// as it was. Left out, the design system's bar.
+    #[props(default)]
+    scrollbar_width: Option<compose_rust::schema::ScrollbarWidth>,
     /// Called with a request to go back that no open overlay and no focused control
     /// took. The innermost container with a handler hears it first; calling `consume`
     /// on it stops it there, and leaving it lets the next container out hear it. Left
@@ -1769,6 +1933,14 @@ pub fn ScrollRow(
     /// inside its outline. Left out, nothing is sent.
     #[props(default)]
     backdrop: Option<Backdrop>,
+    /// A registered brush the node and its children are seen through, as CSS
+    /// `mask-image`: where the brush is clear, so is the node. Left out, nothing is sent.
+    #[props(default)]
+    mask: Option<compose_rust::ui::Mask>,
+    /// Moves the node's size to the size it is laid out at, while its children keep
+    /// theirs and are cut by the moving bounds. Left out, a change of size is at once.
+    #[props(default)]
+    size_motion: Option<compose_rust::ui::SizeMotion>,
     #[props(default)] aspect_ratio: Option<f32>,
     #[props(default)] match_height_constraints_first: bool,
     #[props(default)] min_touch_target: Option<f32>,
@@ -1827,6 +1999,15 @@ pub fn ScrollRow(
     /// Called on wheel or trackpad scroll over this node. Subscribes to `PointerKinds::WHEEL`.
     #[props(default)]
     on_scroll: Option<EventHandler<PointerEvent>>,
+    /// The phases of the scrolls inside this node that `on_nested_scroll` hears. Left out,
+    /// or empty, the node hears none.
+    #[props(default)]
+    nested_scroll_kinds: Option<NestedScrollKinds>,
+    /// Called for each step, in the phases `nested_scroll_kinds` names, of this node's own
+    /// scroll and of every scroll inside it. Calling `consume` on the step takes that much
+    /// of it before it is applied.
+    #[props(default)]
+    on_nested_scroll: Option<EventHandler<NestedScroll>>,
 ) -> Element {
     let pointer_gestures = PointerGestures {
         on_pointer_enter,
@@ -1841,8 +2022,13 @@ pub fn ScrollRow(
     };
     rsx! {
         scrollrow {
+            nested_scroll_kinds: nested_scroll_kinds.map(|kinds| i64::from(kinds.bits())),
+            onnestedscroll: optional_listener(on_nested_scroll, NestedScroll::clone),
             onbackrequested: optional_listener(on_back_requested, BackRequest::clone),
             snap: opt_role(snap.filter(|snap| *snap != Snap::None)),
+            scrollbar_width: opt_role(
+                scrollbar_width.filter(|width| *width != compose_rust::schema::ScrollbarWidth::Auto),
+            ),
             onscrollchanged: optional_listener(on_scroll_changed, |change: &ScrollChange| *change),
             match_parent_size: match_parent_size.then_some(true),
             window_drag,
@@ -1863,6 +2049,8 @@ pub fn ScrollRow(
             corner_curve: opt_dp(corner_curve),
             size_in: size_in.map(SizeIn::attribute),
             backdrop: backdrop.map(Backdrop::attribute),
+            mask: mask.map(AttributeValue::any_value),
+            size_motion: size_motion.map(AttributeValue::any_value),
             aspect_ratio: aspect_ratio_attr(aspect_ratio, match_height_constraints_first),
             min_touch_target: opt_dp(min_touch_target),
             overlay: opt_paint(overlay),
@@ -1912,6 +2100,14 @@ pub fn Text(
     /// inside its outline. Left out, nothing is sent.
     #[props(default)]
     backdrop: Option<Backdrop>,
+    /// A registered brush the node and its children are seen through, as CSS
+    /// `mask-image`: where the brush is clear, so is the node. Left out, nothing is sent.
+    #[props(default)]
+    mask: Option<compose_rust::ui::Mask>,
+    /// Moves the node's size to the size it is laid out at, while its children keep
+    /// theirs and are cut by the moving bounds. Left out, a change of size is at once.
+    #[props(default)]
+    size_motion: Option<compose_rust::ui::SizeMotion>,
     #[props(default)] aspect_ratio: Option<f32>,
     #[props(default)] match_height_constraints_first: bool,
     #[props(default)] min_touch_target: Option<f32>,
@@ -1936,6 +2132,11 @@ pub fn Text(
     #[props(default)] font_size: Option<f32>,
     #[props(default)] font_weight: Option<u16>,
     #[props(default)] line_height: Option<f32>,
+    /// The line height as a multiple of the font size, as CSS's unitless `line-height`.
+    /// Where both this and `line_height` are set, this one is used. Left out, nothing is
+    /// sent.
+    #[props(default)]
+    line_height_em: Option<f32>,
     #[props(default)] letter_spacing: Option<f32>,
     #[props(default)] color: Option<Paint>,
     #[props(default)] text_align: Option<TextAlign>,
@@ -2030,6 +2231,9 @@ pub fn Text(
         .then(|| AttributeValue::any_value(crate::renderer::SpanFontTable(spans.clone())));
     // The OpenType features each run names travel beside the runs the same way, and only
     // a text whose runs name some carries them at all.
+    // The sizes and letter spacing its runs set for themselves, beside the runs.
+    let span_metrics = (spans.metrics_entry_count() > 0)
+        .then(|| AttributeValue::any_value(crate::renderer::SpanMetricsTable(spans.clone())));
     let span_font_features = (spans.feature_entry_count() > 0)
         .then(|| AttributeValue::any_value(crate::renderer::SpanFeatureTable(spans.clone())));
     let spans = (!spans.is_empty()).then(|| AttributeValue::any_value(spans));
@@ -2064,6 +2268,8 @@ pub fn Text(
                     corner_curve: opt_dp(corner_curve),
                     size_in: size_in.map(SizeIn::attribute),
                     backdrop: backdrop.map(Backdrop::attribute),
+            mask: mask.map(AttributeValue::any_value),
+            size_motion: size_motion.map(AttributeValue::any_value),
                     aspect_ratio: aspect_ratio_attr(aspect_ratio, match_height_constraints_first),
                     min_touch_target: opt_dp(min_touch_target),
                     overlay: opt_paint(overlay),
@@ -2082,6 +2288,7 @@ pub fn Text(
                     // about runs travels exactly as it did before runs existed.
                     span_fonts,
                     span_font_features,
+                    span_metrics,
                     spans,
                     text,
                     // Sent only when there is one, and as its tag when there is:
@@ -2098,6 +2305,7 @@ pub fn Text(
                     font_size: dp(font_size),
                     font_weight: i64::from(font_weight.unwrap_or(0)),
                     line_height: dp(line_height),
+                    line_height_em: line_height_em.map(f64::from),
                     // 0 is a spacing of its own, no extra space, so only a spacing that is
                     // left out sends nothing and takes the type role's.
                     letter_spacing: opt_dp(letter_spacing),
@@ -2145,6 +2353,14 @@ pub fn TextField(
     /// inside its outline. Left out, nothing is sent.
     #[props(default)]
     backdrop: Option<Backdrop>,
+    /// A registered brush the node and its children are seen through, as CSS
+    /// `mask-image`: where the brush is clear, so is the node. Left out, nothing is sent.
+    #[props(default)]
+    mask: Option<compose_rust::ui::Mask>,
+    /// Moves the node's size to the size it is laid out at, while its children keep
+    /// theirs and are cut by the moving bounds. Left out, a change of size is at once.
+    #[props(default)]
+    size_motion: Option<compose_rust::ui::SizeMotion>,
     #[props(default)] aspect_ratio: Option<f32>,
     #[props(default)] match_height_constraints_first: bool,
     #[props(default)] min_touch_target: Option<f32>,
@@ -2175,11 +2391,30 @@ pub fn TextField(
     #[props(default)] on_submit: EventHandler<String>,
     #[props(default)] on_focus_lost: EventHandler<()>,
     #[props(default)] on_key_down: EventHandler<KeyEvent>,
+    /// Asked before the field pastes, from the shortcut, the context menu or any other
+    /// way the platform pastes. Calling `consume` on the request drops the paste; leaving
+    /// it lets the field insert the text. Left out, the field pastes and asks nobody.
+    #[props(default)]
+    on_paste: Option<EventHandler<compose_rust::PasteRequest>>,
     /// Drawn without the design system's frame: no fill, line, underline, corner clip,
     /// inner padding, minimum height or focus line. A `background` or a border given here
     /// is still drawn.
     #[props(default)]
     bare: bool,
+    /// The line height as a multiple of the font size, as CSS's unitless `line-height`.
+    /// Where both this and `line_height` are set, this one is used. Left out, nothing is
+    /// sent.
+    #[props(default)]
+    line_height_em: Option<f32>,
+    /// Draws the text as one mask character per character, for a password. Copy and cut
+    /// are refused and assistive technology is not read the value; `on_change` still
+    /// hears what was typed.
+    #[props(default)]
+    obscured: bool,
+    /// Which soft keyboard the field asks for. `Number` and `Decimal` also keep out what
+    /// is not a number. Left out, an ordinary text keyboard.
+    #[props(default)]
+    input_kind: Option<compose_rust::schema::TextInputKind>,
     /// Called when the field gains the keyboard focus. Left out, the Renderer is not asked
     /// to report it.
     #[props(default)]
@@ -2260,6 +2495,8 @@ pub fn TextField(
             corner_curve: opt_dp(corner_curve),
             size_in: size_in.map(SizeIn::attribute),
             backdrop: backdrop.map(Backdrop::attribute),
+            mask: mask.map(AttributeValue::any_value),
+            size_motion: size_motion.map(AttributeValue::any_value),
             aspect_ratio: aspect_ratio_attr(aspect_ratio, match_height_constraints_first),
             min_touch_target: opt_dp(min_touch_target),
             overlay: opt_paint(overlay),
@@ -2284,7 +2521,13 @@ pub fn TextField(
             onsubmit: move |event| on_submit.call((*event.data()).clone()),
             onfocuslost: move |_| on_focus_lost.call(()),
             onkeydown: move |event| on_key_down.call((*event.data()).clone()),
+            onpaste: optional_listener(on_paste, compose_rust::PasteRequest::clone),
             bare: bare.then_some(true),
+            line_height_em: line_height_em.map(f64::from),
+            text_field_obscured: obscured.then_some(true),
+            text_field_input_kind: input_kind
+                .filter(|kind| *kind != compose_rust::schema::TextInputKind::Text)
+                .map(|kind| i64::from(kind as u8)),
             onfocusgained: optional_listener(on_focus_gained, |_: &()| ()),
             onkeyup: optional_listener(on_key_up, KeyEvent::clone),
         }
@@ -2316,6 +2559,14 @@ pub fn Button(
     /// inside its outline. Left out, nothing is sent.
     #[props(default)]
     backdrop: Option<Backdrop>,
+    /// A registered brush the node and its children are seen through, as CSS
+    /// `mask-image`: where the brush is clear, so is the node. Left out, nothing is sent.
+    #[props(default)]
+    mask: Option<compose_rust::ui::Mask>,
+    /// Moves the node's size to the size it is laid out at, while its children keep
+    /// theirs and are cut by the moving bounds. Left out, a change of size is at once.
+    #[props(default)]
+    size_motion: Option<compose_rust::ui::SizeMotion>,
     #[props(default)] aspect_ratio: Option<f32>,
     #[props(default)] match_height_constraints_first: bool,
     #[props(default)] min_touch_target: Option<f32>,
@@ -2364,6 +2615,11 @@ pub fn Button(
     /// Left out, nothing is sent.
     #[props(into, default)]
     shortcut_label: Option<String>,
+    /// The line height as a multiple of the font size, as CSS's unitless `line-height`.
+    /// Where both this and `line_height` are set, this one is used. Left out, nothing is
+    /// sent.
+    #[props(default)]
+    line_height_em: Option<f32>,
     /// Makes the button an item of the `Menu` it is in, one that can be chosen. A menu
     /// made only of entries is one the operating system can put up as its own. Sent only
     /// when true.
@@ -2389,6 +2645,8 @@ pub fn Button(
             corner_curve: opt_dp(corner_curve),
             size_in: size_in.map(SizeIn::attribute),
             backdrop: backdrop.map(Backdrop::attribute),
+            mask: mask.map(AttributeValue::any_value),
+            size_motion: size_motion.map(AttributeValue::any_value),
             aspect_ratio: aspect_ratio_attr(aspect_ratio, match_height_constraints_first),
             min_touch_target: opt_dp(min_touch_target),
             overlay: opt_paint(overlay),
@@ -2411,6 +2669,7 @@ pub fn Button(
             max_lines: i64::from(max_lines.unwrap_or(0)),
             overflow: role(overflow),
             shortcut_label,
+            line_height_em: line_height_em.map(f64::from),
             menu_entry: menu_entry.then_some(true),
             onclick: move |_| on_click.call(()),
         }
@@ -2453,6 +2712,14 @@ pub fn Spacer(
     /// inside its outline. Left out, nothing is sent.
     #[props(default)]
     backdrop: Option<Backdrop>,
+    /// A registered brush the node and its children are seen through, as CSS
+    /// `mask-image`: where the brush is clear, so is the node. Left out, nothing is sent.
+    #[props(default)]
+    mask: Option<compose_rust::ui::Mask>,
+    /// Moves the node's size to the size it is laid out at, while its children keep
+    /// theirs and are cut by the moving bounds. Left out, a change of size is at once.
+    #[props(default)]
+    size_motion: Option<compose_rust::ui::SizeMotion>,
     #[props(default)] aspect_ratio: Option<f32>,
     #[props(default)] match_height_constraints_first: bool,
     #[props(default)] min_touch_target: Option<f32>,
@@ -2510,6 +2777,15 @@ pub fn Spacer(
     /// Called on wheel or trackpad scroll over this node. Subscribes to `PointerKinds::WHEEL`.
     #[props(default)]
     on_scroll: Option<EventHandler<PointerEvent>>,
+    /// The phases of the scrolls inside this node that `on_nested_scroll` hears. Left out,
+    /// or empty, the node hears none.
+    #[props(default)]
+    nested_scroll_kinds: Option<NestedScrollKinds>,
+    /// Called for each step, in the phases `nested_scroll_kinds` names, of this node's own
+    /// scroll and of every scroll inside it. Calling `consume` on the step takes that much
+    /// of it before it is applied.
+    #[props(default)]
+    on_nested_scroll: Option<EventHandler<NestedScroll>>,
 ) -> Element {
     let pointer_gestures = PointerGestures {
         on_pointer_enter,
@@ -2524,6 +2800,8 @@ pub fn Spacer(
     };
     rsx! {
         spacer {
+            nested_scroll_kinds: nested_scroll_kinds.map(|kinds| i64::from(kinds.bits())),
+            onnestedscroll: optional_listener(on_nested_scroll, NestedScroll::clone),
             cursor: opt_role(cursor),
             user_select: opt_role(user_select),
             pointer_kinds: pointer_gestures.kinds(pointer_kinds),
@@ -2540,6 +2818,8 @@ pub fn Spacer(
             corner_curve: opt_dp(corner_curve),
             size_in: size_in.map(SizeIn::attribute),
             backdrop: backdrop.map(Backdrop::attribute),
+            mask: mask.map(AttributeValue::any_value),
+            size_motion: size_motion.map(AttributeValue::any_value),
             aspect_ratio: aspect_ratio_attr(aspect_ratio, match_height_constraints_first),
             min_touch_target: opt_dp(min_touch_target),
             overlay: opt_paint(overlay),
@@ -2590,6 +2870,14 @@ pub fn LazyColumn(
     /// inside its outline. Left out, nothing is sent.
     #[props(default)]
     backdrop: Option<Backdrop>,
+    /// A registered brush the node and its children are seen through, as CSS
+    /// `mask-image`: where the brush is clear, so is the node. Left out, nothing is sent.
+    #[props(default)]
+    mask: Option<compose_rust::ui::Mask>,
+    /// Moves the node's size to the size it is laid out at, while its children keep
+    /// theirs and are cut by the moving bounds. Left out, a change of size is at once.
+    #[props(default)]
+    size_motion: Option<compose_rust::ui::SizeMotion>,
     #[props(default)] aspect_ratio: Option<f32>,
     #[props(default)] match_height_constraints_first: bool,
     #[props(default)] min_touch_target: Option<f32>,
@@ -2608,6 +2896,15 @@ pub fn LazyColumn(
     item_count: usize,
     #[props(default)] key_of: Option<Callback<usize, String>>,
     item: Callback<usize, Element>,
+    /// The phases of the scrolls inside this node that `on_nested_scroll` hears. Left out,
+    /// or empty, the node hears none.
+    #[props(default)]
+    nested_scroll_kinds: Option<NestedScrollKinds>,
+    /// Called for each step, in the phases `nested_scroll_kinds` names, of this node's own
+    /// scroll and of every scroll inside it. Calling `consume` on the step takes that much
+    /// of it before it is applied.
+    #[props(default)]
+    on_nested_scroll: Option<EventHandler<NestedScroll>>,
 ) -> Element {
     let mut range = use_signal(|| (0_usize, 0_usize));
     let (start, count) = range();
@@ -2615,6 +2912,8 @@ pub fn LazyColumn(
     let last = first.saturating_add(count).min(item_count);
     rsx! {
         lazycolumn {
+            nested_scroll_kinds: nested_scroll_kinds.map(|kinds| i64::from(kinds.bits())),
+            onnestedscroll: optional_listener(on_nested_scroll, NestedScroll::clone),
             onscrollchanged: optional_listener(on_scroll_changed, |change: &ScrollChange| *change),
             weight: opt_dp(weight.filter(|_| weight_fill)),
             weight_unfilled: opt_dp(weight.filter(|_| !weight_fill)),
@@ -2628,6 +2927,8 @@ pub fn LazyColumn(
             corner_curve: opt_dp(corner_curve),
             size_in: size_in.map(SizeIn::attribute),
             backdrop: backdrop.map(Backdrop::attribute),
+            mask: mask.map(AttributeValue::any_value),
+            size_motion: size_motion.map(AttributeValue::any_value),
             aspect_ratio: aspect_ratio_attr(aspect_ratio, match_height_constraints_first),
             min_touch_target: opt_dp(min_touch_target),
             overlay: opt_paint(overlay),
@@ -2701,6 +3002,14 @@ pub fn Card(
     /// inside its outline. Left out, nothing is sent.
     #[props(default)]
     backdrop: Option<Backdrop>,
+    /// A registered brush the node and its children are seen through, as CSS
+    /// `mask-image`: where the brush is clear, so is the node. Left out, nothing is sent.
+    #[props(default)]
+    mask: Option<compose_rust::ui::Mask>,
+    /// Moves the node's size to the size it is laid out at, while its children keep
+    /// theirs and are cut by the moving bounds. Left out, a change of size is at once.
+    #[props(default)]
+    size_motion: Option<compose_rust::ui::SizeMotion>,
     #[props(default)] aspect_ratio: Option<f32>,
     #[props(default)] match_height_constraints_first: bool,
     #[props(default)] min_touch_target: Option<f32>,
@@ -2779,6 +3088,15 @@ pub fn Card(
     /// Called when a torn-off window is dragged over or dropped onto this node.
     #[props(default)]
     on_window_drag_over: Option<EventHandler<compose_rust::WindowDragOver>>,
+    /// The phases of the scrolls inside this node that `on_nested_scroll` hears. Left out,
+    /// or empty, the node hears none.
+    #[props(default)]
+    nested_scroll_kinds: Option<NestedScrollKinds>,
+    /// Called for each step, in the phases `nested_scroll_kinds` names, of this node's own
+    /// scroll and of every scroll inside it. Calling `consume` on the step takes that much
+    /// of it before it is applied.
+    #[props(default)]
+    on_nested_scroll: Option<EventHandler<NestedScroll>>,
 ) -> Element {
     let pointer_gestures = PointerGestures {
         on_pointer_enter,
@@ -2793,6 +3111,8 @@ pub fn Card(
     };
     rsx! {
         card {
+            nested_scroll_kinds: nested_scroll_kinds.map(|kinds| i64::from(kinds.bits())),
+            onnestedscroll: optional_listener(on_nested_scroll, NestedScroll::clone),
             onmotionfinished: optional_listener(on_motion_finished, |size: &MotionFinished| *size),
             match_parent_size: match_parent_size.then_some(true),
             window_drag,
@@ -2825,6 +3145,8 @@ pub fn Card(
             corner_curve: opt_dp(corner_curve),
             size_in: size_in.map(SizeIn::attribute),
             backdrop: backdrop.map(Backdrop::attribute),
+            mask: mask.map(AttributeValue::any_value),
+            size_motion: size_motion.map(AttributeValue::any_value),
             aspect_ratio: aspect_ratio_attr(aspect_ratio, match_height_constraints_first),
             min_touch_target: opt_dp(min_touch_target),
             overlay: opt_paint(overlay),
@@ -2888,6 +3210,14 @@ pub fn Surface(
     /// inside its outline. Left out, nothing is sent.
     #[props(default)]
     backdrop: Option<Backdrop>,
+    /// A registered brush the node and its children are seen through, as CSS
+    /// `mask-image`: where the brush is clear, so is the node. Left out, nothing is sent.
+    #[props(default)]
+    mask: Option<compose_rust::ui::Mask>,
+    /// Moves the node's size to the size it is laid out at, while its children keep
+    /// theirs and are cut by the moving bounds. Left out, a change of size is at once.
+    #[props(default)]
+    size_motion: Option<compose_rust::ui::SizeMotion>,
     #[props(default)] aspect_ratio: Option<f32>,
     #[props(default)] match_height_constraints_first: bool,
     #[props(default)] min_touch_target: Option<f32>,
@@ -2962,6 +3292,15 @@ pub fn Surface(
     /// Called when a torn-off window is dragged over or dropped onto this node.
     #[props(default)]
     on_window_drag_over: Option<EventHandler<compose_rust::WindowDragOver>>,
+    /// The phases of the scrolls inside this node that `on_nested_scroll` hears. Left out,
+    /// or empty, the node hears none.
+    #[props(default)]
+    nested_scroll_kinds: Option<NestedScrollKinds>,
+    /// Called for each step, in the phases `nested_scroll_kinds` names, of this node's own
+    /// scroll and of every scroll inside it. Calling `consume` on the step takes that much
+    /// of it before it is applied.
+    #[props(default)]
+    on_nested_scroll: Option<EventHandler<NestedScroll>>,
 ) -> Element {
     let pointer_gestures = PointerGestures {
         on_pointer_enter,
@@ -2976,6 +3315,8 @@ pub fn Surface(
     };
     rsx! {
         surface {
+            nested_scroll_kinds: nested_scroll_kinds.map(|kinds| i64::from(kinds.bits())),
+            onnestedscroll: optional_listener(on_nested_scroll, NestedScroll::clone),
             onmotionfinished: optional_listener(on_motion_finished, |size: &MotionFinished| *size),
             match_parent_size: match_parent_size.then_some(true),
             window_drag,
@@ -3008,6 +3349,8 @@ pub fn Surface(
             corner_curve: opt_dp(corner_curve),
             size_in: size_in.map(SizeIn::attribute),
             backdrop: backdrop.map(Backdrop::attribute),
+            mask: mask.map(AttributeValue::any_value),
+            size_motion: size_motion.map(AttributeValue::any_value),
             aspect_ratio: aspect_ratio_attr(aspect_ratio, match_height_constraints_first),
             min_touch_target: opt_dp(min_touch_target),
             overlay: opt_paint(overlay),
@@ -3055,6 +3398,14 @@ pub fn Dialog(
     /// inside its outline. Left out, nothing is sent.
     #[props(default)]
     backdrop: Option<Backdrop>,
+    /// A registered brush the node and its children are seen through, as CSS
+    /// `mask-image`: where the brush is clear, so is the node. Left out, nothing is sent.
+    #[props(default)]
+    mask: Option<compose_rust::ui::Mask>,
+    /// Moves the node's size to the size it is laid out at, while its children keep
+    /// theirs and are cut by the moving bounds. Left out, a change of size is at once.
+    #[props(default)]
+    size_motion: Option<compose_rust::ui::SizeMotion>,
     #[props(default)] aspect_ratio: Option<f32>,
     #[props(default)] match_height_constraints_first: bool,
     #[props(default)] min_touch_target: Option<f32>,
@@ -3089,6 +3440,8 @@ pub fn Dialog(
             corner_curve: opt_dp(corner_curve),
             size_in: size_in.map(SizeIn::attribute),
             backdrop: backdrop.map(Backdrop::attribute),
+            mask: mask.map(AttributeValue::any_value),
+            size_motion: size_motion.map(AttributeValue::any_value),
             aspect_ratio: aspect_ratio_attr(aspect_ratio, match_height_constraints_first),
             min_touch_target: opt_dp(min_touch_target),
             overlay: opt_paint(overlay),
@@ -3139,6 +3492,14 @@ pub fn Menu(
     /// inside its outline. Left out, nothing is sent.
     #[props(default)]
     backdrop: Option<Backdrop>,
+    /// A registered brush the node and its children are seen through, as CSS
+    /// `mask-image`: where the brush is clear, so is the node. Left out, nothing is sent.
+    #[props(default)]
+    mask: Option<compose_rust::ui::Mask>,
+    /// Moves the node's size to the size it is laid out at, while its children keep
+    /// theirs and are cut by the moving bounds. Left out, a change of size is at once.
+    #[props(default)]
+    size_motion: Option<compose_rust::ui::SizeMotion>,
     #[props(default)] aspect_ratio: Option<f32>,
     #[props(default)] match_height_constraints_first: bool,
     #[props(default)] min_touch_target: Option<f32>,
@@ -3178,6 +3539,8 @@ pub fn Menu(
             corner_curve: opt_dp(corner_curve),
             size_in: size_in.map(SizeIn::attribute),
             backdrop: backdrop.map(Backdrop::attribute),
+            mask: mask.map(AttributeValue::any_value),
+            size_motion: size_motion.map(AttributeValue::any_value),
             aspect_ratio: aspect_ratio_attr(aspect_ratio, match_height_constraints_first),
             min_touch_target: opt_dp(min_touch_target),
             overlay: opt_paint(overlay),
@@ -3233,6 +3596,14 @@ pub fn Popover(
     /// inside its outline. Left out, nothing is sent.
     #[props(default)]
     backdrop: Option<Backdrop>,
+    /// A registered brush the node and its children are seen through, as CSS
+    /// `mask-image`: where the brush is clear, so is the node. Left out, nothing is sent.
+    #[props(default)]
+    mask: Option<compose_rust::ui::Mask>,
+    /// Moves the node's size to the size it is laid out at, while its children keep
+    /// theirs and are cut by the moving bounds. Left out, a change of size is at once.
+    #[props(default)]
+    size_motion: Option<compose_rust::ui::SizeMotion>,
     #[props(default)] aspect_ratio: Option<f32>,
     #[props(default)] match_height_constraints_first: bool,
     #[props(default)] min_touch_target: Option<f32>,
@@ -3268,6 +3639,12 @@ pub fn Popover(
     #[props(default)] on_dismiss: EventHandler<()>,
     anchor: Element,
     children: Element,
+    /// The `descendant_key` of the box the content opens beside, instead of the anchor.
+    /// Along the side `placement` names the content stands `offset` away from that box and
+    /// flips to its other side when there is no room; across that side it still lines up
+    /// with the anchor. Left out, or naming no node, the content opens beside the anchor.
+    #[props(into, default)]
+    side_box: Option<String>,
 ) -> Element {
     // A colour says both that the window is dimmed and with what; `true` alone leaves the
     // colour to the design system.
@@ -3278,6 +3655,7 @@ pub fn Popover(
     };
     rsx! {
         popover {
+            side_box,
             weight: opt_dp(weight.filter(|_| weight_fill)),
             weight_unfilled: opt_dp(weight.filter(|_| !weight_fill)),
             width: opt_dp(width),
@@ -3290,6 +3668,8 @@ pub fn Popover(
             corner_curve: opt_dp(corner_curve),
             size_in: size_in.map(SizeIn::attribute),
             backdrop: backdrop.map(Backdrop::attribute),
+            mask: mask.map(AttributeValue::any_value),
+            size_motion: size_motion.map(AttributeValue::any_value),
             aspect_ratio: aspect_ratio_attr(aspect_ratio, match_height_constraints_first),
             min_touch_target: opt_dp(min_touch_target),
             overlay: opt_paint(overlay),
@@ -3348,6 +3728,14 @@ pub fn Tabs(
     /// inside its outline. Left out, nothing is sent.
     #[props(default)]
     backdrop: Option<Backdrop>,
+    /// A registered brush the node and its children are seen through, as CSS
+    /// `mask-image`: where the brush is clear, so is the node. Left out, nothing is sent.
+    #[props(default)]
+    mask: Option<compose_rust::ui::Mask>,
+    /// Moves the node's size to the size it is laid out at, while its children keep
+    /// theirs and are cut by the moving bounds. Left out, a change of size is at once.
+    #[props(default)]
+    size_motion: Option<compose_rust::ui::SizeMotion>,
     #[props(default)] aspect_ratio: Option<f32>,
     #[props(default)] match_height_constraints_first: bool,
     #[props(default)] min_touch_target: Option<f32>,
@@ -3381,6 +3769,8 @@ pub fn Tabs(
             corner_curve: opt_dp(corner_curve),
             size_in: size_in.map(SizeIn::attribute),
             backdrop: backdrop.map(Backdrop::attribute),
+            mask: mask.map(AttributeValue::any_value),
+            size_motion: size_motion.map(AttributeValue::any_value),
             aspect_ratio: aspect_ratio_attr(aspect_ratio, match_height_constraints_first),
             min_touch_target: opt_dp(min_touch_target),
             overlay: opt_paint(overlay),
@@ -3423,6 +3813,14 @@ pub fn TopAppBar(
     /// inside its outline. Left out, nothing is sent.
     #[props(default)]
     backdrop: Option<Backdrop>,
+    /// A registered brush the node and its children are seen through, as CSS
+    /// `mask-image`: where the brush is clear, so is the node. Left out, nothing is sent.
+    #[props(default)]
+    mask: Option<compose_rust::ui::Mask>,
+    /// Moves the node's size to the size it is laid out at, while its children keep
+    /// theirs and are cut by the moving bounds. Left out, a change of size is at once.
+    #[props(default)]
+    size_motion: Option<compose_rust::ui::SizeMotion>,
     #[props(default)] aspect_ratio: Option<f32>,
     #[props(default)] match_height_constraints_first: bool,
     #[props(default)] min_touch_target: Option<f32>,
@@ -3469,6 +3867,8 @@ pub fn TopAppBar(
             corner_curve: opt_dp(corner_curve),
             size_in: size_in.map(SizeIn::attribute),
             backdrop: backdrop.map(Backdrop::attribute),
+            mask: mask.map(AttributeValue::any_value),
+            size_motion: size_motion.map(AttributeValue::any_value),
             aspect_ratio: aspect_ratio_attr(aspect_ratio, match_height_constraints_first),
             min_touch_target: opt_dp(min_touch_target),
             overlay: opt_paint(overlay),
@@ -3516,6 +3916,14 @@ pub fn LazyRow(
     /// inside its outline. Left out, nothing is sent.
     #[props(default)]
     backdrop: Option<Backdrop>,
+    /// A registered brush the node and its children are seen through, as CSS
+    /// `mask-image`: where the brush is clear, so is the node. Left out, nothing is sent.
+    #[props(default)]
+    mask: Option<compose_rust::ui::Mask>,
+    /// Moves the node's size to the size it is laid out at, while its children keep
+    /// theirs and are cut by the moving bounds. Left out, a change of size is at once.
+    #[props(default)]
+    size_motion: Option<compose_rust::ui::SizeMotion>,
     #[props(default)] aspect_ratio: Option<f32>,
     #[props(default)] match_height_constraints_first: bool,
     #[props(default)] min_touch_target: Option<f32>,
@@ -3534,6 +3942,15 @@ pub fn LazyRow(
     item_count: usize,
     #[props(default)] key_of: Option<Callback<usize, String>>,
     item: Callback<usize, Element>,
+    /// The phases of the scrolls inside this node that `on_nested_scroll` hears. Left out,
+    /// or empty, the node hears none.
+    #[props(default)]
+    nested_scroll_kinds: Option<NestedScrollKinds>,
+    /// Called for each step, in the phases `nested_scroll_kinds` names, of this node's own
+    /// scroll and of every scroll inside it. Calling `consume` on the step takes that much
+    /// of it before it is applied.
+    #[props(default)]
+    on_nested_scroll: Option<EventHandler<NestedScroll>>,
 ) -> Element {
     let mut range = use_signal(|| (0_usize, 0_usize));
     let (start, count) = range();
@@ -3541,6 +3958,8 @@ pub fn LazyRow(
     let last = first.saturating_add(count).min(item_count);
     rsx! {
         lazyrow {
+            nested_scroll_kinds: nested_scroll_kinds.map(|kinds| i64::from(kinds.bits())),
+            onnestedscroll: optional_listener(on_nested_scroll, NestedScroll::clone),
             onscrollchanged: optional_listener(on_scroll_changed, |change: &ScrollChange| *change),
             weight: opt_dp(weight.filter(|_| weight_fill)),
             weight_unfilled: opt_dp(weight.filter(|_| !weight_fill)),
@@ -3554,6 +3973,8 @@ pub fn LazyRow(
             corner_curve: opt_dp(corner_curve),
             size_in: size_in.map(SizeIn::attribute),
             backdrop: backdrop.map(Backdrop::attribute),
+            mask: mask.map(AttributeValue::any_value),
+            size_motion: size_motion.map(AttributeValue::any_value),
             aspect_ratio: aspect_ratio_attr(aspect_ratio, match_height_constraints_first),
             min_touch_target: opt_dp(min_touch_target),
             overlay: opt_paint(overlay),
@@ -3607,6 +4028,14 @@ pub fn Tooltip(
     /// inside its outline. Left out, nothing is sent.
     #[props(default)]
     backdrop: Option<Backdrop>,
+    /// A registered brush the node and its children are seen through, as CSS
+    /// `mask-image`: where the brush is clear, so is the node. Left out, nothing is sent.
+    #[props(default)]
+    mask: Option<compose_rust::ui::Mask>,
+    /// Moves the node's size to the size it is laid out at, while its children keep
+    /// theirs and are cut by the moving bounds. Left out, a change of size is at once.
+    #[props(default)]
+    size_motion: Option<compose_rust::ui::SizeMotion>,
     #[props(default)] aspect_ratio: Option<f32>,
     #[props(default)] match_height_constraints_first: bool,
     #[props(default)] min_touch_target: Option<f32>,
@@ -3639,6 +4068,8 @@ pub fn Tooltip(
             corner_curve: opt_dp(corner_curve),
             size_in: size_in.map(SizeIn::attribute),
             backdrop: backdrop.map(Backdrop::attribute),
+            mask: mask.map(AttributeValue::any_value),
+            size_motion: size_motion.map(AttributeValue::any_value),
             aspect_ratio: aspect_ratio_attr(aspect_ratio, match_height_constraints_first),
             min_touch_target: opt_dp(min_touch_target),
             overlay: opt_paint(overlay),
@@ -3688,6 +4119,14 @@ pub fn Canvas(
     /// inside its outline. Left out, nothing is sent.
     #[props(default)]
     backdrop: Option<Backdrop>,
+    /// A registered brush the node and its children are seen through, as CSS
+    /// `mask-image`: where the brush is clear, so is the node. Left out, nothing is sent.
+    #[props(default)]
+    mask: Option<compose_rust::ui::Mask>,
+    /// Moves the node's size to the size it is laid out at, while its children keep
+    /// theirs and are cut by the moving bounds. Left out, a change of size is at once.
+    #[props(default)]
+    size_motion: Option<compose_rust::ui::SizeMotion>,
     #[props(default)] aspect_ratio: Option<f32>,
     #[props(default)] match_height_constraints_first: bool,
     #[props(default)] min_touch_target: Option<f32>,
@@ -3719,6 +4158,8 @@ pub fn Canvas(
             corner_curve: opt_dp(corner_curve),
             size_in: size_in.map(SizeIn::attribute),
             backdrop: backdrop.map(Backdrop::attribute),
+            mask: mask.map(AttributeValue::any_value),
+            size_motion: size_motion.map(AttributeValue::any_value),
             aspect_ratio: aspect_ratio_attr(aspect_ratio, match_height_constraints_first),
             min_touch_target: opt_dp(min_touch_target),
             overlay: opt_paint(overlay),
@@ -3763,6 +4204,14 @@ pub fn Image(
     /// inside its outline. Left out, nothing is sent.
     #[props(default)]
     backdrop: Option<Backdrop>,
+    /// A registered brush the node and its children are seen through, as CSS
+    /// `mask-image`: where the brush is clear, so is the node. Left out, nothing is sent.
+    #[props(default)]
+    mask: Option<compose_rust::ui::Mask>,
+    /// Moves the node's size to the size it is laid out at, while its children keep
+    /// theirs and are cut by the moving bounds. Left out, a change of size is at once.
+    #[props(default)]
+    size_motion: Option<compose_rust::ui::SizeMotion>,
     #[props(default)] aspect_ratio: Option<f32>,
     #[props(default)] match_height_constraints_first: bool,
     #[props(default)] min_touch_target: Option<f32>,
@@ -3782,6 +4231,10 @@ pub fn Image(
     /// and `FillBounds` stretches it to the box. Left out, it is fitted and nothing is sent.
     #[props(default)]
     content_scale: Option<compose_rust::ContentScale>,
+    /// Whether an animated GIF or WebP plays: `Paused` shows its first frame, `Once`
+    /// plays it through one time. Left out, it plays as the file says.
+    #[props(default)]
+    playback: Option<compose_rust::schema::ImagePlayback>,
     asset_id: u32,
 ) -> Element {
     rsx! {
@@ -3798,6 +4251,8 @@ pub fn Image(
             corner_curve: opt_dp(corner_curve),
             size_in: size_in.map(SizeIn::attribute),
             backdrop: backdrop.map(Backdrop::attribute),
+            mask: mask.map(AttributeValue::any_value),
+            size_motion: size_motion.map(AttributeValue::any_value),
             aspect_ratio: aspect_ratio_attr(aspect_ratio, match_height_constraints_first),
             min_touch_target: opt_dp(min_touch_target),
             overlay: opt_paint(overlay),
@@ -3814,6 +4269,663 @@ pub fn Image(
             fill_max_height,
             asset: i64::from(asset_id),
             content_scale: opt_role(content_scale),
+            image_playback: opt_role(
+                playback.filter(|playback| *playback != compose_rust::schema::ImagePlayback::Auto),
+            ),
+        }
+    }
+}
+
+/// A video the platform's own player draws in the node's box, with the platform's controls
+/// unless `controls` is false. Children are drawn over the picture.
+///
+/// `playing` is what the application wants, and the player follows it: the reader pressing
+/// pause in the platform's controls is reported to `on_state_changed`, and the application
+/// says what `playing` is from then on. A [`crate::MediaHandle`] seeks and reads where the
+/// player is.
+#[component]
+pub fn VideoPlayer(
+    #[props(default)] weight: Option<f32>,
+    /// With `false`, `weight` takes up to its share of the room left without stretching a
+    /// shorter child to fill it, as Compose's `weight(w, fill = false)`.
+    #[props(default = true)]
+    weight_fill: bool,
+    #[props(default)] width: Option<f32>,
+    #[props(default)] height: Option<f32>,
+    #[props(default)] padding: Option<f32>,
+    #[props(default)] padding_role: Option<SpaceRole>,
+    #[props(default)] background: Option<Paint>,
+    #[props(default)] shape_role: Option<ShapeRole>,
+    #[props(default)] corner_radius: Option<f32>,
+    #[props(default)] corner_curve: Option<f32>,
+    #[props(default)] size_in: Option<SizeIn>,
+    /// What the application drew behind the node, blurred, desaturated and tinted
+    /// inside its outline. Left out, nothing is sent.
+    #[props(default)]
+    backdrop: Option<Backdrop>,
+    /// A registered brush the node and its children are seen through, as CSS
+    /// `mask-image`: where the brush is clear, so is the node. Left out, nothing is sent.
+    #[props(default)]
+    mask: Option<compose_rust::ui::Mask>,
+    /// Moves the node's size to the size it is laid out at, while its children keep
+    /// theirs and are cut by the moving bounds. Left out, a change of size is at once.
+    #[props(default)]
+    size_motion: Option<compose_rust::ui::SizeMotion>,
+    #[props(default)] aspect_ratio: Option<f32>,
+    #[props(default)] match_height_constraints_first: bool,
+    #[props(default)] min_touch_target: Option<f32>,
+    #[props(default)] overlay: Option<Paint>,
+    #[props(default)] sticky: bool,
+    #[props(default)] unbounded_width: bool,
+    #[props(default)] semantics: Option<Semantics>,
+    #[props(into, default)] accessible_name: Option<String>,
+    #[props(into, default)] descendant_key: Option<String>,
+    #[props(into, default)] active_descendant: Option<String>,
+    #[props(default)] border_width: Option<f32>,
+    #[props(default)] border_color: Option<Paint>,
+    #[props(default)] elevation: Option<f32>,
+    #[props(default)] fill_max_width: bool,
+    #[props(default)] fill_max_height: bool,
+    /// What plays: a URL, or a registered asset.
+    #[props(into)]
+    source: compose_rust::ui::MediaSource,
+    #[props(default)] playing: bool,
+    #[props(default)] muted: bool,
+    /// From 0 to 1. Left out, the player's own volume and nothing is sent.
+    #[props(default)]
+    volume: Option<f32>,
+    #[props(default)] looping: bool,
+    /// How fast it plays, from 0.5 to 2. Left out, normal speed and nothing is sent.
+    #[props(default)]
+    rate: Option<f32>,
+    /// Whether the platform's controls are drawn.
+    #[props(default = true)]
+    controls: bool,
+    /// How often a playing player reports its position to `on_state_changed`. Left out, it
+    /// reports changes of state only.
+    #[props(default)]
+    position_interval: Option<std::time::Duration>,
+    /// A registered picture shown until the first frame is there.
+    #[props(default)]
+    poster: Option<u32>,
+    /// How the picture is laid into the box. Left out, it is fitted and nothing is sent.
+    #[props(default)]
+    content_scale: Option<compose_rust::ContentScale>,
+    /// What the player is, for a reader who cannot see or hear it.
+    #[props(into, default)]
+    description: Option<String>,
+    /// Whether it keeps playing while the application is not in front.
+    #[props(default)]
+    plays_in_background: bool,
+    /// The handle that seeks this player and keeps its state, position and length.
+    #[props(default)]
+    handle: Option<crate::MediaHandle>,
+    /// Called when the player's state changes, and at `position_interval` while it plays.
+    #[props(default)]
+    on_state_changed: Option<EventHandler<compose_rust::ui::MediaEvent>>,
+    /// Called when the player fails, with why.
+    #[props(default)]
+    on_error: Option<EventHandler<compose_rust::ui::MediaFailure>>,
+    children: Element,
+) -> Element {
+    let (url, asset) = match source {
+        compose_rust::ui::MediaSource::Url(url) => (Some(url), None),
+        compose_rust::ui::MediaSource::Asset(id) => (None, Some(i64::from(id))),
+    };
+    // Out of range or not a number is the player's default, as the Renderer would refuse it.
+    let volume = volume.map(|volume| {
+        if volume.is_finite() {
+            volume.clamp(0.0, 1.0)
+        } else {
+            1.0
+        }
+    });
+    let rate = rate.map(|rate| {
+        if rate.is_finite() {
+            rate.clamp(0.5, 2.0)
+        } else {
+            1.0
+        }
+    });
+    // The handle keeps what the player reports, so it listens whether or not the
+    // application does.
+    let state_listener = (handle.is_some() || on_state_changed.is_some()).then(|| {
+        dioxus_core::ListenerCallback::new(
+            move |event: dioxus_core::Event<compose_rust::ui::MediaEvent>| {
+                let report = *event.data();
+                if let Some(handle) = handle {
+                    handle.read(&report);
+                }
+                if let Some(handler) = on_state_changed {
+                    handler.call(report);
+                }
+            },
+        )
+    });
+    let error_listener = (handle.is_some() || on_error.is_some()).then(|| {
+        dioxus_core::ListenerCallback::new(
+            move |event: dioxus_core::Event<compose_rust::ui::MediaFailure>| {
+                if let Some(handle) = handle {
+                    handle.failed();
+                }
+                if let Some(handler) = on_error {
+                    handler.call((*event.data()).clone());
+                }
+            },
+        )
+    });
+    rsx! {
+        videoplayer {
+            weight: opt_dp(weight.filter(|_| weight_fill)),
+            weight_unfilled: opt_dp(weight.filter(|_| !weight_fill)),
+            width: opt_dp(width),
+            height: opt_dp(height),
+            padding: opt_dp(padding),
+            padding_role: opt_role(padding_role),
+            background: opt_paint(background),
+            shape_role: opt_role(shape_role),
+            corner_radius: opt_dp(corner_radius),
+            corner_curve: opt_dp(corner_curve),
+            size_in: size_in.map(SizeIn::attribute),
+            backdrop: backdrop.map(Backdrop::attribute),
+            mask: mask.map(AttributeValue::any_value),
+            size_motion: size_motion.map(AttributeValue::any_value),
+            aspect_ratio: aspect_ratio_attr(aspect_ratio, match_height_constraints_first),
+            min_touch_target: opt_dp(min_touch_target),
+            overlay: opt_paint(overlay),
+            sticky: sticky.then_some(true),
+            unbounded_width: unbounded_width.then_some(true),
+            semantics: semantics.map(Semantics::attribute),
+            accessible_name,
+            descendant_key,
+            active_descendant,
+            border_width: opt_dp(border_width),
+            border_color: opt_paint(border_color),
+            elevation: opt_dp(elevation),
+            fill_max_width,
+            fill_max_height,
+            editor: handle.map(|handle| i64::from(handle.token())),
+            media_url: url,
+            media_asset: asset,
+            // The booleans are written every time, so turning one off is a change the
+            // Renderer sees.
+            media_playing: playing,
+            media_muted: muted,
+            media_volume: opt_dp(volume),
+            media_looping: looping,
+            media_rate: opt_dp(rate),
+            media_controls: controls,
+            media_position_interval_ms: position_interval
+                .map(|interval| i64::from(u32::try_from(interval.as_millis()).unwrap_or(u32::MAX))),
+            video_poster: poster.map(i64::from),
+            content_scale: opt_role(content_scale),
+            media_description: description,
+            media_background: plays_in_background.then_some(true),
+            onmediastatechanged: state_listener,
+            onmediaerror: error_listener,
+            {children}
+        }
+    }
+}
+
+/// Sound the platform's own player plays, drawn as the platform's controls unless
+/// `controls` is false, when the node draws nothing of its own. Children are drawn in its box.
+///
+/// `playing` is what the application wants, and the player follows it: the reader pressing
+/// pause in the platform's controls is reported to `on_state_changed`, and the application
+/// says what `playing` is from then on. A [`crate::MediaHandle`] seeks and reads where the
+/// player is.
+#[component]
+pub fn AudioPlayer(
+    #[props(default)] weight: Option<f32>,
+    /// With `false`, `weight` takes up to its share of the room left without stretching a
+    /// shorter child to fill it, as Compose's `weight(w, fill = false)`.
+    #[props(default = true)]
+    weight_fill: bool,
+    #[props(default)] width: Option<f32>,
+    #[props(default)] height: Option<f32>,
+    #[props(default)] padding: Option<f32>,
+    #[props(default)] padding_role: Option<SpaceRole>,
+    #[props(default)] background: Option<Paint>,
+    #[props(default)] shape_role: Option<ShapeRole>,
+    #[props(default)] corner_radius: Option<f32>,
+    #[props(default)] corner_curve: Option<f32>,
+    #[props(default)] size_in: Option<SizeIn>,
+    /// What the application drew behind the node, blurred, desaturated and tinted
+    /// inside its outline. Left out, nothing is sent.
+    #[props(default)]
+    backdrop: Option<Backdrop>,
+    /// A registered brush the node and its children are seen through, as CSS
+    /// `mask-image`: where the brush is clear, so is the node. Left out, nothing is sent.
+    #[props(default)]
+    mask: Option<compose_rust::ui::Mask>,
+    /// Moves the node's size to the size it is laid out at, while its children keep
+    /// theirs and are cut by the moving bounds. Left out, a change of size is at once.
+    #[props(default)]
+    size_motion: Option<compose_rust::ui::SizeMotion>,
+    #[props(default)] aspect_ratio: Option<f32>,
+    #[props(default)] match_height_constraints_first: bool,
+    #[props(default)] min_touch_target: Option<f32>,
+    #[props(default)] overlay: Option<Paint>,
+    #[props(default)] sticky: bool,
+    #[props(default)] unbounded_width: bool,
+    #[props(default)] semantics: Option<Semantics>,
+    #[props(into, default)] accessible_name: Option<String>,
+    #[props(into, default)] descendant_key: Option<String>,
+    #[props(into, default)] active_descendant: Option<String>,
+    #[props(default)] border_width: Option<f32>,
+    #[props(default)] border_color: Option<Paint>,
+    #[props(default)] elevation: Option<f32>,
+    #[props(default)] fill_max_width: bool,
+    #[props(default)] fill_max_height: bool,
+    /// What plays: a URL, or a registered asset.
+    #[props(into)]
+    source: compose_rust::ui::MediaSource,
+    #[props(default)] playing: bool,
+    #[props(default)] muted: bool,
+    /// From 0 to 1. Left out, the player's own volume and nothing is sent.
+    #[props(default)]
+    volume: Option<f32>,
+    #[props(default)] looping: bool,
+    /// How fast it plays, from 0.5 to 2. Left out, normal speed and nothing is sent.
+    #[props(default)]
+    rate: Option<f32>,
+    /// Whether the platform's controls are drawn.
+    #[props(default = true)]
+    controls: bool,
+    /// How often a playing player reports its position to `on_state_changed`. Left out, it
+    /// reports changes of state only.
+    #[props(default)]
+    position_interval: Option<std::time::Duration>,
+    /// What the player is, for a reader who cannot see or hear it.
+    #[props(into, default)]
+    description: Option<String>,
+    /// Whether it keeps playing while the application is not in front.
+    #[props(default)]
+    plays_in_background: bool,
+    /// The handle that seeks this player and keeps its state, position and length.
+    #[props(default)]
+    handle: Option<crate::MediaHandle>,
+    /// Called when the player's state changes, and at `position_interval` while it plays.
+    #[props(default)]
+    on_state_changed: Option<EventHandler<compose_rust::ui::MediaEvent>>,
+    /// Called when the player fails, with why.
+    #[props(default)]
+    on_error: Option<EventHandler<compose_rust::ui::MediaFailure>>,
+    children: Element,
+) -> Element {
+    let (url, asset) = match source {
+        compose_rust::ui::MediaSource::Url(url) => (Some(url), None),
+        compose_rust::ui::MediaSource::Asset(id) => (None, Some(i64::from(id))),
+    };
+    // Out of range or not a number is the player's default, as the Renderer would refuse it.
+    let volume = volume.map(|volume| {
+        if volume.is_finite() {
+            volume.clamp(0.0, 1.0)
+        } else {
+            1.0
+        }
+    });
+    let rate = rate.map(|rate| {
+        if rate.is_finite() {
+            rate.clamp(0.5, 2.0)
+        } else {
+            1.0
+        }
+    });
+    // The handle keeps what the player reports, so it listens whether or not the
+    // application does.
+    let state_listener = (handle.is_some() || on_state_changed.is_some()).then(|| {
+        dioxus_core::ListenerCallback::new(
+            move |event: dioxus_core::Event<compose_rust::ui::MediaEvent>| {
+                let report = *event.data();
+                if let Some(handle) = handle {
+                    handle.read(&report);
+                }
+                if let Some(handler) = on_state_changed {
+                    handler.call(report);
+                }
+            },
+        )
+    });
+    let error_listener = (handle.is_some() || on_error.is_some()).then(|| {
+        dioxus_core::ListenerCallback::new(
+            move |event: dioxus_core::Event<compose_rust::ui::MediaFailure>| {
+                if let Some(handle) = handle {
+                    handle.failed();
+                }
+                if let Some(handler) = on_error {
+                    handler.call((*event.data()).clone());
+                }
+            },
+        )
+    });
+    rsx! {
+        audioplayer {
+            weight: opt_dp(weight.filter(|_| weight_fill)),
+            weight_unfilled: opt_dp(weight.filter(|_| !weight_fill)),
+            width: opt_dp(width),
+            height: opt_dp(height),
+            padding: opt_dp(padding),
+            padding_role: opt_role(padding_role),
+            background: opt_paint(background),
+            shape_role: opt_role(shape_role),
+            corner_radius: opt_dp(corner_radius),
+            corner_curve: opt_dp(corner_curve),
+            size_in: size_in.map(SizeIn::attribute),
+            backdrop: backdrop.map(Backdrop::attribute),
+            mask: mask.map(AttributeValue::any_value),
+            size_motion: size_motion.map(AttributeValue::any_value),
+            aspect_ratio: aspect_ratio_attr(aspect_ratio, match_height_constraints_first),
+            min_touch_target: opt_dp(min_touch_target),
+            overlay: opt_paint(overlay),
+            sticky: sticky.then_some(true),
+            unbounded_width: unbounded_width.then_some(true),
+            semantics: semantics.map(Semantics::attribute),
+            accessible_name,
+            descendant_key,
+            active_descendant,
+            border_width: opt_dp(border_width),
+            border_color: opt_paint(border_color),
+            elevation: opt_dp(elevation),
+            fill_max_width,
+            fill_max_height,
+            editor: handle.map(|handle| i64::from(handle.token())),
+            media_url: url,
+            media_asset: asset,
+            // The booleans are written every time, so turning one off is a change the
+            // Renderer sees.
+            media_playing: playing,
+            media_muted: muted,
+            media_volume: opt_dp(volume),
+            media_looping: looping,
+            media_rate: opt_dp(rate),
+            media_controls: controls,
+            media_position_interval_ms: position_interval
+                .map(|interval| i64::from(u32::try_from(interval.as_millis()).unwrap_or(u32::MAX))),
+            media_description: description,
+            media_background: plays_in_background.then_some(true),
+            onmediastatechanged: state_listener,
+            onmediaerror: error_listener,
+            {children}
+        }
+    }
+}
+
+/// What a `WebView` reported, handed to the listener for that report. The report is taken
+/// out once, because a page's request comes with the one responder that answers it.
+#[cfg(feature = "webview")]
+pub struct WebReport(std::cell::RefCell<Option<compose_rust::web_view::WebEvent>>);
+
+#[cfg(feature = "webview")]
+impl WebReport {
+    pub(crate) fn new(event: compose_rust::web_view::WebEvent) -> Self {
+        Self(std::cell::RefCell::new(Some(event)))
+    }
+
+    /// The report, the first time it is asked for.
+    pub fn take(&self) -> Option<compose_rust::web_view::WebEvent> {
+        self.0.borrow_mut().take()
+    }
+}
+
+/// A handle to the web view this component draws, the same one on every render.
+#[cfg(feature = "webview")]
+pub fn use_web_view() -> compose_rust::web_view::WebViewHandle {
+    dioxus_core::use_hook(compose_rust::web_view::WebViewHandle::new)
+}
+
+#[cfg(feature = "webview")]
+fn web_listener(
+    listens: bool,
+    hear: impl Fn(compose_rust::web_view::WebEvent) + 'static,
+) -> Option<dioxus_core::ListenerCallback<WebReport>> {
+    listens.then(|| {
+        dioxus_core::ListenerCallback::new(move |event: dioxus_core::Event<WebReport>| {
+            if let Some(report) = event.data().take() {
+                hear(report);
+            }
+        })
+    })
+}
+
+#[cfg(feature = "webview")]
+fn web_string_list(items: &[String]) -> Option<AttributeValue> {
+    if items.is_empty() {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    compose_rust::protocol::encode_string_list(items, &mut bytes);
+    Some(AttributeValue::any_value(crate::renderer::PropertyBytes(
+        bytes,
+    )))
+}
+
+/// A web page in the window, in the platform's own web view. Behind the `webview` feature.
+///
+/// The node has no size of its own. Its children are what is drawn where the platform has
+/// no web view, when `on_unavailable` says so. What `config` holds is read as the view is
+/// made: changing it makes the view again, and the page loses its state. A
+/// [`WebViewHandle`](compose_rust::web_view::WebViewHandle) from [`use_web_view`] posts
+/// messages to the page, runs scripts in it and moves through its history.
+#[cfg(feature = "webview")]
+#[component]
+pub fn WebView(
+    #[props(default)] weight: Option<f32>,
+    /// With `false`, `weight` takes up to its share of the room left without stretching a
+    /// shorter child to fill it, as Compose's `weight(w, fill = false)`.
+    #[props(default = true)]
+    weight_fill: bool,
+    #[props(default)] width: Option<f32>,
+    #[props(default)] height: Option<f32>,
+    #[props(default)] padding: Option<f32>,
+    #[props(default)] padding_role: Option<SpaceRole>,
+    #[props(default)] background: Option<Paint>,
+    #[props(default)] shape_role: Option<ShapeRole>,
+    #[props(default)] corner_radius: Option<f32>,
+    #[props(default)] corner_curve: Option<f32>,
+    #[props(default)] size_in: Option<SizeIn>,
+    /// What the application drew behind the node, blurred, desaturated and tinted
+    /// inside its outline. Left out, nothing is sent.
+    #[props(default)]
+    backdrop: Option<Backdrop>,
+    /// A registered brush the node and its children are seen through, as CSS
+    /// `mask-image`: where the brush is clear, so is the node. Left out, nothing is sent.
+    #[props(default)]
+    mask: Option<compose_rust::ui::Mask>,
+    /// Moves the node's size to the size it is laid out at, while its children keep
+    /// theirs and are cut by the moving bounds. Left out, a change of size is at once.
+    #[props(default)]
+    size_motion: Option<compose_rust::ui::SizeMotion>,
+    #[props(default)] aspect_ratio: Option<f32>,
+    #[props(default)] match_height_constraints_first: bool,
+    #[props(default)] min_touch_target: Option<f32>,
+    #[props(default)] overlay: Option<Paint>,
+    #[props(default)] sticky: bool,
+    #[props(default)] unbounded_width: bool,
+    #[props(default)] semantics: Option<Semantics>,
+    #[props(into, default)] accessible_name: Option<String>,
+    #[props(into, default)] descendant_key: Option<String>,
+    #[props(into, default)] active_descendant: Option<String>,
+    #[props(default)] border_width: Option<f32>,
+    #[props(default)] border_color: Option<Paint>,
+    #[props(default)] elevation: Option<f32>,
+    #[props(default)] fill_max_width: bool,
+    #[props(default)] fill_max_height: bool,
+    /// What the view shows: a URL, or a document given as text.
+    #[props(into)]
+    source: compose_rust::ui::WebSource,
+    /// Whether the view shows. A hidden view keeps its page.
+    #[props(default = true)]
+    visible: bool,
+    #[props(default)] handle: Option<compose_rust::web_view::WebViewHandle>,
+    #[props(default)] config: compose_rust::ui::WebViewConfig,
+    /// Called before the page goes to another address. Consuming the navigation stops it.
+    #[props(default)]
+    on_navigation_starting: Option<EventHandler<compose_rust::web_view::WebNavigation>>,
+    /// Called when the page asks for a new window, with the address and whether the
+    /// reader asked. No window is opened: the application decides what the request means.
+    #[props(default)]
+    on_new_window_requested: Option<EventHandler<(String, bool)>>,
+    /// Called when a page finished loading, with its address and whether it loaded.
+    #[props(default)]
+    on_load_finished: Option<EventHandler<(String, bool)>>,
+    #[props(default)] on_title_changed: Option<EventHandler<String>>,
+    /// Called with the JSON text the page posted to the application.
+    #[props(default)]
+    on_message: Option<EventHandler<String>>,
+    /// Called when the page asks for something under one of `config.schemes`. The request
+    /// carries the responder that answers it; dropping it unanswered fails the request.
+    #[props(default)]
+    on_resource_requested: Option<EventHandler<compose_rust::web_view::WebResourceRequest>>,
+    /// Called with the number of a request the page gave up on.
+    #[props(default)]
+    on_resource_cancelled: Option<EventHandler<u32>>,
+    /// Called with the number `evaluate_javascript` returned and what the script gave,
+    /// as JSON text, or why it failed.
+    #[props(default)]
+    on_script_result: Option<EventHandler<(u32, Result<String, String>)>>,
+    /// Called when the keyboard focus walks out of the page with Tab, with which way.
+    #[props(default)]
+    on_focus_leaving: Option<EventHandler<compose_rust::web_view::WebFocusDirection>>,
+    /// Called when the view takes the keyboard focus (true) or loses it.
+    #[props(default)]
+    on_focus_change: Option<EventHandler<bool>>,
+    /// Called when the page's process ended, with why.
+    #[props(default)]
+    on_process_gone: Option<EventHandler<String>>,
+    /// Called when no web view can be made here, with why. The children are drawn then.
+    #[props(default)]
+    on_unavailable: Option<EventHandler<compose_rust::web_view::WebViewUnavailable>>,
+    children: Element,
+) -> Element {
+    use compose_rust::ui::WebSource;
+    use compose_rust::web_view::WebEvent;
+    use std::hash::{Hash, Hasher};
+
+    let (url, html, base_url) = match source {
+        WebSource::Url(url) => (Some(url), None, None),
+        WebSource::Html { html, base_url } => (None, Some(html), base_url),
+    };
+    // The Renderer cannot see the Rust profile, so the Host decides: a release build never
+    // opens the page's developer tools.
+    let dev_tools = cfg!(debug_assertions) && config.dev_tools;
+    let create_key = {
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        dev_tools.hash(&mut hasher);
+        config.profile.hash(&mut hasher);
+        config.document_start_scripts.hash(&mut hasher);
+        config.user_agent_suffix.hash(&mut hasher);
+        config.schemes.hash(&mut hasher);
+        config.allowed_origins.hash(&mut hasher);
+        config.file_root.hash(&mut hasher);
+        hasher.finish() as i64
+    };
+    // Heard whenever requests are answered, so the Host knows which requests the page let
+    // go of and drops their answers, with or without the application listening.
+    let hears_cancelled = on_resource_requested.is_some() || on_resource_cancelled.is_some();
+    rsx! {
+        webview {
+            weight: opt_dp(weight.filter(|_| weight_fill)),
+            weight_unfilled: opt_dp(weight.filter(|_| !weight_fill)),
+            width: opt_dp(width),
+            height: opt_dp(height),
+            padding: opt_dp(padding),
+            padding_role: opt_role(padding_role),
+            background: opt_paint(background),
+            shape_role: opt_role(shape_role),
+            corner_radius: opt_dp(corner_radius),
+            corner_curve: opt_dp(corner_curve),
+            size_in: size_in.map(SizeIn::attribute),
+            backdrop: backdrop.map(Backdrop::attribute),
+            mask: mask.map(AttributeValue::any_value),
+            size_motion: size_motion.map(AttributeValue::any_value),
+            aspect_ratio: aspect_ratio_attr(aspect_ratio, match_height_constraints_first),
+            min_touch_target: opt_dp(min_touch_target),
+            overlay: opt_paint(overlay),
+            sticky: sticky.then_some(true),
+            unbounded_width: unbounded_width.then_some(true),
+            semantics: semantics.map(Semantics::attribute),
+            accessible_name,
+            descendant_key,
+            active_descendant,
+            border_width: opt_dp(border_width),
+            border_color: opt_paint(border_color),
+            elevation: opt_dp(elevation),
+            fill_max_width,
+            fill_max_height,
+            web_handle: handle.map(AttributeValue::any_value),
+            web_create_key: create_key,
+            native_visible: (!visible).then_some(false),
+            web_url: url,
+            web_html: html,
+            web_base_url: base_url,
+            web_dev_tools: dev_tools.then_some(true),
+            web_profile: config.profile.clone().filter(|name| !name.is_empty()),
+            web_document_start_scripts: web_string_list(&config.document_start_scripts),
+            web_user_agent_suffix: config.user_agent_suffix.clone(),
+            web_schemes: web_string_list(&config.schemes),
+            web_allowed_origins: web_string_list(&config.allowed_origins),
+            web_file_root: config.file_root.as_ref().map(|root| root.to_string_lossy().into_owned()),
+            onwebnavigationstarting: web_listener(on_navigation_starting.is_some(), move |event| {
+                if let (WebEvent::Navigation(navigation), Some(handler)) = (event, on_navigation_starting) {
+                    handler.call(navigation);
+                }
+            }),
+            onwebnewwindowrequested: web_listener(on_new_window_requested.is_some(), move |event| {
+                if let (WebEvent::NewWindow { url, user_initiated }, Some(handler)) =
+                    (event, on_new_window_requested)
+                {
+                    handler.call((url, user_initiated));
+                }
+            }),
+            onwebloadfinished: web_listener(on_load_finished.is_some(), move |event| {
+                if let (WebEvent::LoadFinished { url, success }, Some(handler)) = (event, on_load_finished) {
+                    handler.call((url, success));
+                }
+            }),
+            onwebtitlechanged: web_listener(on_title_changed.is_some(), move |event| {
+                if let (WebEvent::Title(title), Some(handler)) = (event, on_title_changed) {
+                    handler.call(title);
+                }
+            }),
+            onwebmessage: web_listener(on_message.is_some(), move |event| {
+                if let (WebEvent::Message(json), Some(handler)) = (event, on_message) {
+                    handler.call(json);
+                }
+            }),
+            onwebresourcerequested: web_listener(on_resource_requested.is_some(), move |event| {
+                if let (WebEvent::Resource(request), Some(handler)) = (event, on_resource_requested) {
+                    handler.call(request);
+                }
+            }),
+            onwebresourcecancelled: web_listener(hears_cancelled, move |event| {
+                if let (WebEvent::Cancelled(request), Some(handler)) = (event, on_resource_cancelled) {
+                    handler.call(request);
+                }
+            }),
+            onwebscriptresult: web_listener(on_script_result.is_some(), move |event| {
+                if let (WebEvent::ScriptResult(request, result), Some(handler)) = (event, on_script_result) {
+                    handler.call((request, result));
+                }
+            }),
+            onwebfocusleaving: web_listener(on_focus_leaving.is_some(), move |event| {
+                if let (WebEvent::FocusLeaving(direction), Some(handler)) = (event, on_focus_leaving) {
+                    handler.call(direction);
+                }
+            }),
+            onwebprocessgone: web_listener(on_process_gone.is_some(), move |event| {
+                if let (WebEvent::ProcessGone(reason), Some(handler)) = (event, on_process_gone) {
+                    handler.call(reason);
+                }
+            }),
+            onwebviewunavailable: web_listener(on_unavailable.is_some(), move |event| {
+                if let (WebEvent::Unavailable(unavailable), Some(handler)) = (event, on_unavailable) {
+                    handler.call(unavailable);
+                }
+            }),
+            onnativeviewfocus: optional_listener(on_focus_change, |focused: &bool| *focused),
+            {children}
         }
     }
 }
@@ -3840,6 +4952,14 @@ pub fn Icon(
     /// inside its outline. Left out, nothing is sent.
     #[props(default)]
     backdrop: Option<Backdrop>,
+    /// A registered brush the node and its children are seen through, as CSS
+    /// `mask-image`: where the brush is clear, so is the node. Left out, nothing is sent.
+    #[props(default)]
+    mask: Option<compose_rust::ui::Mask>,
+    /// Moves the node's size to the size it is laid out at, while its children keep
+    /// theirs and are cut by the moving bounds. Left out, a change of size is at once.
+    #[props(default)]
+    size_motion: Option<compose_rust::ui::SizeMotion>,
     #[props(default)] aspect_ratio: Option<f32>,
     #[props(default)] match_height_constraints_first: bool,
     #[props(default)] min_touch_target: Option<f32>,
@@ -3879,6 +4999,8 @@ pub fn Icon(
             corner_curve: opt_dp(corner_curve),
             size_in: size_in.map(SizeIn::attribute),
             backdrop: backdrop.map(Backdrop::attribute),
+            mask: mask.map(AttributeValue::any_value),
+            size_motion: size_motion.map(AttributeValue::any_value),
             aspect_ratio: aspect_ratio_attr(aspect_ratio, match_height_constraints_first),
             min_touch_target: opt_dp(min_touch_target),
             overlay: opt_paint(overlay),
@@ -3947,6 +5069,14 @@ pub fn NativeView(
     /// inside its outline. Left out, nothing is sent.
     #[props(default)]
     backdrop: Option<Backdrop>,
+    /// A registered brush the node and its children are seen through, as CSS
+    /// `mask-image`: where the brush is clear, so is the node. Left out, nothing is sent.
+    #[props(default)]
+    mask: Option<compose_rust::ui::Mask>,
+    /// Moves the node's size to the size it is laid out at, while its children keep
+    /// theirs and are cut by the moving bounds. Left out, a change of size is at once.
+    #[props(default)]
+    size_motion: Option<compose_rust::ui::SizeMotion>,
     #[props(default)] aspect_ratio: Option<f32>,
     #[props(default)] match_height_constraints_first: bool,
     #[props(default)] min_touch_target: Option<f32>,
@@ -3980,6 +5110,8 @@ pub fn NativeView(
             corner_curve: opt_dp(corner_curve),
             size_in: size_in.map(SizeIn::attribute),
             backdrop: backdrop.map(Backdrop::attribute),
+            mask: mask.map(AttributeValue::any_value),
+            size_motion: size_motion.map(AttributeValue::any_value),
             aspect_ratio: aspect_ratio_attr(aspect_ratio, match_height_constraints_first),
             min_touch_target: opt_dp(min_touch_target),
             overlay: opt_paint(overlay),
@@ -4027,6 +5159,14 @@ pub fn DatePicker(
     /// inside its outline. Left out, nothing is sent.
     #[props(default)]
     backdrop: Option<Backdrop>,
+    /// A registered brush the node and its children are seen through, as CSS
+    /// `mask-image`: where the brush is clear, so is the node. Left out, nothing is sent.
+    #[props(default)]
+    mask: Option<compose_rust::ui::Mask>,
+    /// Moves the node's size to the size it is laid out at, while its children keep
+    /// theirs and are cut by the moving bounds. Left out, a change of size is at once.
+    #[props(default)]
+    size_motion: Option<compose_rust::ui::SizeMotion>,
     #[props(default)] aspect_ratio: Option<f32>,
     #[props(default)] match_height_constraints_first: bool,
     #[props(default)] min_touch_target: Option<f32>,
@@ -4063,6 +5203,8 @@ pub fn DatePicker(
             corner_curve: opt_dp(corner_curve),
             size_in: size_in.map(SizeIn::attribute),
             backdrop: backdrop.map(Backdrop::attribute),
+            mask: mask.map(AttributeValue::any_value),
+            size_motion: size_motion.map(AttributeValue::any_value),
             aspect_ratio: aspect_ratio_attr(aspect_ratio, match_height_constraints_first),
             min_touch_target: opt_dp(min_touch_target),
             overlay: opt_paint(overlay),
@@ -4110,6 +5252,14 @@ pub fn TimePicker(
     /// inside its outline. Left out, nothing is sent.
     #[props(default)]
     backdrop: Option<Backdrop>,
+    /// A registered brush the node and its children are seen through, as CSS
+    /// `mask-image`: where the brush is clear, so is the node. Left out, nothing is sent.
+    #[props(default)]
+    mask: Option<compose_rust::ui::Mask>,
+    /// Moves the node's size to the size it is laid out at, while its children keep
+    /// theirs and are cut by the moving bounds. Left out, a change of size is at once.
+    #[props(default)]
+    size_motion: Option<compose_rust::ui::SizeMotion>,
     #[props(default)] aspect_ratio: Option<f32>,
     #[props(default)] match_height_constraints_first: bool,
     #[props(default)] min_touch_target: Option<f32>,
@@ -4146,6 +5296,8 @@ pub fn TimePicker(
             corner_curve: opt_dp(corner_curve),
             size_in: size_in.map(SizeIn::attribute),
             backdrop: backdrop.map(Backdrop::attribute),
+            mask: mask.map(AttributeValue::any_value),
+            size_motion: size_motion.map(AttributeValue::any_value),
             aspect_ratio: aspect_ratio_attr(aspect_ratio, match_height_constraints_first),
             min_touch_target: opt_dp(min_touch_target),
             overlay: opt_paint(overlay),
@@ -4198,6 +5350,14 @@ pub fn Dropdown(
     /// inside its outline. Left out, nothing is sent.
     #[props(default)]
     backdrop: Option<Backdrop>,
+    /// A registered brush the node and its children are seen through, as CSS
+    /// `mask-image`: where the brush is clear, so is the node. Left out, nothing is sent.
+    #[props(default)]
+    mask: Option<compose_rust::ui::Mask>,
+    /// Moves the node's size to the size it is laid out at, while its children keep
+    /// theirs and are cut by the moving bounds. Left out, a change of size is at once.
+    #[props(default)]
+    size_motion: Option<compose_rust::ui::SizeMotion>,
     #[props(default)] aspect_ratio: Option<f32>,
     #[props(default)] match_height_constraints_first: bool,
     #[props(default)] min_touch_target: Option<f32>,
@@ -4233,6 +5393,8 @@ pub fn Dropdown(
             corner_curve: opt_dp(corner_curve),
             size_in: size_in.map(SizeIn::attribute),
             backdrop: backdrop.map(Backdrop::attribute),
+            mask: mask.map(AttributeValue::any_value),
+            size_motion: size_motion.map(AttributeValue::any_value),
             aspect_ratio: aspect_ratio_attr(aspect_ratio, match_height_constraints_first),
             min_touch_target: opt_dp(min_touch_target),
             overlay: opt_paint(overlay),
@@ -4274,6 +5436,18 @@ pub fn Checkbox(
     /// The box's border, in every state alike. Left out, the design system's.
     #[props(default)]
     outline_color: Option<Paint>,
+    /// The width of the box's border in dp, in every state. Zero is no border. Left out,
+    /// the design system's width.
+    #[props(default)]
+    outline_width: Option<f32>,
+    /// Whether the mixed box is filled. `false` leaves the inside as an unchecked box's
+    /// and draws the border and the bar in the checked fill colour. Left out, filled.
+    #[props(default)]
+    mixed_fill: Option<bool>,
+    /// The bar the mixed box draws: its thickness, its inset from the inner edge of the
+    /// border on each side, and its corner radius, in dp. Left out, the design system's.
+    #[props(default)]
+    mixed_bar: Option<(f32, f32, f32)>,
     /// The mixed state: the box stands for a set of which only some are checked. It wins
     /// over `checked`, the box is drawn with a dash, and a press asks for checked.
     #[props(default)]
@@ -4299,6 +5473,14 @@ pub fn Checkbox(
     /// inside its outline. Left out, nothing is sent.
     #[props(default)]
     backdrop: Option<Backdrop>,
+    /// A registered brush the node and its children are seen through, as CSS
+    /// `mask-image`: where the brush is clear, so is the node. Left out, nothing is sent.
+    #[props(default)]
+    mask: Option<compose_rust::ui::Mask>,
+    /// Moves the node's size to the size it is laid out at, while its children keep
+    /// theirs and are cut by the moving bounds. Left out, a change of size is at once.
+    #[props(default)]
+    size_motion: Option<compose_rust::ui::SizeMotion>,
     #[props(default)] aspect_ratio: Option<f32>,
     #[props(default)] match_height_constraints_first: bool,
     #[props(default)] min_touch_target: Option<f32>,
@@ -4324,6 +5506,15 @@ pub fn Checkbox(
             container_color: opt_paint(container_color),
             check_color: opt_paint(check_color),
             outline_color: opt_paint(outline_color),
+            outline_width: opt_dp(outline_width),
+            mixed_fill: mixed_fill.filter(|filled| !*filled),
+            mixed_bar: mixed_bar.map(|(thickness, inset, radius)| {
+                let mut bytes = Vec::with_capacity(12);
+                for value in [thickness, inset, radius] {
+                    bytes.extend_from_slice(&value.to_bits().to_le_bytes());
+                }
+                AttributeValue::any_value(crate::renderer::PropertyBytes(bytes))
+            }),
             control_size: size.map(|side| AttributeValue::any_value((side, side))),
             weight: opt_dp(weight.filter(|_| weight_fill)),
             weight_unfilled: opt_dp(weight.filter(|_| !weight_fill)),
@@ -4337,6 +5528,8 @@ pub fn Checkbox(
             corner_curve: opt_dp(corner_curve),
             size_in: size_in.map(SizeIn::attribute),
             backdrop: backdrop.map(Backdrop::attribute),
+            mask: mask.map(AttributeValue::any_value),
+            size_motion: size_motion.map(AttributeValue::any_value),
             aspect_ratio: aspect_ratio_attr(aspect_ratio, match_height_constraints_first),
             min_touch_target: opt_dp(min_touch_target),
             overlay: opt_paint(overlay),
@@ -4395,6 +5588,14 @@ pub fn RadioButton(
     /// inside its outline. Left out, nothing is sent.
     #[props(default)]
     backdrop: Option<Backdrop>,
+    /// A registered brush the node and its children are seen through, as CSS
+    /// `mask-image`: where the brush is clear, so is the node. Left out, nothing is sent.
+    #[props(default)]
+    mask: Option<compose_rust::ui::Mask>,
+    /// Moves the node's size to the size it is laid out at, while its children keep
+    /// theirs and are cut by the moving bounds. Left out, a change of size is at once.
+    #[props(default)]
+    size_motion: Option<compose_rust::ui::SizeMotion>,
     #[props(default)] aspect_ratio: Option<f32>,
     #[props(default)] match_height_constraints_first: bool,
     #[props(default)] min_touch_target: Option<f32>,
@@ -4431,6 +5632,8 @@ pub fn RadioButton(
             corner_curve: opt_dp(corner_curve),
             size_in: size_in.map(SizeIn::attribute),
             backdrop: backdrop.map(Backdrop::attribute),
+            mask: mask.map(AttributeValue::any_value),
+            size_motion: size_motion.map(AttributeValue::any_value),
             aspect_ratio: aspect_ratio_attr(aspect_ratio, match_height_constraints_first),
             min_touch_target: opt_dp(min_touch_target),
             overlay: opt_paint(overlay),
@@ -4493,6 +5696,14 @@ pub fn Switch(
     /// inside its outline. Left out, nothing is sent.
     #[props(default)]
     backdrop: Option<Backdrop>,
+    /// A registered brush the node and its children are seen through, as CSS
+    /// `mask-image`: where the brush is clear, so is the node. Left out, nothing is sent.
+    #[props(default)]
+    mask: Option<compose_rust::ui::Mask>,
+    /// Moves the node's size to the size it is laid out at, while its children keep
+    /// theirs and are cut by the moving bounds. Left out, a change of size is at once.
+    #[props(default)]
+    size_motion: Option<compose_rust::ui::SizeMotion>,
     #[props(default)] aspect_ratio: Option<f32>,
     #[props(default)] match_height_constraints_first: bool,
     #[props(default)] min_touch_target: Option<f32>,
@@ -4531,6 +5742,8 @@ pub fn Switch(
             corner_curve: opt_dp(corner_curve),
             size_in: size_in.map(SizeIn::attribute),
             backdrop: backdrop.map(Backdrop::attribute),
+            mask: mask.map(AttributeValue::any_value),
+            size_motion: size_motion.map(AttributeValue::any_value),
             aspect_ratio: aspect_ratio_attr(aspect_ratio, match_height_constraints_first),
             min_touch_target: opt_dp(min_touch_target),
             overlay: opt_paint(overlay),
@@ -4598,6 +5811,14 @@ pub fn Slider(
     /// inside its outline. Left out, nothing is sent.
     #[props(default)]
     backdrop: Option<Backdrop>,
+    /// A registered brush the node and its children are seen through, as CSS
+    /// `mask-image`: where the brush is clear, so is the node. Left out, nothing is sent.
+    #[props(default)]
+    mask: Option<compose_rust::ui::Mask>,
+    /// Moves the node's size to the size it is laid out at, while its children keep
+    /// theirs and are cut by the moving bounds. Left out, a change of size is at once.
+    #[props(default)]
+    size_motion: Option<compose_rust::ui::SizeMotion>,
     #[props(default)] aspect_ratio: Option<f32>,
     #[props(default)] match_height_constraints_first: bool,
     #[props(default)] min_touch_target: Option<f32>,
@@ -4639,6 +5860,8 @@ pub fn Slider(
             corner_curve: opt_dp(corner_curve),
             size_in: size_in.map(SizeIn::attribute),
             backdrop: backdrop.map(Backdrop::attribute),
+            mask: mask.map(AttributeValue::any_value),
+            size_motion: size_motion.map(AttributeValue::any_value),
             aspect_ratio: aspect_ratio_attr(aspect_ratio, match_height_constraints_first),
             min_touch_target: opt_dp(min_touch_target),
             overlay: opt_paint(overlay),
@@ -4688,6 +5911,14 @@ pub fn ProgressIndicator(
     /// inside its outline. Left out, nothing is sent.
     #[props(default)]
     backdrop: Option<Backdrop>,
+    /// A registered brush the node and its children are seen through, as CSS
+    /// `mask-image`: where the brush is clear, so is the node. Left out, nothing is sent.
+    #[props(default)]
+    mask: Option<compose_rust::ui::Mask>,
+    /// Moves the node's size to the size it is laid out at, while its children keep
+    /// theirs and are cut by the moving bounds. Left out, a change of size is at once.
+    #[props(default)]
+    size_motion: Option<compose_rust::ui::SizeMotion>,
     #[props(default)] aspect_ratio: Option<f32>,
     #[props(default)] match_height_constraints_first: bool,
     #[props(default)] min_touch_target: Option<f32>,
@@ -4721,6 +5952,8 @@ pub fn ProgressIndicator(
             corner_curve: opt_dp(corner_curve),
             size_in: size_in.map(SizeIn::attribute),
             backdrop: backdrop.map(Backdrop::attribute),
+            mask: mask.map(AttributeValue::any_value),
+            size_motion: size_motion.map(AttributeValue::any_value),
             aspect_ratio: aspect_ratio_attr(aspect_ratio, match_height_constraints_first),
             min_touch_target: opt_dp(min_touch_target),
             overlay: opt_paint(overlay),
@@ -4764,6 +5997,14 @@ pub fn Divider(
     /// inside its outline. Left out, nothing is sent.
     #[props(default)]
     backdrop: Option<Backdrop>,
+    /// A registered brush the node and its children are seen through, as CSS
+    /// `mask-image`: where the brush is clear, so is the node. Left out, nothing is sent.
+    #[props(default)]
+    mask: Option<compose_rust::ui::Mask>,
+    /// Moves the node's size to the size it is laid out at, while its children keep
+    /// theirs and are cut by the moving bounds. Left out, a change of size is at once.
+    #[props(default)]
+    size_motion: Option<compose_rust::ui::SizeMotion>,
     #[props(default)] aspect_ratio: Option<f32>,
     #[props(default)] match_height_constraints_first: bool,
     #[props(default)] min_touch_target: Option<f32>,
@@ -4795,6 +6036,8 @@ pub fn Divider(
             corner_curve: opt_dp(corner_curve),
             size_in: size_in.map(SizeIn::attribute),
             backdrop: backdrop.map(Backdrop::attribute),
+            mask: mask.map(AttributeValue::any_value),
+            size_motion: size_motion.map(AttributeValue::any_value),
             aspect_ratio: aspect_ratio_attr(aspect_ratio, match_height_constraints_first),
             min_touch_target: opt_dp(min_touch_target),
             overlay: opt_paint(overlay),
@@ -4864,6 +6107,14 @@ pub fn Navigation(
     /// inside its outline. Left out, nothing is sent.
     #[props(default)]
     backdrop: Option<Backdrop>,
+    /// A registered brush the node and its children are seen through, as CSS
+    /// `mask-image`: where the brush is clear, so is the node. Left out, nothing is sent.
+    #[props(default)]
+    mask: Option<compose_rust::ui::Mask>,
+    /// Moves the node's size to the size it is laid out at, while its children keep
+    /// theirs and are cut by the moving bounds. Left out, a change of size is at once.
+    #[props(default)]
+    size_motion: Option<compose_rust::ui::SizeMotion>,
     #[props(default)] aspect_ratio: Option<f32>,
     #[props(default)] match_height_constraints_first: bool,
     #[props(default)] min_touch_target: Option<f32>,
@@ -4908,6 +6159,8 @@ pub fn Navigation(
             corner_curve: opt_dp(corner_curve),
             size_in: size_in.map(SizeIn::attribute),
             backdrop: backdrop.map(Backdrop::attribute),
+            mask: mask.map(AttributeValue::any_value),
+            size_motion: size_motion.map(AttributeValue::any_value),
             aspect_ratio: aspect_ratio_attr(aspect_ratio, match_height_constraints_first),
             min_touch_target: opt_dp(min_touch_target),
             overlay: opt_paint(overlay),
@@ -4966,6 +6219,14 @@ pub fn NavigationItem(
     /// inside its outline. Left out, nothing is sent.
     #[props(default)]
     backdrop: Option<Backdrop>,
+    /// A registered brush the node and its children are seen through, as CSS
+    /// `mask-image`: where the brush is clear, so is the node. Left out, nothing is sent.
+    #[props(default)]
+    mask: Option<compose_rust::ui::Mask>,
+    /// Moves the node's size to the size it is laid out at, while its children keep
+    /// theirs and are cut by the moving bounds. Left out, a change of size is at once.
+    #[props(default)]
+    size_motion: Option<compose_rust::ui::SizeMotion>,
     #[props(default)] aspect_ratio: Option<f32>,
     #[props(default)] match_height_constraints_first: bool,
     #[props(default)] min_touch_target: Option<f32>,
@@ -5015,6 +6276,8 @@ pub fn NavigationItem(
             corner_curve: opt_dp(corner_curve),
             size_in: size_in.map(SizeIn::attribute),
             backdrop: backdrop.map(Backdrop::attribute),
+            mask: mask.map(AttributeValue::any_value),
+            size_motion: size_motion.map(AttributeValue::any_value),
             aspect_ratio: aspect_ratio_attr(aspect_ratio, match_height_constraints_first),
             min_touch_target: opt_dp(min_touch_target),
             overlay: opt_paint(overlay),
@@ -5102,6 +6365,14 @@ pub fn Sheet(
     /// inside its outline. Left out, nothing is sent.
     #[props(default)]
     backdrop: Option<Backdrop>,
+    /// A registered brush the node and its children are seen through, as CSS
+    /// `mask-image`: where the brush is clear, so is the node. Left out, nothing is sent.
+    #[props(default)]
+    mask: Option<compose_rust::ui::Mask>,
+    /// Moves the node's size to the size it is laid out at, while its children keep
+    /// theirs and are cut by the moving bounds. Left out, a change of size is at once.
+    #[props(default)]
+    size_motion: Option<compose_rust::ui::SizeMotion>,
     #[props(default)] aspect_ratio: Option<f32>,
     #[props(default)] match_height_constraints_first: bool,
     #[props(default)] min_touch_target: Option<f32>,
@@ -5149,6 +6420,8 @@ pub fn Sheet(
             corner_curve: opt_dp(corner_curve),
             size_in: size_in.map(SizeIn::attribute),
             backdrop: backdrop.map(Backdrop::attribute),
+            mask: mask.map(AttributeValue::any_value),
+            size_motion: size_motion.map(AttributeValue::any_value),
             aspect_ratio: aspect_ratio_attr(aspect_ratio, match_height_constraints_first),
             min_touch_target: opt_dp(min_touch_target),
             overlay: opt_paint(overlay),
@@ -5285,6 +6558,14 @@ pub fn LazyGrid(
     /// inside its outline. Left out, nothing is sent.
     #[props(default)]
     backdrop: Option<Backdrop>,
+    /// A registered brush the node and its children are seen through, as CSS
+    /// `mask-image`: where the brush is clear, so is the node. Left out, nothing is sent.
+    #[props(default)]
+    mask: Option<compose_rust::ui::Mask>,
+    /// Moves the node's size to the size it is laid out at, while its children keep
+    /// theirs and are cut by the moving bounds. Left out, a change of size is at once.
+    #[props(default)]
+    size_motion: Option<compose_rust::ui::SizeMotion>,
     #[props(default)] aspect_ratio: Option<f32>,
     #[props(default)] match_height_constraints_first: bool,
     #[props(default)] min_touch_target: Option<f32>,
@@ -5309,6 +6590,15 @@ pub fn LazyGrid(
     item_count: usize,
     #[props(default)] key_of: Option<Callback<usize, String>>,
     item: Callback<usize, Element>,
+    /// The phases of the scrolls inside this node that `on_nested_scroll` hears. Left out,
+    /// or empty, the node hears none.
+    #[props(default)]
+    nested_scroll_kinds: Option<NestedScrollKinds>,
+    /// Called for each step, in the phases `nested_scroll_kinds` names, of this node's own
+    /// scroll and of every scroll inside it. Calling `consume` on the step takes that much
+    /// of it before it is applied.
+    #[props(default)]
+    on_nested_scroll: Option<EventHandler<NestedScroll>>,
 ) -> Element {
     let mut range = use_signal(|| (0_usize, 0_usize));
     let (start, count) = range();
@@ -5316,6 +6606,8 @@ pub fn LazyGrid(
     let last = first.saturating_add(count).min(item_count);
     rsx! {
         lazygrid {
+            nested_scroll_kinds: nested_scroll_kinds.map(|kinds| i64::from(kinds.bits())),
+            onnestedscroll: optional_listener(on_nested_scroll, NestedScroll::clone),
             onscrollchanged: optional_listener(on_scroll_changed, |change: &ScrollChange| *change),
             weight: opt_dp(weight.filter(|_| weight_fill)),
             weight_unfilled: opt_dp(weight.filter(|_| !weight_fill)),
@@ -5329,6 +6621,8 @@ pub fn LazyGrid(
             corner_curve: opt_dp(corner_curve),
             size_in: size_in.map(SizeIn::attribute),
             backdrop: backdrop.map(Backdrop::attribute),
+            mask: mask.map(AttributeValue::any_value),
+            size_motion: size_motion.map(AttributeValue::any_value),
             aspect_ratio: aspect_ratio_attr(aspect_ratio, match_height_constraints_first),
             min_touch_target: opt_dp(min_touch_target),
             overlay: opt_paint(overlay),
@@ -5390,6 +6684,14 @@ pub fn FileDropTarget(
     /// inside its outline. Left out, nothing is sent.
     #[props(default)]
     backdrop: Option<Backdrop>,
+    /// A registered brush the node and its children are seen through, as CSS
+    /// `mask-image`: where the brush is clear, so is the node. Left out, nothing is sent.
+    #[props(default)]
+    mask: Option<compose_rust::ui::Mask>,
+    /// Moves the node's size to the size it is laid out at, while its children keep
+    /// theirs and are cut by the moving bounds. Left out, a change of size is at once.
+    #[props(default)]
+    size_motion: Option<compose_rust::ui::SizeMotion>,
     #[props(default)] aspect_ratio: Option<f32>,
     #[props(default)] match_height_constraints_first: bool,
     #[props(default)] min_touch_target: Option<f32>,
@@ -5411,6 +6713,11 @@ pub fn FileDropTarget(
     /// does not need to know.
     #[props(default)]
     on_files_entered: EventHandler<()>,
+    /// The files that came over this node left it without being dropped here: onto
+    /// another node or empty space, out of the window, or because the drag was
+    /// cancelled. Every `on_files_entered` is followed by this or by `on_files_dropped`.
+    #[props(default)]
+    on_files_left: EventHandler<()>,
     /// Files were let go here.
     #[props(default)]
     on_files_dropped: EventHandler<FileDrop>,
@@ -5430,6 +6737,8 @@ pub fn FileDropTarget(
             corner_curve: opt_dp(corner_curve),
             size_in: size_in.map(SizeIn::attribute),
             backdrop: backdrop.map(Backdrop::attribute),
+            mask: mask.map(AttributeValue::any_value),
+            size_motion: size_motion.map(AttributeValue::any_value),
             aspect_ratio: aspect_ratio_attr(aspect_ratio, match_height_constraints_first),
             min_touch_target: opt_dp(min_touch_target),
             overlay: opt_paint(overlay),
@@ -5446,6 +6755,7 @@ pub fn FileDropTarget(
             fill_max_height,
             alignment: opt_role(alignment),
             onfilesentered: move |_: dioxus_core::Event<()>| on_files_entered.call(()),
+            onfilesleft: move |_: dioxus_core::Event<()>| on_files_left.call(()),
             onfilesdropped: move |event: dioxus_core::Event<FileDrop>| {
                 on_files_dropped.call(event.data().as_ref().clone());
             },
@@ -5483,6 +6793,14 @@ pub fn Chip(
     /// inside its outline. Left out, nothing is sent.
     #[props(default)]
     backdrop: Option<Backdrop>,
+    /// A registered brush the node and its children are seen through, as CSS
+    /// `mask-image`: where the brush is clear, so is the node. Left out, nothing is sent.
+    #[props(default)]
+    mask: Option<compose_rust::ui::Mask>,
+    /// Moves the node's size to the size it is laid out at, while its children keep
+    /// theirs and are cut by the moving bounds. Left out, a change of size is at once.
+    #[props(default)]
+    size_motion: Option<compose_rust::ui::SizeMotion>,
     #[props(default)] fill_max_width: bool,
     #[props(into)] text: String,
     /// The meaning of a glyph before the label, never a picture.
@@ -5490,6 +6808,11 @@ pub fn Chip(
     icon: Option<IconRole>,
     #[props(default)] selected: bool,
     #[props(default = true)] enabled: bool,
+    /// The line height as a multiple of the font size, as CSS's unitless `line-height`.
+    /// Where both this and `line_height` are set, this one is used. Left out, nothing is
+    /// sent.
+    #[props(default)]
+    line_height_em: Option<f32>,
     #[props(default)] on_click: EventHandler<()>,
 ) -> Element {
     rsx! {
@@ -5501,10 +6824,13 @@ pub fn Chip(
             padding: opt_dp(padding),
             padding_role: opt_role(padding_role),
             backdrop: backdrop.map(Backdrop::attribute),
+            mask: mask.map(AttributeValue::any_value),
+            size_motion: size_motion.map(AttributeValue::any_value),
             fill_max_width,
             text,
             icon: opt_role(icon),
             checked: selected,
+            line_height_em: line_height_em.map(f64::from),
             enabled,
             onclick: move |_| on_click.call(()),
         }
@@ -5579,6 +6905,14 @@ pub fn Badge(
     /// inside its outline. Left out, nothing is sent.
     #[props(default)]
     backdrop: Option<Backdrop>,
+    /// A registered brush the node and its children are seen through, as CSS
+    /// `mask-image`: where the brush is clear, so is the node. Left out, nothing is sent.
+    #[props(default)]
+    mask: Option<compose_rust::ui::Mask>,
+    /// Moves the node's size to the size it is laid out at, while its children keep
+    /// theirs and are cut by the moving bounds. Left out, a change of size is at once.
+    #[props(default)]
+    size_motion: Option<compose_rust::ui::SizeMotion>,
     #[props(default)] aspect_ratio: Option<f32>,
     #[props(default)] match_height_constraints_first: bool,
     #[props(default)] min_touch_target: Option<f32>,
@@ -5620,6 +6954,8 @@ pub fn Badge(
             corner_curve: opt_dp(corner_curve),
             size_in: size_in.map(SizeIn::attribute),
             backdrop: backdrop.map(Backdrop::attribute),
+            mask: mask.map(AttributeValue::any_value),
+            size_motion: size_motion.map(AttributeValue::any_value),
             aspect_ratio: aspect_ratio_attr(aspect_ratio, match_height_constraints_first),
             min_touch_target: opt_dp(min_touch_target),
             overlay: opt_paint(overlay),
@@ -5676,6 +7012,14 @@ pub fn SelectionContainer(
     /// inside its outline. Left out, nothing is sent.
     #[props(default)]
     backdrop: Option<Backdrop>,
+    /// A registered brush the node and its children are seen through, as CSS
+    /// `mask-image`: where the brush is clear, so is the node. Left out, nothing is sent.
+    #[props(default)]
+    mask: Option<compose_rust::ui::Mask>,
+    /// Moves the node's size to the size it is laid out at, while its children keep
+    /// theirs and are cut by the moving bounds. Left out, a change of size is at once.
+    #[props(default)]
+    size_motion: Option<compose_rust::ui::SizeMotion>,
     #[props(default)] aspect_ratio: Option<f32>,
     #[props(default)] match_height_constraints_first: bool,
     #[props(default)] min_touch_target: Option<f32>,
@@ -5734,6 +7078,15 @@ pub fn SelectionContainer(
     /// Called on wheel or trackpad scroll over this node. Subscribes to `PointerKinds::WHEEL`.
     #[props(default)]
     on_scroll: Option<EventHandler<PointerEvent>>,
+    /// The phases of the scrolls inside this node that `on_nested_scroll` hears. Left out,
+    /// or empty, the node hears none.
+    #[props(default)]
+    nested_scroll_kinds: Option<NestedScrollKinds>,
+    /// Called for each step, in the phases `nested_scroll_kinds` names, of this node's own
+    /// scroll and of every scroll inside it. Calling `consume` on the step takes that much
+    /// of it before it is applied.
+    #[props(default)]
+    on_nested_scroll: Option<EventHandler<NestedScroll>>,
 ) -> Element {
     let pointer_gestures = PointerGestures {
         on_pointer_enter,
@@ -5748,6 +7101,8 @@ pub fn SelectionContainer(
     };
     rsx! {
         selectioncontainer {
+            nested_scroll_kinds: nested_scroll_kinds.map(|kinds| i64::from(kinds.bits())),
+            onnestedscroll: optional_listener(on_nested_scroll, NestedScroll::clone),
             cursor: opt_role(cursor),
             user_select: opt_role(user_select),
             pointer_kinds: pointer_gestures.kinds(pointer_kinds),
@@ -5764,6 +7119,8 @@ pub fn SelectionContainer(
             corner_curve: opt_dp(corner_curve),
             size_in: size_in.map(SizeIn::attribute),
             backdrop: backdrop.map(Backdrop::attribute),
+            mask: mask.map(AttributeValue::any_value),
+            size_motion: size_motion.map(AttributeValue::any_value),
             aspect_ratio: aspect_ratio_attr(aspect_ratio, match_height_constraints_first),
             min_touch_target: opt_dp(min_touch_target),
             overlay: opt_paint(overlay),
@@ -5835,6 +7192,14 @@ pub fn SplitPane(
     /// inside its outline. Left out, nothing is sent.
     #[props(default)]
     backdrop: Option<Backdrop>,
+    /// A registered brush the node and its children are seen through, as CSS
+    /// `mask-image`: where the brush is clear, so is the node. Left out, nothing is sent.
+    #[props(default)]
+    mask: Option<compose_rust::ui::Mask>,
+    /// Moves the node's size to the size it is laid out at, while its children keep
+    /// theirs and are cut by the moving bounds. Left out, a change of size is at once.
+    #[props(default)]
+    size_motion: Option<compose_rust::ui::SizeMotion>,
     #[props(default)] aspect_ratio: Option<f32>,
     #[props(default)] match_height_constraints_first: bool,
     #[props(default)] min_touch_target: Option<f32>,
@@ -5895,6 +7260,8 @@ pub fn SplitPane(
             corner_curve: opt_dp(corner_curve),
             size_in: size_in.map(SizeIn::attribute),
             backdrop: backdrop.map(Backdrop::attribute),
+            mask: mask.map(AttributeValue::any_value),
+            size_motion: size_motion.map(AttributeValue::any_value),
             aspect_ratio: aspect_ratio_attr(aspect_ratio, match_height_constraints_first),
             min_touch_target: opt_dp(min_touch_target),
             overlay: opt_paint(overlay),
@@ -6087,6 +7454,14 @@ pub fn CodeEditor(
     /// inside its outline. Left out, nothing is sent.
     #[props(default)]
     backdrop: Option<Backdrop>,
+    /// A registered brush the node and its children are seen through, as CSS
+    /// `mask-image`: where the brush is clear, so is the node. Left out, nothing is sent.
+    #[props(default)]
+    mask: Option<compose_rust::ui::Mask>,
+    /// Moves the node's size to the size it is laid out at, while its children keep
+    /// theirs and are cut by the moving bounds. Left out, a change of size is at once.
+    #[props(default)]
+    size_motion: Option<compose_rust::ui::SizeMotion>,
     #[props(default)] aspect_ratio: Option<f32>,
     #[props(default)] match_height_constraints_first: bool,
     #[props(default)] min_touch_target: Option<f32>,
@@ -6154,9 +7529,20 @@ pub fn CodeEditor(
     /// An input method started (true) or ended (false) a composition.
     #[props(default)]
     on_composition_change: EventHandler<bool>,
+    /// The phases of the scrolls inside this node that `on_nested_scroll` hears. Left out,
+    /// or empty, the node hears none.
+    #[props(default)]
+    nested_scroll_kinds: Option<NestedScrollKinds>,
+    /// Called for each step, in the phases `nested_scroll_kinds` names, of this node's own
+    /// scroll and of every scroll inside it. Calling `consume` on the step takes that much
+    /// of it before it is applied.
+    #[props(default)]
+    on_nested_scroll: Option<EventHandler<NestedScroll>>,
 ) -> Element {
     rsx! {
         codeeditor {
+            nested_scroll_kinds: nested_scroll_kinds.map(|kinds| i64::from(kinds.bits())),
+            onnestedscroll: optional_listener(on_nested_scroll, NestedScroll::clone),
             onscrollchanged: optional_listener(on_scroll_changed, |change: &ScrollChange| *change),
             line_numbers,
             gutter_min_width_dp: opt_dp(gutter_min_width),
@@ -6199,6 +7585,8 @@ pub fn CodeEditor(
             corner_curve: opt_dp(corner_curve),
             size_in: size_in.map(SizeIn::attribute),
             backdrop: backdrop.map(Backdrop::attribute),
+            mask: mask.map(AttributeValue::any_value),
+            size_motion: size_motion.map(AttributeValue::any_value),
             aspect_ratio: aspect_ratio_attr(aspect_ratio, match_height_constraints_first),
             min_touch_target: opt_dp(min_touch_target),
             overlay: opt_paint(overlay),

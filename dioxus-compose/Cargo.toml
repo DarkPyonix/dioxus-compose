@@ -33,6 +33,10 @@ bench = false
 default = ["native-renderer"]
 mock-renderer = ["compose-rust/mock-renderer"]
 native-renderer = ["compose-rust/native-renderer"]
+# The `WebView` component: a web page in the window, in the platform's own web view. Off by
+# default, as it is in compose-rust, because the renderer built with it is a different one
+# and links the platform's web view. Without it the crate has no `WebView` to write.
+webview = ["compose-rust/webview"]
 # Calls the blitz-dom API that scripts/patches/blitz-dom-0.3.0-beta.7/ adds, so `:focus-visible`
 # follows where the focus came from, `resolve` leaves out the layout pass the HTML path
 # lays over with its own, and `@font-face` rules inside a `@media` block that names a
@@ -50,7 +54,7 @@ frame-phases = []
 # The boundary, the protocol, the schema and the renderer it links. Pinned to one tag,
 # because the records the Host writes and the renderer reads are versioned together: a
 # different compose-rust is a different wire format.
-compose-rust = { git = "https://github.com/DarkPyonix/compose-rust", rev = "8cf64810d341877c962fe99e897a13aff140f607", default-features = false }
+compose-rust = { git = "https://github.com/DarkPyonix/compose-rust", rev = "833d07263b689fafd29b5d00d4cd158eefa6e839", default-features = false }
 dioxus-core.workspace = true
 dioxus-core-macro.workspace = true
 dioxus-hooks.workspace = true
@@ -109,7 +113,7 @@ criterion = "0.7"
 # The tests of a Dioxus tree inside a compose-rust composition write the composition with
 # `#[Composable]`, which expands into paths that start at `::compose_rust`. The same rev as
 # the dependency above, so it is the same package, not a second copy.
-compose-rust = { git = "https://github.com/DarkPyonix/compose-rust", rev = "8cf64810d341877c962fe99e897a13aff140f607", default-features = false }
+compose-rust = { git = "https://github.com/DarkPyonix/compose-rust", rev = "833d07263b689fafd29b5d00d4cd158eefa6e839", default-features = false }
 
 [[bench]]
 name = "host"

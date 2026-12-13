@@ -383,16 +383,19 @@ dependencies = [
 [[package]]
 name = "compose-rust"
 version = "0.0.12"
-source = "git+https://github.com/DarkPyonix/compose-rust?rev=8cf64810d341877c962fe99e897a13aff140f607#8cf64810d341877c962fe99e897a13aff140f607"
+source = "git+https://github.com/DarkPyonix/compose-rust?rev=833d07263b689fafd29b5d00d4cd158eefa6e839#833d07263b689fafd29b5d00d4cd158eefa6e839"
 dependencies = [
  "compose-rust-macros",
  "jni",
+ "js-sys",
+ "wasm-bindgen",
+ "web-sys",
 ]
 
 [[package]]
 name = "compose-rust-macros"
 version = "0.0.12"
-source = "git+https://github.com/DarkPyonix/compose-rust?rev=8cf64810d341877c962fe99e897a13aff140f607#8cf64810d341877c962fe99e897a13aff140f607"
+source = "git+https://github.com/DarkPyonix/compose-rust?rev=833d07263b689fafd29b5d00d4cd158eefa6e839#833d07263b689fafd29b5d00d4cd158eefa6e839"
 dependencies = [
  "proc-macro2",
  "quote",

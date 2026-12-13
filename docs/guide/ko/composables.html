@@ -985,10 +985,11 @@
 
     <p>
       <code>DrawListBuilder</code>에는 <code>line</code>, <code>rect</code>,
-      <code>round_rect</code>, <code>circle</code>, <code>arc</code>,
-      <code>polyline_ref</code>, <code>text_at</code>이 있습니다. 긴 목록을 쓰기 전에
+      <code>round_rect</code>, <code>circle</code>, <code>arc</code>, <code>fill_path</code>,
+      <code>stroke_path</code>, <code>text_at</code>이 있습니다. 긴 목록을 쓰기 전에
       <code>dioxus-compose/src/drawing.rs</code>에서 시그니처를 확인하세요. 인자는 위치로
-      구분되고, 채움인지 선인지는 따로 둔 플래그나 다른 메서드가 아니라 끝에 오는 선 두께입니다.
+      구분되고, 도형은 채움인지 선인지를 따로 둔 플래그나 다른 메서드가 아니라 끝에 오는 선
+      두께로 정합니다. <code>Path</code>만은 채우는 메서드와 선으로 그리는 메서드가 따로 있습니다.
     </p>
 
     <h2 id="window">창 크기</h2>
