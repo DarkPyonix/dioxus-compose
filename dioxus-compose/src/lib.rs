@@ -140,6 +140,33 @@ pub use compose_rust::schema::{HorizontalAlignment, VerticalAlignment};
 // inserted as itself and not read as a tab stop.
 pub use compose_rust::code::escape_snippet_text;
 pub use compose_rust::ui::SemanticsState;
+// A mask a node is seen through, and a node's size moving on the Renderer's clock.
+pub use compose_rust::ui::{Mask, MaskRepeat, MaskSize, SizeMotion};
+// A paste a text field asks about before it makes it.
+pub use compose_rust::PasteRequest;
+// A web view: what it shows, how it is made, its handle, and what it reports.
+#[cfg(feature = "webview")]
+pub use compose_rust::ui::{WebSource, WebViewConfig};
+#[cfg(feature = "webview")]
+pub use compose_rust::web_view::{
+    WebEvent, WebFocusDirection, WebNavigation, WebResourceRequest, WebResourceResponder,
+    WebViewHandle, WebViewUnavailable,
+};
+#[cfg(feature = "webview")]
+pub use widgets::{WebReport, WebView, use_web_view};
+// What a media player plays, reports and fails with.
+pub use compose_rust::schema::{MediaErrorCode, MediaState};
+pub use compose_rust::ui::{MediaEvent, MediaFailure, MediaSource};
+// What an input method gives a container that takes text without being a text field.
+pub use compose_rust::{TextInput, TextInputPhase};
+// One step of a nested scroll, the phases a node asks to hear, and what a step says of itself.
+pub use compose_rust::{
+    NestedScroll, NestedScrollKinds, NestedScrollPhase, NestedScrollPointer, NestedScrollSource,
+};
+// A Canvas path and how it is stroked and filled. compose-rust keeps them in `drawing`, and a
+// chart written in `rsx!` builds its `DrawList` from them. `Path` stays out of the prelude
+// because it would clash with `std::path::Path` in a file that globs both.
+pub use compose_rust::drawing::{Path, PathFillType, Stroke};
 pub use dioxus_core_macro::{Props, component, rsx};
 pub use elements::window;
 pub use elements::*;
@@ -216,11 +243,11 @@ pub mod window_attr_markers {
 }
 pub use dioxus_view::{CompositionRuntime, DioxusView, composition_runtime};
 pub use hooks::{
-    Animated, CodeEditorHandle, RichTextHandle, WindowHandle, ZoomHandle, animate_color_as_state,
-    animate_float_as_state, animate_offset_as_state, current_window, use_animation_event,
-    use_application_reopen, use_code_editor, use_design_system, use_node_size,
-    use_notification_activated, use_notification_permission, use_reduced_motion, use_rich_text,
-    use_system_color_scheme, use_theme, use_window_requested, use_window_safe_area,
+    Animated, CodeEditorHandle, MediaHandle, RichTextHandle, WindowHandle, ZoomHandle,
+    animate_color_as_state, animate_float_as_state, animate_offset_as_state, current_window,
+    use_animation_event, use_application_reopen, use_code_editor, use_design_system, use_media,
+    use_node_size, use_notification_activated, use_notification_permission, use_reduced_motion,
+    use_rich_text, use_system_color_scheme, use_theme, use_window_requested, use_window_safe_area,
     use_window_size, use_zoom,
 };
 pub use host::{DioxusRuntime, Host, LaunchBuilder, launch, runtime_for};
@@ -229,13 +256,14 @@ pub use html_view::HtmlView;
 pub use html_widget::use_widget_box;
 pub use list_detail::ListDetail;
 pub use widgets::{
-    AbsoluteBox, BackRequest, Backdrop, BackgroundLayer, Badge, Button, Canvas, Card, Checkbox,
-    Chip, CodeEditor, Column, ColumnSpec, ColumnWidth, ComposeBox as Box, DatePicker, Dialog,
-    Divider, Dropdown, FileDropTarget, FloatingAction, FlowRow, FontFeatures, Icon, Image,
+    AbsoluteBox, AudioPlayer, BackRequest, Backdrop, BackgroundLayer, Badge, Button, Canvas, Card,
+    Checkbox, Chip, CodeEditor, Column, ColumnSpec, ColumnWidth, ComposeBox as Box, DatePicker,
+    Dialog, Divider, Dropdown, FileDropTarget, FloatingAction, FlowRow, FontFeatures, Icon, Image,
     LazyColumn, LazyGrid, LazyRow, Menu, NativeView, Navigation, NavigationItem, Popover,
     ProgressIndicator, RadioButton, Row, Scaffold, ScrollChange, ScrollColumn, ScrollRow,
     SelectionContainer, Semantics, Separator, ShadowLayer, Sheet, SizeIn, Slider, Spacer,
     SplitPane, Surface, Switch, Table, Tabs, Text, TextField, TimePicker, Tooltip, TopAppBar,
+    VideoPlayer,
 };
 
 #[cfg(target_family = "wasm")]
@@ -324,17 +352,17 @@ pub mod prelude {
         FloatingAction, HoverHandle, HtmlView, Icon, IconRole, Image, Key, KeyEvent, LaunchBuilder,
         LazyColumn, LazyGrid, LazyRow, LinearProgressIndicator, ListDetail, LoopMode, MaterialRole,
         Menu, Message, MessageDuration, Modifier, MotionRole, Navigation, NavigationItem, Paint,
-        Palette, PointerEvent, PointerKind, PointerKinds, PointerType, ProgressIndicator, Props,
-        RadioButton, RangeRequest, Row, Scaffold, ScrollColumn, ScrollRow, SelectionContainer,
-        Separator, ShadowLayer, ShapeRole, Sheet, Slider, SpaceRole, Spacer, SplitPane, Stop,
-        Surface, Switch, Table, Tabs, Text, TextAlign, TextField, TextOverflow, Theme, TileMode,
-        TimePicker, TitleBar, Tooltip, TopAppBar, TypeRole, UserSelect, WheelDeltaMode,
-        WindowDragEvent, WindowDragOver, WindowDragOverKind, WindowDragPhase, WindowEvent,
-        WindowFrame, WindowHandle, WindowHeightClass, WindowMode, WindowRequest, WindowSafeArea,
-        WindowSize, WindowSizeClass, Zoom, ZoomHandle, asset, brush, component, current_window,
-        launch, rsx, show_message, use_application_reopen, use_design_system, use_hover,
-        use_node_size, use_theme, use_window_requested, use_window_safe_area, use_window_size,
-        use_zoom,
+        Palette, PathFillType, PointerEvent, PointerKind, PointerKinds, PointerType,
+        ProgressIndicator, Props, RadioButton, RangeRequest, Row, Scaffold, ScrollColumn,
+        ScrollRow, SelectionContainer, Separator, ShadowLayer, ShapeRole, Sheet, Slider, SpaceRole,
+        Spacer, SplitPane, Stop, Stroke, Surface, Switch, Table, Tabs, Text, TextAlign, TextField,
+        TextOverflow, Theme, TileMode, TimePicker, TitleBar, Tooltip, TopAppBar, TypeRole,
+        UserSelect, WheelDeltaMode, WindowDragEvent, WindowDragOver, WindowDragOverKind,
+        WindowDragPhase, WindowEvent, WindowFrame, WindowHandle, WindowHeightClass, WindowMode,
+        WindowRequest, WindowSafeArea, WindowSize, WindowSizeClass, Zoom, ZoomHandle, asset, brush,
+        component, current_window, launch, rsx, show_message, use_application_reopen,
+        use_design_system, use_hover, use_node_size, use_theme, use_window_requested,
+        use_window_safe_area, use_window_size, use_zoom,
     };
     // Under its own name, and the one thing in this list that could shadow something a
     // reader already has: an application that draws its own `Window` component would find
@@ -374,6 +402,12 @@ pub mod prelude {
     // compose-rust 9171cd5c: a request to go back and where it came from, the heights a
     // bottom sheet rests at, and a backdrop with values of the application's own.
     pub use crate::{BackRequest, BackSource, Backdrop, SheetDetents};
+    // compose-rust a3942164 and after: a mask a node is seen through and a size that moves.
+    pub use crate::{Mask, MaskRepeat, MaskSize, PasteRequest, SizeMotion};
+    pub use crate::{
+        NestedScroll, NestedScrollKinds, NestedScrollPhase, NestedScrollPointer, NestedScrollSource,
+    };
+    pub use crate::{TextInput, TextInputPhase};
     // A code editor, its handle, and the ranges and events it speaks in.
     pub use crate::{
         CodeChange, CodeEditor, CodeEditorHandle, CodeHover, CodeRange, Decoration, Decorations,
@@ -382,6 +416,16 @@ pub mod prelude {
     };
     // A rich text field's handle, and the formatting and document it speaks in.
     pub use crate::{RichTextHandle, use_rich_text};
+    #[cfg(feature = "webview")]
+    pub use crate::{
+        WebFocusDirection, WebNavigation, WebResourceRequest, WebSource, WebView, WebViewConfig,
+        WebViewHandle, WebViewUnavailable, use_web_view,
+    };
+    // The media players, their handle, and what they play and report.
+    pub use crate::{
+        AudioPlayer, MediaErrorCode, MediaEvent, MediaFailure, MediaHandle, MediaSource,
+        MediaState, VideoPlayer, use_media,
+    };
     pub use compose_rust::rich_text::{
         CharacterRun, Format, ParagraphFormat, RichDocument, TextFormat, Toggle, Tri,
     };
@@ -450,15 +494,30 @@ pub mod elements {
             // What the application drew behind the node, blurred, desaturated and tinted
             // with values of its own, as one `Modifier::Backdrop`.
             pub const backdrop: AttributeDescription = ("backdrop", None, false);
+            // A registered brush the node is seen through, as one `Modifier::Mask`.
+            pub const mask: AttributeDescription = ("mask", None, false);
+            // The node's size moving to the size it is laid out at, as one
+            // `Modifier::SizeMotion`.
+            pub const size_motion: AttributeDescription = ("size_motion", None, false);
             // Willingness to have files dropped, said by having somewhere to report them.
             // A node without a handler is never told files are over it, which is what
             // keeps a screen from lighting up every container it has.
             pub const onfilesentered: AttributeDescription = ("onfilesentered", None, false);
+            pub const onfilesleft: AttributeDescription = ("onfilesleft", None, false);
             pub const onfilesdropped: AttributeDescription = ("onfilesdropped", None, false);
             // Pointer input is subscribed to by naming the kinds, and a handler is only
             // announced to the Renderer for a node that names some.
             pub const pointer_kinds: AttributeDescription = ("pointer_kinds", None, false);
             pub const onpointer: AttributeDescription = ("onpointer", None, false);
+            // The scrolls inside a node are subscribed to the same way: the phases as a
+            // mask, and the handler that hears them.
+            pub const nested_scroll_kinds: AttributeDescription =
+                ("nested_scroll_kinds", None, false);
+            pub const onnestedscroll: AttributeDescription = ("onnestedscroll", None, false);
+            // A container that draws its own text takes it from the input method by having
+            // somewhere to report it, and says where its caret is drawn.
+            pub const ontextinput: AttributeDescription = ("ontextinput", None, false);
+            pub const text_input_caret: AttributeDescription = ("text_input_caret", None, false);
             // What the Host resolved from CSS for the node, or the application chose.
             pub const cursor: AttributeDescription = ("cursor", None, false);
             pub const user_select: AttributeDescription = ("user_select", None, false);
@@ -480,6 +539,33 @@ pub mod elements {
             pub const animated_offset: AttributeDescription = ("animated_offset", None, false);
             pub const tear_off_key: AttributeDescription = ("tear_off_key", None, false);
             pub const onwindowdragover: AttributeDescription = ("onwindowdragover", None, false);
+            #[cfg(feature = "webview")]
+            pub const onwebnavigationstarting: AttributeDescription =
+                ("onwebnavigationstarting", None, false);
+            #[cfg(feature = "webview")]
+            pub const onwebnewwindowrequested: AttributeDescription =
+                ("onwebnewwindowrequested", None, false);
+            #[cfg(feature = "webview")]
+            pub const onwebloadfinished: AttributeDescription = ("onwebloadfinished", None, false);
+            #[cfg(feature = "webview")]
+            pub const onwebtitlechanged: AttributeDescription = ("onwebtitlechanged", None, false);
+            #[cfg(feature = "webview")]
+            pub const onwebmessage: AttributeDescription = ("onwebmessage", None, false);
+            #[cfg(feature = "webview")]
+            pub const onwebresourcerequested: AttributeDescription =
+                ("onwebresourcerequested", None, false);
+            #[cfg(feature = "webview")]
+            pub const onwebresourcecancelled: AttributeDescription =
+                ("onwebresourcecancelled", None, false);
+            #[cfg(feature = "webview")]
+            pub const onwebscriptresult: AttributeDescription = ("onwebscriptresult", None, false);
+            #[cfg(feature = "webview")]
+            pub const onwebfocusleaving: AttributeDescription = ("onwebfocusleaving", None, false);
+            #[cfg(feature = "webview")]
+            pub const onwebprocessgone: AttributeDescription = ("onwebprocessgone", None, false);
+            #[cfg(feature = "webview")]
+            pub const onwebviewunavailable: AttributeDescription =
+                ("onwebviewunavailable", None, false);
             pub const on_window_drag_over: AttributeDescription = ("onwindowdragover", None, false);
             pub const match_parent_size: AttributeDescription = ("match_parent_size", None, false);
             pub const window_drag: AttributeDescription = ("window_drag", None, false);
@@ -578,7 +664,9 @@ pub mod elements {
             absolute_size,
             soft_wrap,
             font_feature_settings,
-            span_font_features
+            span_font_features,
+            span_metrics,
+            line_height_em
         ]
     );
     element!(
@@ -596,7 +684,10 @@ pub mod elements {
             placeholder_color,
             caret_color,
             editor,
-            rich_text
+            rich_text,
+            line_height_em,
+            text_field_obscured,
+            text_field_input_kind
         ]
     );
     // `icon` is the meaning of the glyph on it and never a picture. A button is the
@@ -615,7 +706,8 @@ pub mod elements {
             max_lines,
             overflow,
             shortcut_label,
-            menu_entry
+            menu_entry,
+            line_height_em
         ]
     );
     // Spacer has no attributes of its own: its size comes from the Modifier attributes
@@ -625,7 +717,48 @@ pub mod elements {
     // Widget tags 10 and 11. An asset id is the whole of what they carry: the bytes were
     // copied into the Renderer's cache once, at registration.
     // `content_scale` says how the picture is laid into the box, sent only when set.
-    element!(image, "Image", [asset, content_scale]);
+    // `image_playback` says whether an animated picture plays, sent only when set.
+    element!(image, "Image", [asset, content_scale, image_playback]);
+    // The platform's player. One source or the other; `editor` is the Host's own name for
+    // the handle that seeks it and is never sent.
+    element!(
+        videoplayer,
+        "VideoPlayer",
+        [
+            editor,
+            media_url,
+            media_asset,
+            media_playing,
+            media_muted,
+            media_volume,
+            media_looping,
+            media_rate,
+            media_controls,
+            media_position_interval_ms,
+            video_poster,
+            content_scale,
+            media_description,
+            media_background
+        ]
+    );
+    element!(
+        audioplayer,
+        "AudioPlayer",
+        [
+            editor,
+            media_url,
+            media_asset,
+            media_playing,
+            media_muted,
+            media_volume,
+            media_looping,
+            media_rate,
+            media_controls,
+            media_position_interval_ms,
+            media_description,
+            media_background
+        ]
+    );
     // An Icon takes a tint as well, through the same Paint attribute Text uses.
     // `icon_asset` is an SVG drawn in the icon slot and tinted with `color`, in place of
     // `asset`.
@@ -646,7 +779,10 @@ pub mod elements {
             container_color,
             check_color,
             outline_color,
-            control_size
+            control_size,
+            outline_width,
+            mixed_fill,
+            mixed_bar
         ]
     );
     // A radio button's ring is its container colour and its dot its check colour.
@@ -725,7 +861,7 @@ pub mod elements {
     // Whole content plus a vertical scroll. The position stays in the Renderer.
     // `snap` stops a fling with a child at the start of the visible area. Sent only when
     // set, so a container that says nothing scrolls freely.
-    element!(scrollcolumn, "ScrollColumn", [snap]);
+    element!(scrollcolumn, "ScrollColumn", [snap, scrollbar_width]);
     // Widget tags 30 to 32. `Navigation` carries the selection and nothing about whether
     // it is a bar, a rail or a drawer: the Renderer has measured the window and chooses.
     // The destinations are the `NavigationItem` children and the rest is the screen.
@@ -777,11 +913,11 @@ pub mod elements {
     element!(filedroptarget, "FileDropTarget", [alignment]);
     // Whole content plus a horizontal scroll, the same contract as the vertical one: every
     // child is sent and the position stays in the Renderer.
-    element!(scrollrow, "ScrollRow", [snap]);
+    element!(scrollrow, "ScrollRow", [snap, scrollbar_width]);
     // Widget tags 38 and 39. A chip is a label, an optional icon and whether it is chosen,
     // on the same boolean the toggles use: a chosen chip and a ticked box are one fact.
     // The chosen state is the Host's, so the chip draws exactly what `checked` says.
-    element!(chip, "Chip", [text, icon, checked, enabled]);
+    element!(chip, "Chip", [text, icon, checked, enabled, line_height_em]);
     // The one action a screen is about: what it means, what it is called, and a click.
     // Nothing that could say where it goes, because that is the design system's answer.
     element!(floatingaction, "FloatingAction", [text, icon]);
@@ -870,12 +1006,35 @@ pub mod elements {
     element!(
         popover,
         "Popover",
-        [open, placement, align, offset_dp, scrim]
+        [open, placement, align, offset_dp, scrim, side_box]
     );
     // A place for a platform view the application made: `handle` is the view, which goes
     // out as a command rather than a property, and `native_visible` hides it without
     // taking it out of the window.
     element!(nativeview, "NativeView", [handle, native_visible]);
+    // A web page in the platform's own web view. `web_handle` and `web_create_key` are the
+    // Host's own and are never sent: the handle that talks to the page, and a number that
+    // changes when a property read only as the view is made does.
+    #[cfg(feature = "webview")]
+    element!(
+        webview,
+        "WebView",
+        [
+            web_handle,
+            web_create_key,
+            native_visible,
+            web_url,
+            web_html,
+            web_base_url,
+            web_dev_tools,
+            web_profile,
+            web_document_start_scripts,
+            web_user_agent_suffix,
+            web_schemes,
+            web_allowed_origins,
+            web_file_root
+        ]
+    );
     // A platform window in a multi-window application, valid only directly under the root.
     pub mod window {
         use super::AttributeDescription;
@@ -1142,11 +1301,44 @@ pub mod events {
     // A node's size motion came to rest, with the size it settled at in dp. Any node can
     // take it; only one whose size moves, through a `motion` role, ever reports it.
     optional_event!(onmotionfinished, crate::MotionFinished);
+    // What a web view reports, one listener an event. Each is handed the report once.
+    #[cfg(feature = "webview")]
+    optional_event!(onwebnavigationstarting, crate::WebReport);
+    #[cfg(feature = "webview")]
+    optional_event!(onwebnewwindowrequested, crate::WebReport);
+    #[cfg(feature = "webview")]
+    optional_event!(onwebloadfinished, crate::WebReport);
+    #[cfg(feature = "webview")]
+    optional_event!(onwebtitlechanged, crate::WebReport);
+    #[cfg(feature = "webview")]
+    optional_event!(onwebmessage, crate::WebReport);
+    #[cfg(feature = "webview")]
+    optional_event!(onwebresourcerequested, crate::WebReport);
+    #[cfg(feature = "webview")]
+    optional_event!(onwebresourcecancelled, crate::WebReport);
+    #[cfg(feature = "webview")]
+    optional_event!(onwebscriptresult, crate::WebReport);
+    #[cfg(feature = "webview")]
+    optional_event!(onwebfocusleaving, crate::WebReport);
+    #[cfg(feature = "webview")]
+    optional_event!(onwebprocessgone, crate::WebReport);
+    #[cfg(feature = "webview")]
+    optional_event!(onwebviewunavailable, crate::WebReport);
     // A native view took the keyboard focus (true) or lost it.
     optional_event!(onnativeviewfocus, bool);
     // A request to go back that no open overlay and no focused control took, heard by a
     // container or a window. Consuming it keeps it from the containers further out.
     optional_event!(onbackrequested, crate::BackRequest);
+    // A paste a text field is about to make. Consuming it drops the paste.
+    optional_event!(onpaste, compose_rust::PasteRequest);
+    // One step of a scroll inside a node that subscribed to its phase with
+    // `nested_scroll_kinds`. What the handler consumes is taken from the step.
+    optional_event!(onnestedscroll, compose_rust::NestedScroll);
+    // What an input method gave a focused container that draws its own text.
+    optional_event!(ontextinput, compose_rust::TextInput);
+    // A media player's state, and its position while it plays; and why one failed.
+    optional_event!(onmediastatechanged, compose_rust::ui::MediaEvent);
+    optional_event!(onmediaerror, compose_rust::ui::MediaFailure);
     event!(onrangerequest, crate::RangeRequest);
     // A dismissal carries no value, so it reuses the empty event payload a click uses.
     event!(ondismiss, ());
@@ -1154,6 +1346,8 @@ pub mod events {
     // disagree about what is knowable before a drop, and a node that only lights up does
     // not need to know.
     event!(onfilesentered, ());
+    // Files that came over a node left it without being dropped there.
+    event!(onfilesleft, ());
     event!(onfilesdropped, crate::FileDrop);
     // A pointer did something in a node that subscribed to it with `pointer_kinds`.
     event!(onpointer, crate::PointerEvent);
