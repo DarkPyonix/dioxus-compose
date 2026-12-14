@@ -1026,6 +1026,15 @@ fn size_widgets(doc: &mut BaseDocument, styles: &mut PassStyles<'_>) {
         .filter_map(|(id, node)| Some((id, widget_token(node)?)))
         .collect();
     for (id, token) in widget_ids {
+        if let Some(style) = styles.get(&id) {
+            crate::html_widget::note_auto_axes(
+                token,
+                (
+                    style.size.width == Dimension::auto(),
+                    style.size.height == Dimension::auto(),
+                ),
+            );
+        }
         let Some((width, height)) = crate::html_widget::size_of(token, id) else {
             continue;
         };

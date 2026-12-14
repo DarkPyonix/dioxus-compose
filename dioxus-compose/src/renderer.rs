@@ -688,6 +688,12 @@ impl ComposeRenderer {
 
     /// The application's value for the link run this handler stands for, if it stands for
     /// one.
+    /// The handle the `WebView` node `node_id` was given, if it was given one.
+    #[cfg(feature = "webview")]
+    pub(crate) fn web_handle(&self, node_id: u32) -> Option<compose_rust::web_view::WebViewHandle> {
+        self.web_handles.get(&node_id).cloned()
+    }
+
     pub fn link_value(&self, handler_id: u64) -> Option<u64> {
         self.handlers
             .iter()
@@ -2224,6 +2230,7 @@ impl ComposeRenderer {
         {
             if let Some(handle) = self.web_handles.remove(&node_id) {
                 handle.unbind();
+                crate::widgets::abandon_evaluations(&handle);
             }
             self.web_create_keys.remove(&node_id);
         }
@@ -2500,6 +2507,7 @@ impl WriteMutations for ComposeRenderer {
                     && Some(&previous) != given.as_ref()
                 {
                     previous.unbind();
+                    crate::widgets::abandon_evaluations(&previous);
                 }
                 return;
             }

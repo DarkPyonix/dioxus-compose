@@ -350,6 +350,12 @@ pub(crate) fn deliver_event(
             if let compose_rust::web_view::WebEvent::Navigation(navigation) = &value {
                 web_navigation = Some(navigation.clone());
             }
+            // A script's answer also ends the future awaiting it, before any handler hears.
+            if let compose_rust::web_view::WebEvent::ScriptResult(request, result) = &value
+                && let Some(handle) = renderer.web_handle(node_id)
+            {
+                crate::widgets::finish_evaluation(&handle, *request, result);
+            }
             Event::new(Rc::new(crate::WebReport::new(value)), false).into_any()
         }
         // What a media player says of itself: a change of state, or where it is while it

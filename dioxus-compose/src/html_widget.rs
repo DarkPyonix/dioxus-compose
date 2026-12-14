@@ -80,6 +80,9 @@ struct Island {
     /// The size the page's layout gave the widget's box, as the tree reads it with
     /// [`use_widget_box`].
     box_size: Signal<(f32, f32)>,
+    /// Which sides of the box the page's stylesheet left `auto`, width then height: on
+    /// those the box takes the size the renderer measures for the tree.
+    auto_axes: Signal<(bool, bool)>,
     /// Counts the props the tree's root was handed. The root reads it, so a new count draws
     /// the root again.
     props_drawn: Signal<u64>,
@@ -163,7 +166,10 @@ impl IslandHandle {
                 let box_size = dom.in_scope(ScopeId::ROOT, || {
                     Signal::new_in_scope((0.0, 0.0), ScopeId::ROOT)
                 });
-                dom.provide_root_context(WidgetBox(box_size));
+                let auto_axes = dom.in_scope(ScopeId::ROOT, || {
+                    Signal::new_in_scope((true, true), ScopeId::ROOT)
+                });
+                dom.provide_root_context(WidgetBox(box_size, auto_axes));
                 let props_drawn =
                     dom.in_scope(ScopeId::ROOT, || Signal::new_in_scope(0, ScopeId::ROOT));
                 dom.provide_root_context(PropsDrawn(props_drawn));
@@ -187,6 +193,7 @@ impl IslandHandle {
                         size: None,
                         dirty: false,
                         box_size,
+                        auto_axes,
                         props_drawn,
                     },
                 );
@@ -638,7 +645,46 @@ pub(crate) fn owner_of_editor(token: u32) -> Option<u32> {
 /// The widget's box as the page's layout placed it, handed to the tree through its root
 /// context.
 #[derive(Clone, Copy)]
-struct WidgetBox(Signal<(f32, f32)>);
+#[cfg_attr(
+    not(feature = "webview"),
+    expect(dead_code, reason = "only a web view reads which sides are auto")
+)]
+struct WidgetBox(Signal<(f32, f32)>, Signal<(bool, bool)>);
+
+/// For the root of a widget tree placed in a page: the box the page gave it, and which
+/// sides of that box the stylesheet left `auto` (width, then height). The root is the
+/// tree's root component, or a component that one draws directly, so an application can
+/// give a web view its handlers in a root component of its own. `None` anywhere deeper,
+/// whose size its own parent decides.
+///
+/// A root with no size of its own, such as a web view, reads it to take the page's size on
+/// a side the stylesheet set and to say its own on a side left `auto`, where the box
+/// follows the tree.
+#[cfg(feature = "webview")]
+pub(crate) fn root_box() -> Option<((f32, f32), (bool, bool))> {
+    let runtime = dioxus_core::Runtime::try_current()?;
+    let scope = runtime.try_current_scope_id()?;
+    if scope != ScopeId::APP && runtime.parent_scope(scope) != Some(ScopeId::APP) {
+        return None;
+    }
+    let WidgetBox(size, auto_axes) = dioxus_core::try_consume_context::<WidgetBox>()?;
+    Some((size(), auto_axes()))
+}
+
+/// Records which sides of the box of widget `token` the page's stylesheet left `auto`.
+pub(crate) fn note_auto_axes(token: u32, auto_axes: (bool, bool)) {
+    REGISTRY.with_borrow_mut(|registry| {
+        let Some(island) = registry.islands.get_mut(&token) else {
+            return;
+        };
+        let mut signal = island.auto_axes;
+        if *signal.peek() != auto_axes {
+            island.dom.in_scope(ScopeId::ROOT, || signal.set(auto_axes));
+            let owner = island.owner;
+            registry.pending.insert(owner);
+        }
+    });
+}
 
 /// The size, in dp, that the page's layout gave the box this widget tree is in: `(0, 0)`
 /// until the page has been laid out once. A widget that should fill a box a stylesheet
@@ -648,7 +694,7 @@ struct WidgetBox(Signal<(f32, f32)>);
 ///
 /// Call it from inside a [`WidgetView`] tree only.
 pub fn use_widget_box() -> (f32, f32) {
-    let WidgetBox(size) = dioxus_core::consume_context::<WidgetBox>();
+    let WidgetBox(size, _) = dioxus_core::consume_context::<WidgetBox>();
     size()
 }
 
