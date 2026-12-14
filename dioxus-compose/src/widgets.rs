@@ -4675,6 +4675,150 @@ pub fn use_web_view() -> compose_rust::web_view::WebViewHandle {
     dioxus_core::use_hook(compose_rust::web_view::WebViewHandle::new)
 }
 
+/// Why a script run with [`WebViewEval::eval_js`] gave no value.
+#[cfg(feature = "webview")]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum WebViewError {
+    /// The handle is bound to no web view, so nothing was run.
+    Unbound,
+    /// The script ran and failed, in the page's own words.
+    Script(String),
+    /// The web view left the screen, or was given another handle, before the page answered.
+    Gone,
+}
+
+#[cfg(feature = "webview")]
+impl std::fmt::Display for WebViewError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Unbound => formatter.write_str("the handle is bound to no web view"),
+            Self::Script(reason) => write!(formatter, "the script failed: {reason}"),
+            Self::Gone => formatter.write_str("the web view left before the page answered"),
+        }
+    }
+}
+
+#[cfg(feature = "webview")]
+impl std::error::Error for WebViewError {}
+
+/// One script whose answer is awaited: the answer once it is here, and who to wake for it.
+#[cfg(feature = "webview")]
+#[derive(Default)]
+struct Evaluation {
+    result: Option<Result<String, WebViewError>>,
+    waker: Option<std::task::Waker>,
+}
+
+#[cfg(feature = "webview")]
+impl Evaluation {
+    fn finish(&mut self, result: Result<String, WebViewError>) {
+        self.result = Some(result);
+        if let Some(waker) = self.waker.take() {
+            waker.wake();
+        }
+    }
+}
+
+#[cfg(feature = "webview")]
+thread_local! {
+    /// The scripts whose answers are awaited, each under the handle that ran it and the
+    /// number the handle gave it. A handle counts its own requests, so the number alone
+    /// does not name one.
+    static EVALUATIONS: std::cell::RefCell<
+        Vec<(
+            compose_rust::web_view::WebViewHandle,
+            u32,
+            std::rc::Rc<std::cell::RefCell<Evaluation>>,
+        )>,
+    > = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// What a script run with [`WebViewEval::eval_js`] gives, once the page has answered.
+#[cfg(feature = "webview")]
+pub struct EvalJs(std::rc::Rc<std::cell::RefCell<Evaluation>>);
+
+#[cfg(feature = "webview")]
+impl std::future::Future for EvalJs {
+    type Output = Result<String, WebViewError>;
+
+    fn poll(
+        self: std::pin::Pin<&mut Self>,
+        context: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Self::Output> {
+        let mut evaluation = self.0.borrow_mut();
+        match evaluation.result.take() {
+            Some(result) => std::task::Poll::Ready(result),
+            None => {
+                evaluation.waker = Some(context.waker().clone());
+                std::task::Poll::Pending
+            }
+        }
+    }
+}
+
+/// Running a script in a web view's page and awaiting what it gives.
+#[cfg(feature = "webview")]
+pub trait WebViewEval {
+    /// Runs `script` in the page's main frame and gives its value as JSON text.
+    ///
+    /// The script is sent by this call, in the batch of the event that made it, not when
+    /// the future is first polled. The answer is the same report `on_script_result` hears,
+    /// and the Host ends the future with it; nothing is queued across the boundary. The
+    /// future ends with an error when the handle is bound to no web view, when the script
+    /// fails, and when the web view leaves before the page answers.
+    fn eval_js(&self, script: impl AsRef<str>) -> EvalJs;
+}
+
+#[cfg(feature = "webview")]
+impl WebViewEval for compose_rust::web_view::WebViewHandle {
+    fn eval_js(&self, script: impl AsRef<str>) -> EvalJs {
+        let evaluation = std::rc::Rc::new(std::cell::RefCell::new(Evaluation::default()));
+        match self.evaluate_javascript(script) {
+            Some(request) => EVALUATIONS.with_borrow_mut(|awaited| {
+                awaited.push((self.clone(), request, std::rc::Rc::clone(&evaluation)));
+            }),
+            None => evaluation.borrow_mut().result = Some(Err(WebViewError::Unbound)),
+        }
+        EvalJs(evaluation)
+    }
+}
+
+/// Ends the future awaiting request `request` of `handle` with what the page gave.
+#[cfg(feature = "webview")]
+pub(crate) fn finish_evaluation(
+    handle: &compose_rust::web_view::WebViewHandle,
+    request: u32,
+    result: &Result<String, String>,
+) {
+    let awaited = EVALUATIONS.with_borrow_mut(|awaited| {
+        awaited
+            .iter()
+            .position(|(owner, number, _)| owner == handle && *number == request)
+            .map(|index| awaited.swap_remove(index).2)
+    });
+    if let Some(evaluation) = awaited {
+        evaluation
+            .borrow_mut()
+            .finish(result.clone().map_err(WebViewError::Script));
+    }
+}
+
+/// Ends every future awaiting an answer through `handle`: its web view left, and no
+/// answer comes from a page that is gone.
+#[cfg(feature = "webview")]
+pub(crate) fn abandon_evaluations(handle: &compose_rust::web_view::WebViewHandle) {
+    let abandoned: Vec<_> = EVALUATIONS.with_borrow_mut(|awaited| {
+        let (gone, kept) = std::mem::take(awaited)
+            .into_iter()
+            .partition(|(owner, _, _)| owner == handle);
+        *awaited = kept;
+        gone
+    });
+    for (_, _, evaluation) in abandoned {
+        evaluation.borrow_mut().finish(Err(WebViewError::Gone));
+    }
+}
+
 #[cfg(feature = "webview")]
 fn web_listener(
     listens: bool,
@@ -4803,6 +4947,17 @@ pub fn WebView(
     use compose_rust::web_view::WebEvent;
     use std::hash::{Hash, Hasher};
 
+    // As the root of a widget tree in an HTML page (`WidgetView { app: WebView, .. }`) the
+    // view is a replaced element of that page: it takes the size the stylesheet gives the
+    // box, and on a side the stylesheet leaves `auto` it is 300 by 150, as an `iframe` is.
+    let (width, height) = match crate::html_widget::root_box() {
+        Some(((box_width, box_height), (auto_width, auto_height))) => (
+            width.or(Some(if auto_width { 300.0 } else { box_width })),
+            height.or(Some(if auto_height { 150.0 } else { box_height })),
+        ),
+        None => (width, height),
+    };
+
     let (url, html, base_url) = match source {
         WebSource::Url(url) => (Some(url), None, None),
         WebSource::Html { html, base_url } => (None, Some(html), base_url),
@@ -4824,6 +4979,9 @@ pub fn WebView(
     // Heard whenever requests are answered, so the Host knows which requests the page let
     // go of and drops their answers, with or without the application listening.
     let hears_cancelled = on_resource_requested.is_some() || on_resource_cancelled.is_some();
+    // Heard whenever the view has a handle, which may be awaiting a script's answer with
+    // `eval_js`, with or without the application listening for results itself.
+    let hears_script_result = on_script_result.is_some() || handle.is_some();
     rsx! {
         webview {
             weight: opt_dp(weight.filter(|_| weight_fill)),
@@ -4904,7 +5062,7 @@ pub fn WebView(
                     handler.call(request);
                 }
             }),
-            onwebscriptresult: web_listener(on_script_result.is_some(), move |event| {
+            onwebscriptresult: web_listener(hears_script_result, move |event| {
                 if let (WebEvent::ScriptResult(request, result), Some(handler)) = (event, on_script_result) {
                     handler.call((request, result));
                 }

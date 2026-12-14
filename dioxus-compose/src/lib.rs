@@ -144,6 +144,14 @@ pub use compose_rust::ui::SemanticsState;
 pub use compose_rust::ui::{Mask, MaskRepeat, MaskSize, SizeMotion};
 // A paste a text field asks about before it makes it.
 pub use compose_rust::PasteRequest;
+/// Without the `webview` feature the crate has no `WebView` to write.
+///
+/// ```compile_fail
+/// use dioxus_compose::WebView;
+/// ```
+#[cfg(not(feature = "webview"))]
+#[doc(hidden)]
+pub mod fr92_webview_needs_the_feature {}
 // A web view: what it shows, how it is made, its handle, and what it reports.
 #[cfg(feature = "webview")]
 pub use compose_rust::ui::{WebSource, WebViewConfig};
@@ -153,7 +161,9 @@ pub use compose_rust::web_view::{
     WebViewHandle, WebViewUnavailable,
 };
 #[cfg(feature = "webview")]
-pub use widgets::{WebReport, WebView, use_web_view};
+pub use widgets::{
+    EvalJs, WebReport, WebView, WebViewError, WebViewEval, WebViewProps, use_web_view,
+};
 // What a media player plays, reports and fails with.
 pub use compose_rust::schema::{MediaErrorCode, MediaState};
 pub use compose_rust::ui::{MediaEvent, MediaFailure, MediaSource};
@@ -419,7 +429,7 @@ pub mod prelude {
     #[cfg(feature = "webview")]
     pub use crate::{
         WebFocusDirection, WebNavigation, WebResourceRequest, WebSource, WebView, WebViewConfig,
-        WebViewHandle, WebViewUnavailable, use_web_view,
+        WebViewError, WebViewEval, WebViewHandle, WebViewUnavailable, use_web_view,
     };
     // The media players, their handle, and what they play and report.
     pub use crate::{
