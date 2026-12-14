@@ -2337,7 +2337,7 @@ FR-9이 텍스트 하나에 대해 정한 것을 문서 하나로 넓힙니다. 
 5. `DioxusView`가 없는 컴포저블 앱의 배치는 이전과 바이트 단위로 같다(fr55_composable_app_without_dioxus_view_unchanged).
 6. 컴포저블 루트가 둘째 `Window`를 열고 그 안에 `HtmlView`를 담은 Dioxus 트리를 두는 샘플이 데스크톱 렌더러에서 돈다. 소유자의 Mac에서 손으로 확인한다.
 
-### FR-92 OS 웹뷰를 담는 `webview` 요소 (`Draft`)
+### FR-92 OS 웹뷰를 담는 `WebView` 위젯 (`Draft`)
 
 추적: thisisthepy/compose-multiplatform-core-extended #332(설계 문서 `extended/window/docs/webview-host.md`). 포크 쪽은 PR #333(설계, 공통 API, macOS WKWebView), #335(Windows WebView2), #341(Linux WebKitGTK 4.1과 XEmbed, Windows와 Linux가 나눠 쓰는 `NativeWebViewHost`)이다. 웹뷰를 만들고 움직이고 없애는 API는 포크 `extended/window/common`의 `WebViewHost`, `WebView`, `WebViewConfig`, `WebViewListener`, `WebResourceHandler`이고, OS마다 백엔드 모듈이 따로 있다(`native-macos-webview`, `windows-webview`, `linux-webview`). 그래서 웹 콘텐츠를 보여 주는 앱만 OS 웹뷰에 링크한다. 창 안에 놓고 자르고 덮개 구멍을 내는 것은 포크의 `NativeViews`(compose-rust FR-81의 `NativeView` 노드와 같은 자리)이다.
 
@@ -2347,15 +2347,15 @@ FR-9이 텍스트 하나에 대해 정한 것을 문서 하나로 넓힙니다. 
 
 #### 92.1 요소와 켜는 방법
 
-- `WebView` 컴포넌트(Compose 위젯으로 쓴 화면)와 `webview` 요소(HTML과 CSS로 쓴 화면, FR-34)가 있다. `webview` 요소는 아직 없다. 크레이트 기능 `webview`를 켰을 때만 있고, 기본은 꺼져 있다. 기능을 끈 빌드에서 `webview`를 쓰면 컴파일이 실패한다. 이 크레이트는 기능을 켜도 WKWebView, WebView2, WebKitGTK, android.webkit.WebView에 링크하지 않는다. 웹뷰를 링크하거나 여는 것은 렌더러이고, 렌더러는 첫 `webview`가 생길 때 연다(92.6). 그래서 INTENT C1과 NFR-2("코어 크레이트는 웹뷰에 링크하지 않는다")를 지킨다. compose-rust도 같은 이름의 기능 `webview`(기본 꺼짐) 뒤에 위젯을 둔다. 기능 플래그로 C1의 opt-in을 충족한다는 것은 리더가 정했다(92.8의 결정 1).
+- [leader, 2026-12-14] 요소는 `WebView` 컴포넌트 하나이다. HTML과 CSS로 쓴 화면(FR-34)에서는 따로 요소 이름이나 사용자 태그를 두지 않고, `WidgetView`의 위젯 트리 루트가 `WebView`를 그린다(`WidgetView { app: browser }`, `browser`는 앱이 쓴 루트 컴포넌트로 `WebView`와 그 핸들러를 그린다). 이벤트 핸들러가 있는 props는 Dioxus가 소유자와 함께 감싸므로 `WidgetView { app: WebView, props: .. }`로는 넘길 수 없고, 앱의 루트 컴포넌트가 그 자리를 맡는다. `WebView`는 크레이트 기능 `webview`를 켰을 때만 있고, 기본은 꺼져 있다. 기능을 끈 빌드에서 `WebView`를 쓰면 컴파일이 실패한다. 이 크레이트는 기능을 켜도 WKWebView, WebView2, WebKitGTK, android.webkit.WebView에 링크하지 않는다. 웹뷰를 링크하거나 여는 것은 렌더러이고, 렌더러는 첫 `WebView`가 생길 때 연다(92.6). 그래서 INTENT C1과 NFR-2("코어 크레이트는 웹뷰에 링크하지 않는다")를 지킨다. compose-rust도 같은 이름의 기능 `webview`(기본 꺼짐) 뒤에 위젯을 둔다. 기능 플래그로 C1의 opt-in을 충족한다는 것은 리더가 정했다(92.8의 결정 1).
 - 렌더러의 `WebViewHost.availability`가 쓸 수 없다고 하면(WebView2 런타임 없음, `libwebkit2gtk-4.1` 없음) 웹뷰를 만들지 않고 `on_unavailable`(92.3)이 그 이유와 함께 불린다.
-- 놓는 자리는 다른 위젯과 같다. Compose 위젯으로 쓴 화면에서는 `Column`, `Row`, `ComposeBox`의 자식이 되고 `width`, `height`, `weight`, `padding` 같은 공통 크기 속성을 받는다. HTML과 CSS로 쓴 화면(FR-34)에서는 FR-34.3의 대체 요소가 된다. 고유 크기는 없고, CSS가 크기를 주지 않으면 `iframe`과 같은 300×150 CSS 픽셀이다.
+- 놓는 자리는 다른 위젯과 같다. Compose 위젯으로 쓴 화면에서는 `Column`, `Row`, `ComposeBox`의 자식이 되고 `width`, `height`, `weight`, `padding` 같은 공통 크기 속성을 받는다. HTML과 CSS로 쓴 화면(FR-34)에서는 그것을 그리는 `WidgetView`가 FR-34.3의 대체 요소가 되고, `WebView`는 그 상자를 채운다. 고유 크기는 없고, CSS가 `WidgetView`에 크기를 주지 않은 쪽은 `iframe`과 같은 300×150 CSS 픽셀이다.
 - 웹뷰는 장면 위에 놓인 진짜 OS 뷰이다. 화면 밖에서 웹 콘텐츠를 그려 Compose 장면에 넣지 않는다. 조상의 클립으로 잘리고, 그 위에 뜬 메뉴, 팝오버, 대화상자, 시트는 구멍으로 뚫려 위에 보이고 포인터를 받는다(포크 `NativeViews`). 스크롤과 함께 움직일 때 한 프레임 늦지 않는다(compose-rust `NativeView`와 같은 레이아웃 단계).
-- `WebView`와 `webview`의 자식은 대체 콘텐츠이다. 웹뷰가 준비되기 전, 이 OS에서 웹뷰를 쓸 수 없을 때(WebView2 런타임 없음, `libwebkit2gtk-4.1` 없음), 웹 콘텐츠 프로세스가 죽었을 때 자식이 그 자리에 그려진다. 자식이 없으면 빈 상자이다.
+- `WebView`의 자식은 대체 콘텐츠이다. 웹뷰가 준비되기 전, 이 OS에서 웹뷰를 쓸 수 없을 때(WebView2 런타임 없음, `libwebkit2gtk-4.1` 없음), 웹 콘텐츠 프로세스가 죽었을 때 자식이 그 자리에 그려진다. 자식이 없으면 빈 상자이다.
 
 #### 92.2 속성
 
-`WebView` 컴포넌트와 `webview` 요소는 같은 속성을 같은 이름으로 받는다.
+`WebView` 컴포넌트는 HTML 화면에서도 같은 속성을 같은 이름으로 받는다.
 
 - `source`(`WebSource`): `WebSource::Url(url)` 또는 `WebSource::Html { html, base_url }`. 문자열은 URL로 읽는다(`source: "https://..."`). 값을 바꾸면 그 내용을 다시 읽는다. 같은 값을 다시 주면 아무 레코드도 나가지 않는다.
 - `config`(`WebViewConfig`): 웹뷰를 만들 때 읽는 것들이다. 어느 필드든 바꾸면 웹뷰를 새로 만들고 페이지는 상태를 잃는다(WKWebView와 WebView2가 생성 전에만 받는 것이 섞여 있어, compose-rust가 전부를 생성 시점의 것으로 묶었다). 디버그 빌드에서 Host가 노드마다 한 번 그 사실을 알린다.
@@ -2402,7 +2402,7 @@ FR-9이 텍스트 하나에 대해 정한 것을 문서 하나로 넓힙니다. 
 
 #### 92.6 수명과 비용
 
-- 첫 `webview`가 생길 때까지 렌더러는 웹뷰 라이브러리를 열지 않는다. `webview`를 쓰지 않는 앱이 내보내는 배치는 이 변경 전과 바이트 단위로 같다.
+- 첫 `WebView`가 생길 때까지 렌더러는 웹뷰 라이브러리를 열지 않는다. `WebView`를 쓰지 않는 앱이 내보내는 배치는 이 변경 전과 바이트 단위로 같다.
 - `WebView`(`webview`) 하나에 웹뷰 하나이다. 트리에서 빠지면 떼고 없앤다. `visible`이 거짓인 것은 없애지 않는다.
 
 #### 92.7 보안 기본값
@@ -2421,7 +2421,7 @@ FR-9이 텍스트 하나에 대해 정한 것을 문서 하나로 넓힙니다. 
 3. iOS: 이번 차례에 넣는다. 포크의 iOS 백엔드는 macOS의 WKWebView 코드를 나눠 쓰고, 이 표면은 그대로 쓴다.
 4. Linux: 지금의 X11 창 모듈에서 GTK 3와 `libwebkit2gtk-4.1`을 XEmbed로 담는다. Wayland 창 모듈이 생기면 그 모듈이 자기 웹뷰 길을 함께 가져온다.
 
-5. 이름과 모양 [leader, 2026-12-14]: 속성, 이벤트, 핸들은 compose-rust가 내놓은 이름과 모양을 쓴다(PR-7). 초안의 `src`, `schemes`, `onnavigate`, `NavigationDecision`, `use_webview` 같은 이름은 compose-rust의 초안 PR #1127에 맞춘 것이었고, 내놓은 것과 달라 버렸다. HTML 화면의 `webview` 대체 요소(92.1), 기준마다의 시험(92.9), 퓨처를 돌려주는 `eval_js`(92.4)는 요구 사항으로 남는다.
+5. 이름과 모양 [leader, 2026-12-14]: 속성, 이벤트, 핸들은 compose-rust가 내놓은 이름과 모양을 쓴다(PR-7). 초안의 `src`, `schemes`, `onnavigate`, `NavigationDecision`, `use_webview` 같은 이름은 compose-rust의 초안 PR #1127에 맞춘 것이었고, 내놓은 것과 달라 버렸다. HTML 화면에서 `WidgetView`가 그리는 대체 요소(92.1), 기준마다의 시험(92.9), 퓨처를 돌려주는 `eval_js`(92.4)는 요구 사항으로 남는다.
 6. "웹뷰 금지"의 문구: 소유자가 2026-11-27에 정했다("개들 UI 구현을 웹뷰로 하면 안된다는거지 웹뷰가 없어도 된다는 말이 아니잖아", JCEF는 "너무 무거워서 싫어"). 툴킷과 앱의 UI는 웹뷰가 그리지 않고, 창은 이 요소로 웹 콘텐츠를 담을 수 있다. AGENTS.md, INTENT C1, NFR-2는 PR #325가 그렇게 고친다.
 
 #### 92.9 수용 기준
@@ -2432,7 +2432,7 @@ FR-9이 텍스트 하나에 대해 정한 것을 문서 하나로 넓힙니다. 
 4. `on_navigation_starting`에서 부른 `consume()`이 그 디스패치의 반환으로 돌아오고, 부르지 않으면 탐색이 이어진다. `on_new_window_requested`는 결정 없이 알림으로만 온다(fr92_a_consumed_navigation_is_answered_and_a_message_is_heard).
 5. `on_load_finished`, `on_title_changed`, `on_message`, `on_focus_leaving`, `on_focus_change`, `on_process_gone`, `on_unavailable`, `on_resource_requested`, `on_resource_cancelled`, `on_script_result`가 각각 해당 핸들러의 값으로 도착하고, 미뤄 답한 스킴 응답이 다음 배치로 나간다(fr92_webview_events_reach_their_handlers, fr92_scheme_response_may_come_later).
 6. 핸들의 명령은 하나씩 레코드 하나로 나가고, 붙어 있지 않은 핸들의 명령은 나가지 않으며 `eval_js`는 오류로 끝난다. `eval_js`의 퓨처는 그 번호의 결과 이벤트로 끝난다(fr92_the_handle_and_the_responder_reach_the_page_until_the_view_leaves, fr92_eval_js_resolves_with_its_result).
-7. HTML 화면에서 `webview`가 CSS 크기 그대로 놓이고, 크기가 없으면 300×150이다(fr92_webview_is_a_replaced_element_in_html).
+7. HTML 화면에서 루트 컴포넌트가 `WebView`를 그리는 `WidgetView`가 CSS 크기 그대로 놓이고, CSS가 크기를 주지 않은 쪽은 300×150이다(fr92_webview_is_a_replaced_element_in_html).
 8. 배포 빌드에서는 `config.dev_tools = true`를 주어도 거짓이 나간다(fr92_devtools_off_in_release_builds).
 9. 수동, native-image 빌드: macOS, Windows, Linux(X11), Android, iOS에서 창 안에 VS Code Web(Ember)이 뜨고, 스크롤 컨테이너에 잘리며, 위에 뜬 메뉴가 구멍으로 보이고, 페이지 안에서 한글 조합이 되고, Tab으로 들어가고 나오며, 페이지에 포커스가 있을 때 Cmd/Ctrl+W가 앱에 온다. 이 확인은 포크의 백엔드와 compose-rust의 `WebView` 위젯이 배포된 뒤에 한다. 그 전에는 확인하지 않았다.
 
