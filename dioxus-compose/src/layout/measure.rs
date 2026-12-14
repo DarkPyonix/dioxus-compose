@@ -14,8 +14,8 @@ use std::borrow::Cow;
 use crate::html::NodeId;
 use crate::paint::display_list::Rgba;
 use parley::{
-    FontContext, FontStack, FontStyle, FontWeight, Layout, LayoutContext, LineHeight,
-    OverflowWrap as ParleyOverflowWrap, StyleProperty, WordBreakStrength,
+    FontContext, FontFamily, FontStyle, FontWeight, Layout, LayoutContext, LineHeight,
+    OverflowWrap as ParleyOverflowWrap, StyleProperty, WordBreak as ParleyWordBreak,
 };
 
 /// The font properties that decide how large a run of text is.
@@ -353,7 +353,7 @@ impl TextMeasurer for ParleyMeasurer {
         let mut builder =
             self.layout_ctx
                 .ranged_builder(&mut self.font_ctx, request.text, 1.0, true);
-        builder.push_default(StyleProperty::FontStack(FontStack::Source(Cow::Owned(
+        builder.push_default(StyleProperty::FontFamily(FontFamily::Source(Cow::Owned(
             family,
         ))));
         builder.push_default(StyleProperty::FontSize(style.font_size));
@@ -367,9 +367,9 @@ impl TextMeasurer for ParleyMeasurer {
         }));
         builder.push_default(StyleProperty::LetterSpacing(style.letter_spacing));
         builder.push_default(StyleProperty::WordBreak(match style.word_break {
-            WordBreak::Normal => WordBreakStrength::Normal,
-            WordBreak::BreakAll => WordBreakStrength::BreakAll,
-            WordBreak::KeepAll => WordBreakStrength::KeepAll,
+            WordBreak::Normal => ParleyWordBreak::Normal,
+            WordBreak::BreakAll => ParleyWordBreak::BreakAll,
+            WordBreak::KeepAll => ParleyWordBreak::KeepAll,
         }));
         builder.push_default(StyleProperty::OverflowWrap(match style.overflow_wrap {
             OverflowWrap::Normal => ParleyOverflowWrap::Normal,
@@ -389,7 +389,7 @@ impl TextMeasurer for ParleyMeasurer {
             let range = run.start..run.end;
             if let Some(families) = &run.font_family {
                 builder.push(
-                    StyleProperty::FontStack(FontStack::Source(Cow::Owned(font_family_css(
+                    StyleProperty::FontFamily(FontFamily::Source(Cow::Owned(font_family_css(
                         families,
                     )))),
                     range.clone(),
@@ -448,7 +448,7 @@ impl TextMeasurer for ParleyMeasurer {
             metrics.line_count += 1;
             metrics.width = metrics
                 .width
-                .max(line_metrics.advance - line_metrics.trailing_whitespace);
+                .max(line_metrics.advance - line_metrics.hanging_advance);
         }
         metrics
     }

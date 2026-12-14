@@ -1,0 +1,32 @@
+html_frame ticked_width_transition_300_rows: one frame sends 2 of 306 display list entries, 0 removed, order changed: false, 2 plan changes
+Benchmarking fr34_html_frame/ticked_width_transition_300_rows/layout
+Benchmarking fr34_html_frame/ticked_width_transition_300_rows/layout: Warming up for 1.0000 s
+Benchmarking fr34_html_frame/ticked_width_transition_300_rows/layout: Collecting 20 samples in estimated 5.0789 s (3570 iterations)
+Benchmarking fr34_html_frame/ticked_width_transition_300_rows/layout: Analyzing
+fr34_html_frame/ticked_width_transition_300_rows/layout
+Benchmarking fr34_html_frame/ticked_width_transition_300_rows/display_list_diff
+Benchmarking fr34_html_frame/ticked_width_transition_300_rows/display_list_diff: Warming up for 1.0000 s
+Benchmarking fr34_html_frame/ticked_width_transition_300_rows/display_list_diff: Collecting 20 samples in estimated 5.0318 s (3780 iterations)
+Benchmarking fr34_html_frame/ticked_width_transition_300_rows/display_list_diff: Analyzing
+fr34_html_frame/ticked_width_transition_300_rows/display_list_diff
+Benchmarking fr34_html_frame/ticked_width_transition_300_rows/plan
+Benchmarking fr34_html_frame/ticked_width_transition_300_rows/plan: Warming up for 1.0000 s
+Benchmarking fr34_html_frame/ticked_width_transition_300_rows/plan: Collecting 20 samples in estimated 5.1664 s (3780 iterations)
+Benchmarking fr34_html_frame/ticked_width_transition_300_rows/plan: Analyzing
+fr34_html_frame/ticked_width_transition_300_rows/plan
+Benchmarking fr34_html_frame/ticked_width_transition_300_rows/plan_diff
+Benchmarking fr34_html_frame/ticked_width_transition_300_rows/plan_diff: Warming up for 1.0000 s
+Benchmarking fr34_html_frame/ticked_width_transition_300_rows/plan_diff: Collecting 20 samples in estimated 5.2681 s (3990 iterations)
+Benchmarking fr34_html_frame/ticked_width_transition_300_rows/plan_diff: Analyzing
+fr34_html_frame/ticked_width_transition_300_rows/plan_diff
+Benchmarking fr34_html_frame/ticked_width_transition_300_rows/total
+Benchmarking fr34_html_frame/ticked_width_transition_300_rows/total: Warming up for 1.0000 s
+Benchmarking fr34_html_frame/ticked_width_transition_300_rows/total: Collecting 20 samples in estimated 5.0962 s (3780 iterations)
+Benchmarking fr34_html_frame/ticked_width_transition_300_rows/total: Analyzing
+fr34_html_frame/ticked_width_transition_300_rows/total
+html_frame_p99 ticked_width_transition_300_rows_layout_ns=747666
+html_frame_p99 ticked_width_transition_300_rows_display_list_diff_ns=61084
+html_frame_p99 ticked_width_transition_300_rows_plan_ns=351459
+html_frame_p99 ticked_width_transition_300_rows_plan_diff_ns=494416
+html_frame_p99 ticked_width_transition_300_rows_total_ns=1588291
+html_frame_p99 ticked_width_transition_300_rows: total 1588291ns at p99 is OVER the 500000ns a frame may spend in the Host for one interaction

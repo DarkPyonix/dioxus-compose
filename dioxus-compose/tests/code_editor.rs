@@ -338,6 +338,9 @@ fn fr38_each_code_event_reaches_its_handler() {
             line: 0,
             column: 4,
             phase: HoverPhase::Rest,
+            modifiers: 2,
+            x_dp: 120.0,
+            y_dp: 48.5,
         },
     );
     send(
@@ -349,6 +352,9 @@ fn fr38_each_code_event_reaches_its_handler() {
             line: 0,
             column: 9,
             phase: HoverPhase::Leave,
+            modifiers: 0,
+            x_dp: 300.0,
+            y_dp: 52.0,
         },
     );
     HOVERS.with_borrow(|seen| {
@@ -359,11 +365,15 @@ fn fr38_each_code_event_reaches_its_handler() {
                     decoration: Some(42),
                     position: Position::new(0, 4),
                     phase: HoverPhase::Rest,
+                    modifiers: dioxus_compose::Modifiers::from_bits(2),
+                    pointer: (120.0, 48.5),
                 },
                 CodeHover {
                     decoration: None,
                     position: Position::new(0, 9),
                     phase: HoverPhase::Leave,
+                    modifiers: dioxus_compose::Modifiers::from_bits(0),
+                    pointer: (300.0, 52.0),
                 },
             ]
         );
@@ -1171,6 +1181,7 @@ fn code_pointer(
         delta_mode: WheelDeltaMode::Pixel,
         timestamp_nanos: 0,
         position,
+        gutter_line: None,
     }
 }
 

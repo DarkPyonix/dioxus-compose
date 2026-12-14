@@ -109,6 +109,37 @@ directly under `docs/`.
 
    Never tag `develop` or `release`. Tell the leader before the merge into `main`, since
    the merge is what starts a release.
+9. **Outside repositories need the owner's approval.** No issue, comment, pull request or
+   fork on a repository outside the DarkPyonix, thisisthepy and LogitAI organizations (for
+   example DioxusLabs/blitz) without the owner's explicit approval, asked through the
+   leader first. An upstream bug stays as our own issue, patch and SPEC note until the
+   owner approves posting (owner, 2026-12-12).
+10. **Keep external libraries on their latest release, and drop patches they make
+    unneeded.** An upstream fix stays as our local patch. Every external library stays on
+    its latest release; on each upgrade, re-test each patch and delete the ones the new
+    release makes unneeded, in the same pull request. The owner's words, 2026-12-12: "계속
+    패치로 유지하되, 외부 라이브러리 버전은 계속해서 최신 버전으로 업데이트 해서 패치가 필요
+    엇ㅂ어지면 바로 제거해."
+11. **A branch lives until its work is done, and is deleted in the same step** (owner,
+    2026-12-14, after finding 148 branches in the Ember repository: "합쳐지면 바로 바로
+    지우라고 했지?"; same rule as thisisthepy's repositories). Only `main`, `develop` and
+    `release` are standing branches.
+    - Merge with `gh pr merge --delete-branch`. In the same step remove the local branch, its
+      worktree and every build output made for it (its `target/`, `build/`, scratch folder).
+      Work is not finished while any of these remain.
+    - A pull request closed without merging: its branch is deleted when it is closed, with the
+      reason in a closing comment (superseded by #N, landed through #N, decided against).
+    - A CI, train or probe branch, here or on a fork used only to run CI, is deleted as soon as
+      its run has been read.
+    - No archive tags for deleted branches. A closed pull request keeps its commits on GitHub.
+12. **No work branch is left behind** (owner, 2026-12-14: "담당이 바뀌거나 사용 상한으로
+    멈추면서 중간에 손을 놓은 경우는 발생해서는 안되는거야"). Every pushed work branch has an
+    open pull request (a draft while unfinished) that says what is done and what is left. When a
+    worker stops, runs out of budget or hands the work to someone else, the pull request is updated
+    with that state and the next owner named, in the same step. Splitting work into several
+    branches that are then folded into one is not done; when it happens, the folded branches are
+    deleted when the combined pull request opens. A branch older than a day with no pull request
+    is a finding the leader's hourly check fixes: landed, given its pull request, or deleted.
 
 ## Where files go
 
@@ -307,7 +338,13 @@ Not everything can be automated. IME behaviour (§6) and accessibility (§7) are
 
 Never introduce anything that violates these. If a task seems to require it, stop and ask.
 
-- **No webview**: no WKWebView, WebView2, or WebKitGTK; no Tauri or wry.
+- **No UI drawn by a webview**: the toolkit's own UI and an application's UI are never drawn
+  by WKWebView, WebView2 or WebKitGTK, and there is no Tauri, wry or JCEF. A window may
+  *contain* web content as one widget: the `webview` element over the OS webview host in
+  compose-multiplatform-core-extended, behind the cargo feature `webview`, off by default, so
+  an application that does not turn it on links no webview. The owner's words, 2026-11-27:
+  "개들 UI 구현을 웹뷰로 하면 안된다는거지 웹뷰가 없어도 된다는 말이 아니잖아", and on JCEF,
+  "그런 JCEF는 너무 무거워서 싫어".
 - **No bundled JVM**: desktop ships as a GraalVM native-image shared library, iOS as Kotlin/Native. The JVM is allowed only for the development shell.
 - **No hand-written JNI or cinterop glue**: all boundary shims are generated from the Rust schema (FR-7).
 - **Type safety on the Rust side**: schema types are defined in Rust as the single source; Kotlin types are generated.
@@ -361,7 +398,7 @@ Never introduce anything that violates these. If a task seems to require it, sto
 
 ## Verification
 
-- After a fresh clone or a new worktree, run `scripts/apply-patches.sh` before any cargo command. The workspace patches blitz-dom with a copy it builds under `.scratch/patched/`, and until that exists cargo stops with `failed to load source for dependency `blitz-dom` ... .scratch/patched/blitz-dom-0.2.4`. `scripts/check.sh` and `scripts/setup-worktrees.sh` run it for you.
+- After a fresh clone or a new worktree, run `scripts/apply-patches.sh` before any cargo command. The workspace patches blitz-dom with a copy it builds under `.scratch/patched/`, and until that exists cargo stops with `failed to load source for dependency `blitz-dom` ... .scratch/patched/blitz-dom-0.3.0-beta.7`. `scripts/check.sh` and `scripts/setup-worktrees.sh` run it for you.
 - A milestone is complete only when its SPEC acceptance criteria pass. Report failures with actual output; do not mark items `Done` on assumption.
 - IME (SPEC §6) and accessibility (SPEC §7) checks run on the **native-image build**, not only on the JVM dev shell.
 - Performance claims (call cost, frame time, RSS, binary size) require measured numbers, recorded alongside the relevant SPEC item.

@@ -14,6 +14,12 @@ import dev.darkpyonix.composerust.foundation.ScrollReports
 import dev.darkpyonix.composerust.foundation.ScrollRequest
 import dev.darkpyonix.composerust.foundation.SHEET_DETENT_MASK
 import dev.darkpyonix.composerust.foundation.backdropIsDrawable
+import dev.darkpyonix.composerust.ui.maskFlagsAreKnown
+import dev.darkpyonix.composerust.foundation.RichTextModel
+import dev.darkpyonix.composerust.foundation.ROLE_BODY
+import dev.darkpyonix.composerust.foundation.ROLE_MONOSTYLED
+import dev.darkpyonix.composerust.foundation.LIST_NONE
+import dev.darkpyonix.composerust.foundation.LIST_NUMBERED
 import dev.darkpyonix.composerust.protocol.ScrollWire
 import dev.darkpyonix.composerust.protocol.ContentScale
 import dev.darkpyonix.composerust.protocol.FormatOp
@@ -22,9 +28,12 @@ import dev.darkpyonix.composerust.protocol.OverlayTokens
 import dev.darkpyonix.composerust.protocol.Paint
 import dev.darkpyonix.composerust.protocol.PropertyKind
 import dev.darkpyonix.composerust.protocol.PropertyValue
+import dev.darkpyonix.composerust.protocol.SpanMetric
+import dev.darkpyonix.composerust.protocol.SpanMetricRecords
 import dev.darkpyonix.composerust.protocol.TextAlign
 import dev.darkpyonix.composerust.protocol.Theme
 import dev.darkpyonix.composerust.protocol.Window
+import dev.darkpyonix.composerust.protocol.WindowMode
 import dev.darkpyonix.composerust.protocol.WidgetKind
 import dev.darkpyonix.composerust.protocol.Modifier as ProtocolModifier
 import dev.darkpyonix.composerust.foundation.code.CodeEditorModel
@@ -36,6 +45,8 @@ import dev.darkpyonix.composerust.foundation.fontFeatureSettings
 import dev.darkpyonix.composerust.foundation.spanFontFeatureSettings
 import dev.darkpyonix.composerust.protocol.CodeEditorRecords
 import dev.darkpyonix.composerust.protocol.HostEvent
+import dev.darkpyonix.composerust.protocol.WebViewWire
+import dev.darkpyonix.composerust.foundation.WebViewNode
 import dev.darkpyonix.composerust.ui.SEMANTICS_STATE_MASK
 
 /**
@@ -57,9 +68,8 @@ data class HostText(
 /**
  * The most the requests waiting on one rich text field may hold, in bytes: about 1 MiB.
  *
- * A request waits on its node until the field's rich text model takes it. Nothing takes
- * them yet, and a field that is composing or off screen will not take them at once either,
- * so without a limit a Host that keeps formatting or loading grows the queue for as long as
+ * A request waits on its node until the field's rich text model takes it. A field that is
+ * composing, or off screen, does not take them at once, so without a limit a Host that keeps formatting or loading grows the queue for as long as
  * the node lives. A request that does not fit behind the ones already waiting is dropped and
  * said once, see [NodeTable.log]. A request that finds nothing waiting is always taken, so
  * one document larger than this still loads.
@@ -106,6 +116,21 @@ internal sealed interface RichRequest {
 }
 
 /**
+ * Why a `FormatText` cannot be applied, or null where it can: a value the operation does
+ * not take, or a paint on an operation that is not a colour.
+ */
+internal fun formatTextProblem(op: FormatOp, value: Int, paint: Paint?): String? {
+    if (paint != null && op != FormatOp.Color) return "a paint on $op, which takes none"
+    val fits = when (op) {
+        FormatOp.Bold, FormatOp.Italic, FormatOp.Underline, FormatOp.Strikethrough, FormatOp.Quote -> value in 0..2
+        FormatOp.Color, FormatOp.Indent, FormatOp.Outdent -> value == 0
+        FormatOp.Paragraph -> value in ROLE_BODY..ROLE_MONOSTYLED
+        FormatOp.List -> value in LIST_NONE..LIST_NUMBERED
+    }
+    return if (fits) null else "$op does not take the value $value"
+}
+
+/**
  * One interpreted node. Each field is its own snapshot state, so a `SetProp` on one node
  * invalidates only the composables that read that node.
  */
@@ -139,6 +164,13 @@ class Node internal constructor(val id: Int, val widget: WidgetKind) {
     internal var pendingRichBytes: Long = 0
         private set
 
+    /**
+     * Changes each time a request is added to [pendingRich], so the field that takes them
+     * is told there is something to take.
+     */
+    internal var richRevision by mutableStateOf(0L)
+        private set
+
     /** How many requests found no room since [pendingRich] was last taken. */
     internal var droppedRich: Int = 0
         private set
@@ -155,6 +187,7 @@ class Node internal constructor(val id: Int, val widget: WidgetKind) {
         }
         richQueue += request
         pendingRichBytes += request.bytes
+        richRevision++
         return true
     }
 
@@ -181,6 +214,20 @@ class Node internal constructor(val id: Int, val widget: WidgetKind) {
      * read as it is on every composition, so drawing the text parses nothing.
      */
     internal var spanFontFeatures by mutableStateOf<Map<Int, String>?>(null)
+
+    /**
+     * The size and letter spacing runs of a `Text` set for themselves, by run index, or
+     * null where no run sets any or the table could not be read. Made once when the
+     * `SpanMetrics` property changes, so drawing the text parses nothing.
+     */
+    internal var spanMetrics by mutableStateOf<Map<Int, SpanMetric>?>(null)
+
+    /**
+     * What a `Text` node was last read as, kept so that reading it again when nothing it is
+     * set from has changed allocates nothing. Null until it is first read. Not snapshot
+     * state: whoever reads it compares it against the properties, which are.
+     */
+    internal var textInputCache: dev.darkpyonix.composerust.foundation.TextInputCache? = null
 
     /**
      * A code editor's document and everything over it. Created with the node and kept for
@@ -211,13 +258,24 @@ class Node internal constructor(val id: Int, val widget: WidgetKind) {
     internal val placementWanted: Boolean get() = placementWatchers > 0
     internal var placement: androidx.compose.ui.layout.LayoutCoordinates? = null
 
+    /**
+     * The node's bounds in its window, in pixels, while placement is watched: a snapshot
+     * value, so what reads it (an open popover placed beside this node) is told when the
+     * node moves or changes size even though nothing else about it changed. Null while
+     * unwatched, and while the node is not drawn.
+     */
+    internal var placedBounds by mutableStateOf<androidx.compose.ui.unit.IntRect?>(null)
+
     internal fun watchPlacement() {
         placementWatchers++
     }
 
     internal fun unwatchPlacement() {
         placementWatchers = (placementWatchers - 1).coerceAtLeast(0)
-        if (placementWatchers == 0) placement = null
+        if (placementWatchers == 0) {
+            placement = null
+            placedBounds = null
+        }
     }
 
     /**
@@ -228,6 +286,48 @@ class Node internal constructor(val id: Int, val widget: WidgetKind) {
 
     /** The last `FocusNativeView` for this node, or null before one came. */
     internal var nativeFocusRequest by mutableStateOf<NativeFocusRequest?>(null)
+
+    /**
+     * A media player's playback: the platform's player, the state it reported last, and the
+     * frame it drew last. Held by the node rather than by the composition, so that a player
+     * moved to another parent goes on playing where it was; it is let go of when the node
+     * is removed.
+     */
+    internal var media: dev.darkpyonix.composerust.foundation.MediaPlayback? = null
+
+    /** `MediaAction` commands for this player not yet carried out, oldest first. */
+    internal val mediaCommands = ArrayDeque<Mutation.MediaAction>()
+
+    /** Moves each time a command is queued, so the player's composition hears of it. */
+    internal var mediaCommandRevision by androidx.compose.runtime.mutableLongStateOf(0L)
+
+    /**
+     * Set once the Host removes the node. A modifier that outlives the node in composition
+     * reads it before it sends anything, without looking the id up, which on a hot path such
+     * as a scroll step would box the id on every call.
+     */
+    internal var removed = false
+
+    /**
+     * A `WebView`'s live view, while the node is composed: what its commands go to. Null
+     * before the node is first drawn and after it leaves.
+     */
+    internal var webView: WebViewNode? = null
+        set(value) {
+            field = value
+            if (value != null && webPending.isNotEmpty()) {
+                val waiting = webPending.toList()
+                webPending.clear()
+                waiting.forEach { it(value) }
+            }
+        }
+
+    /**
+     * Commands for a `WebView` that came before its view did (in the batch that created the
+     * node, say), in order, run when it arrives. Bounded, so a Host that keeps sending to a
+     * node that is never drawn does not grow it for ever.
+     */
+    internal val webPending = ArrayList<(WebViewNode) -> Unit>()
 
     fun property(kind: PropertyKind): PropertyValue? = props[kind]
 
@@ -298,6 +398,35 @@ data class TableError(val code: Int, val message: String) {
         const val NATIVE_VIEW_UNSUPPORTED = 23
         /** A font feature list that cannot be read. The text is drawn without features. */
         const val INVALID_FONT_FEATURES = 24
+        /**
+         * A table of the sizes and letter spacing a text's runs set that cannot be read, or
+         * that names a run the text does not have. The text is drawn without it.
+         */
+        const val INVALID_SPAN_METRICS = 25
+        /**
+         * A rich text command whose value the operation does not take, or a document whose
+         * runs or paragraphs do not hold together. The field keeps what it has.
+         */
+        const val INVALID_RICH_TEXT = 29
+        /**
+         * A web view command (44 to 48) for a node that is not a `WebView`, an unknown
+         * `WebViewOp`, a length that does not add up, or an asset id nobody registered. The
+         * record is dropped and the rest of the batch applies.
+         */
+        const val INVALID_WEB_COMMAND = 27
+        /**
+         * A media command for a node that is not a media player, a player given a URL and an
+         * asset both, or an asset a player cannot open: not registered as bytes, or larger
+         * than a player keeps. The command or the source is dropped.
+         */
+        const val INVALID_MEDIA_COMMAND = 28
+        /**
+         * A Canvas command that cannot be drawn: an unknown or retired tag, a path whose verbs
+         * and points do not agree, data outside the list, a value that is not a finite number,
+         * or a style or alignment nobody defined. That command is skipped, the rest of the list
+         * is drawn, and the problem is reported once per list rather than once per frame.
+         */
+        const val INVALID_DRAW_COMMAND = 26
     }
 }
 
@@ -307,11 +436,21 @@ data class TableError(val code: Int, val message: String) {
  * A whole batch is applied inside one `Snapshot.withMutableSnapshot` transaction by
  * [ComposeRustHost], so no intermediate tree state is ever drawn.
  */
+/** The most bytes a media player keeps from an asset; anything longer is opened by URL. */
+internal const val MEDIA_ASSET_LIMIT_BYTES = 16 * 1024 * 1024
+
 class NodeTable {
     private val nodes = mutableStateMapOf<Int, Node>()
 
     /** The code editors among them, so that what they report is collected without a walk of the tree. */
     private val codeNodes = LinkedHashMap<Int, Node>()
+
+    /**
+     * The same editors in the order they were created, walked by index at the end of every
+     * batch. Walking the map would make an iterator per batch, and copying it, as this once
+     * did, a list per batch, for as long as any editor exists.
+     */
+    private val codeNodeList = ArrayList<Node>()
     private val rootChildren = mutableStateListOf<Int>()
     private val errors = mutableListOf<TableError>()
 
@@ -345,12 +484,63 @@ class NodeTable {
     val assets: AssetCache = AssetCache()
 
     /**
-     * The transient messages the Host has asked to say.
+     * The transient messages the Host has asked to say, one line per window.
      *
      * Not part of the node tree, because a message is not part of the tree: it has a
-     * lifetime rather than a position, and that lifetime is owned here.
+     * lifetime rather than a position, and that lifetime is owned here. Each window has a
+     * line of its own, so a message said in one window neither waits behind another
+     * window's nor is drawn there. The line under [ROOT_ID] is the one window of a single
+     * window application.
      */
-    val messages: MessageQueue = MessageQueue()
+    private val messageLines = mutableMapOf<Int, MessageQueue>()
+
+    /** The main window's line: the one window of a single window application. */
+    val messages: MessageQueue get() = messagesFor(ROOT_ID)
+
+    /**
+     * The line of messages the window [windowNodeId] draws, or the main window's for 0.
+     *
+     * The main window is the one window of a single window application, and the first
+     * `Window` at the root of a multi-window one.
+     */
+    fun messagesFor(windowNodeId: Int): MessageQueue {
+        val window = messageWindow(windowNodeId) ?: ROOT_ID
+        return messageLines.getOrPut(window) { MessageQueue() }
+    }
+
+    /**
+     * The line a window's content draws: its own, by its node id, or [ROOT_ID]'s for the
+     * content of a single window application. Unlike [messagesFor] this never answers for
+     * another window, so no message is drawn in two windows at once.
+     */
+    internal fun messageLine(windowNodeId: Int): MessageQueue =
+        messageLines.getOrPut(windowNodeId) { MessageQueue() }
+
+    /**
+     * The window a message for [windowId] is said in: that window while it is open, and the
+     * main window otherwise, so a message whose window has closed is still said somewhere.
+     * Null when there is no window to say it in, which is a multi-window application with
+     * every window closed.
+     */
+    private fun messageWindow(windowId: Int): Int? {
+        if (windowId != ROOT_ID && nodes[windowId]?.widget == WidgetKind.Window) return windowId
+        val main = rootChildren.firstOrNull { nodes[it]?.widget == WidgetKind.Window }
+        if (main != null) return main
+        return if (window?.mode == WindowMode.Windows) null else ROOT_ID
+    }
+
+    private fun showMessage(mutation: Mutation.ShowMessage) {
+        val window = messageWindow(mutation.windowId) ?: return
+        messageLines.getOrPut(window) { MessageQueue() }.post(
+            mutation.handlerId,
+            mutation.text,
+            mutation.action,
+            mutation.duration,
+            mutation.vertical,
+            mutation.horizontal,
+            mutation.offsetDp,
+        )
+    }
 
     /**
      * What the screen's own chrome is using along the window's edges.
@@ -381,6 +571,10 @@ class NodeTable {
      */
     internal val pointers: dev.darkpyonix.composerust.foundation.PointerRouter =
         dev.darkpyonix.composerust.foundation.PointerRouter { id -> nodes.containsKey(id) }
+
+    /** The nodes that carry a nested scroll connection, and the containers that fill in the wheel. */
+    internal val nestedScroll: dev.darkpyonix.composerust.foundation.NestedScrollRegistry =
+        dev.darkpyonix.composerust.foundation.NestedScrollRegistry()
 
     val notifications: dev.darkpyonix.composerust.ui.platform.NotificationCenter =
         dev.darkpyonix.composerust.ui.platform.NotificationCenter()
@@ -430,8 +624,14 @@ class NodeTable {
      */
     private var batchSerial = 0L
 
-    /** The scroll reports waiting for the next frame, from the containers the Host listens to. */
-    internal val scrolls: ScrollReports = ScrollReports()
+    /**
+     * The scroll reports waiting for the next frame, from the containers the Host listens to.
+     * A report goes only to the handler the node still has in this table, so none is sent
+     * for a node the Host removed or a handler it replaced.
+     */
+    internal val scrolls: ScrollReports = ScrollReports { port ->
+        nodes[port.nodeId]?.takeIf { it.scroll === port }?.handler(PropertyKind.OnScrollChanged)
+    }
 
     private var revision = 0L
 
@@ -615,26 +815,49 @@ class NodeTable {
 
     /** Events code editors queued while a batch was applied; drained after it commits. */
     internal fun drainEvents(): List<HostEvent> {
+        val drained = ArrayList<HostEvent>()
+        drainEvents(drained)
+        return if (drained.isEmpty()) emptyList() else drained
+    }
+
+    /**
+     * [drainEvents] into a list the caller keeps, so a batch that queued nothing allocates
+     * nothing: every event the Renderer sends is a batch.
+     */
+    internal fun drainEvents(into: MutableList<HostEvent>) {
         // What is reported as where it ended up, the selection and the lines on screen, is
         // said once for the whole batch: several moves in it are one report.
-        if (codeNodes.isNotEmpty()) for (node in codeNodes.values.toList()) collectCode(node, includeReports = true)
-        if (outbox.isEmpty()) return emptyList()
-        val drained = outbox.toList()
+        // By index over a kept list: collecting what an editor queued reports it and creates
+        // or removes no node, so the list does not change under the walk.
+        for (index in codeNodeList.indices) collectCode(codeNodeList[index], includeReports = true)
+        if (outbox.isEmpty()) return
+        for (index in outbox.indices) into.add(outbox[index])
         outbox.clear()
-        return drained
     }
 
     /** Errors collected while applying a batch; drained after the transaction commits. */
     internal fun drainErrors(): List<TableError> {
+        val drained = ArrayList<TableError>()
+        drainErrors(drained)
+        return if (drained.isEmpty()) emptyList() else drained
+    }
+
+    /**
+     * [drainErrors] into a list the caller keeps, so a batch without errors allocates
+     * nothing: every event the Renderer sends is a batch.
+     */
+    internal fun drainErrors(into: MutableList<TableError>) {
         // Asked once the whole batch is in, because a batch may start an animation before
         // the record that gives it something to play on.
-        animations.afterBatch { code, message -> fail(code, message) }
+        animations.afterBatch(failAfterBatch)
         batchSerial++
-        if (errors.isEmpty()) return emptyList()
-        val drained = errors.toList()
+        if (errors.isEmpty()) return
+        for (index in errors.indices) into.add(errors[index])
         errors.clear()
-        return drained
     }
+
+    /** Kept, not written at the call, where capturing this table made one per batch. */
+    private val failAfterBatch: (Int, String) -> Unit = { code, message -> fail(code, message) }
 
     /**
      * Throws the whole interpreted tree away.
@@ -651,6 +874,7 @@ class NodeTable {
         scrolls.clear()
         nodes.clear()
         codeNodes.clear()
+        codeNodeList.clear()
         rootChildren.clear()
         errors.clear()
         outbox.clear()
@@ -660,7 +884,8 @@ class NodeTable {
         backNodes.clear()
         backRevision++
         assets.clear()
-        messages.clear()
+        // Emptied rather than forgotten: a window already drawing holds its line.
+        messageLines.values.forEach(MessageQueue::clear)
         theme = null
         window = null
         materials = 0
@@ -677,22 +902,39 @@ class NodeTable {
             is Mutation.Move -> insert(mutation.parentId, mutation.nodeId, mutation.index)
             is Mutation.Remove -> remove(mutation.nodeId)
             is Mutation.SetText -> setText(mutation)
-            is Mutation.FormatText -> queueRich(
-                mutation.nodeId,
-                "FormatText",
-                RichRequest.Format(mutation.op, mutation.value, mutation.paint),
-            )
-            is Mutation.SetRichText -> queueRich(
-                mutation.nodeId,
-                "SetRichText",
-                RichRequest.Load(
-                    mutation.text,
-                    mutation.characters,
-                    mutation.paragraphs,
-                    mutation.selectionStart,
-                    mutation.selectionEnd,
-                ),
-            )
+            is Mutation.FormatText -> {
+                val problem = formatTextProblem(mutation.op, mutation.value, mutation.paint)
+                if (problem != null) {
+                    fail(TableError.INVALID_RICH_TEXT, "FormatText for node ${mutation.nodeId}: $problem")
+                } else {
+                    queueRich(
+                        mutation.nodeId,
+                        "FormatText",
+                        RichRequest.Format(mutation.op, mutation.value, mutation.paint),
+                    )
+                }
+            }
+            is Mutation.SetRichText -> {
+                // A document that does not hold together is refused here, so the field
+                // keeps its own text rather than showing half of one.
+                val problem = RichTextModel.decode(mutation.text, mutation.characters, mutation.paragraphs)
+                    .exceptionOrNull()
+                if (problem != null) {
+                    fail(TableError.INVALID_RICH_TEXT, "SetRichText for node ${mutation.nodeId}: ${problem.message}")
+                } else {
+                    queueRich(
+                        mutation.nodeId,
+                        "SetRichText",
+                        RichRequest.Load(
+                            mutation.text,
+                            mutation.characters,
+                            mutation.paragraphs,
+                            mutation.selectionStart,
+                            mutation.selectionEnd,
+                        ),
+                    )
+                }
+            }
             is Mutation.AppendText -> appendText(mutation)
             // One record changes the whole tree's appearance. `ComposeRustContent`
             // resolves it into tokens and rules, and Compose invalidates the readers.
@@ -727,16 +969,9 @@ class NodeTable {
             is Mutation.ReleaseAsset -> assets.release(mutation.assetId)?.let(errors::add)
 
             // A sentence to say, not a node to draw. It joins the line; how long it stays
-            // and what happens to the one behind it is decided on this side.
-            is Mutation.ShowMessage -> messages.post(
-                mutation.handlerId,
-                mutation.text,
-                mutation.action,
-                mutation.duration,
-                mutation.vertical,
-                mutation.horizontal,
-                mutation.offsetDp,
-            )
+            // and what happens to the one behind it is decided on this side. The line is
+            // the window the Host named, or the main window when that one has closed.
+            is Mutation.ShowMessage -> showMessage(mutation)
 
             // Outside the window altogether. The centre decides what the window's own state
             // says about it (whether it is active, whether permission has been asked) and
@@ -865,16 +1100,209 @@ class NodeTable {
             // the view itself is put into the window where the node is drawn.
             is Mutation.AttachNativeView -> attachNativeView(mutation)
             is Mutation.FocusNativeView -> focusNativeView(mutation)
+
+            // A command to a media player. Checked here and queued on the node; the player
+            // carries it out where the node is drawn, in the order the commands came.
+            is Mutation.MediaAction -> mediaAction(mutation)
+            // Commands for a page. Each goes to the node's view when it has one and waits for
+            // it otherwise. Content sent as an asset is read here, while the asset is still
+            // registered: the Host releases it once the batch is applied.
+            is Mutation.WebViewAction -> webViewAction(mutation)
+            is Mutation.WebPostMessage -> webPostMessage(mutation)
+            is Mutation.WebEvaluateJavascript -> webEvaluateJavascript(mutation)
+            is Mutation.WebAnswerResource -> webAnswerResource(mutation)
+            is Mutation.WebFailResource -> webNode(mutation.nodeId, "WebFailResource")?.let { node ->
+                val id = mutation.requestId.toLong() and 0xFFFF_FFFFL
+                node.webView?.fail(id)
+            }
         }
     }
 
-    /** The `NativeView` a command names, or null after reporting that it names none. */
-    private fun nativeViewNode(nodeId: Int, command: String): Node? {
+    private fun mediaAction(mutation: Mutation.MediaAction) {
+        val node = nodes[mutation.nodeId] ?: run {
+            fail(TableError.UNKNOWN_NODE, "MediaAction for unknown node ${mutation.nodeId}")
+            return
+        }
+        if (node.widget != WidgetKind.VideoPlayer && node.widget != WidgetKind.AudioPlayer) {
+            fail(
+                TableError.INVALID_MEDIA_COMMAND,
+                "MediaAction ${mutation.op} on ${node.widget} ${node.id}, which plays nothing",
+            )
+            return
+        }
+        node.mediaCommands.addLast(mutation)
+        node.mediaCommandRevision += 1
+    }
+
+    /** The `WebView` a web command names, or null after reporting that it names none. */
+    private fun webNode(nodeId: Int, command: String): Node? {
         val node = nodes[nodeId] ?: run {
             fail(TableError.UNKNOWN_NODE, "$command for unknown node $nodeId")
             return null
         }
-        if (node.widget != WidgetKind.NativeView) {
+        if (node.widget != WidgetKind.WebView) {
+            fail(TableError.INVALID_WEB_COMMAND, "$command on ${node.widget} node $nodeId, which is not a WebView")
+            return null
+        }
+        return node
+    }
+
+    /** Runs [command] on the node's view now, or once it has one. */
+    private fun toWebView(node: Node, command: (WebViewNode) -> Unit) {
+        val view = node.webView
+        if (view != null) {
+            command(view)
+            return
+        }
+        if (node.webPending.size >= MAX_PENDING_WEB_COMMANDS) {
+            log("web view ${node.id} is not drawn and holds $MAX_PENDING_WEB_COMMANDS commands already; one is dropped")
+            return
+        }
+        node.webPending += command
+    }
+
+    /**
+     * The bytes of the `Bytes` asset [assetId], or null after reporting why there are none.
+     */
+    private fun webAssetBytes(assetId: Int, command: String, nodeId: Int): ByteArray? {
+        val asset = assets.asset(assetId)
+        if (asset !is Asset.Bytes) {
+            fail(
+                TableError.INVALID_WEB_COMMAND,
+                if (asset == null) {
+                    "$command on node $nodeId names asset $assetId, which is not registered"
+                } else {
+                    "$command on node $nodeId names asset $assetId, which is not a Bytes asset"
+                },
+            )
+            return null
+        }
+        return asset.bytes
+    }
+
+    /** The text of the `Bytes` asset [assetId] as UTF-8, or null after reporting why it is not. */
+    private fun webAssetText(assetId: Int, command: String, nodeId: Int): String? {
+        val bytes = webAssetBytes(assetId, command, nodeId) ?: return null
+        return try {
+            bytes.decodeToString(throwOnInvalidSequence = true)
+        } catch (error: Exception) {
+            fail(TableError.INVALID_WEB_COMMAND, "$command on node $nodeId: asset $assetId is not UTF-8")
+            null
+        }
+    }
+
+    private fun webViewAction(mutation: Mutation.WebViewAction) {
+        val node = webNode(mutation.nodeId, "WebViewAction") ?: return
+        val command: (WebViewNode) -> Unit = when (mutation.op) {
+            WebViewWire.OP_RELOAD -> ({ view -> view.reload() })
+            WebViewWire.OP_STOP -> ({ view -> view.stop() })
+            WebViewWire.OP_GO_BACK -> ({ view -> view.goBack() })
+            WebViewWire.OP_GO_FORWARD -> ({ view -> view.goForward() })
+            WebViewWire.OP_SET_ZOOM -> {
+                val factor = mutation.value
+                if (!factor.isFinite() || factor <= 0f) {
+                    fail(
+                        TableError.INVALID_WEB_COMMAND,
+                        "WebViewAction on node ${node.id}: zoom $factor is not a positive factor",
+                    )
+                    return
+                }
+                val zoom = factor.toDouble()
+                ({ view -> view.setZoom(zoom) })
+            }
+            else -> {
+                fail(
+                    TableError.INVALID_WEB_COMMAND,
+                    "WebViewAction on node ${node.id}: op ${mutation.op.toLong() and 0xFFFF_FFFFL} is not " +
+                        "reload (0), stop (1), go back (2), go forward (3) or set zoom (4)",
+                )
+                return
+            }
+        }
+        toWebView(node, command)
+    }
+
+    private fun webPostMessage(mutation: Mutation.WebPostMessage) {
+        val node = webNode(mutation.nodeId, "WebPostMessage") ?: return
+        mutation.malformed?.let { problem ->
+            fail(TableError.INVALID_WEB_COMMAND, "node ${node.id}: $problem")
+            return
+        }
+        val json = mutation.assetId?.let { webAssetText(it, "WebPostMessage", node.id) ?: return } ?: mutation.json
+        toWebView(node) { view -> view.postMessage(json) }
+    }
+
+    private fun webEvaluateJavascript(mutation: Mutation.WebEvaluateJavascript) {
+        val node = webNode(mutation.nodeId, "WebEvaluateJavascript") ?: return
+        val requestId = mutation.requestId.toLong() and 0xFFFF_FFFFL
+        val problem = mutation.malformed
+        val script = if (problem != null) {
+            fail(TableError.INVALID_WEB_COMMAND, "node ${node.id}: $problem")
+            null
+        } else {
+            mutation.assetId?.let { webAssetText(it, "WebEvaluateJavascript", node.id) } ?: mutation.script.takeIf { mutation.assetId == null }
+        }
+        if (script == null) {
+            // The Host waits for one result per request, so a script that was never run
+            // still ends, as an error.
+            toWebView(node) { view ->
+                view.evaluate(requestId, FAILED_SCRIPT)
+            }
+            return
+        }
+        toWebView(node) { view -> view.evaluate(requestId, script) }
+    }
+
+    private fun webAnswerResource(mutation: Mutation.WebAnswerResource) {
+        val node = webNode(mutation.nodeId, "WebAnswerResource") ?: return
+        val requestId = mutation.requestId.toLong() and 0xFFFF_FFFFL
+        mutation.malformed?.let { problem ->
+            fail(TableError.INVALID_WEB_COMMAND, "node ${node.id}: $problem")
+            // The request still ends, as a network error.
+            node.webView?.fail(requestId)
+            return
+        }
+        val body = if ((mutation.flags and WebViewWire.ANSWER_ASSET) != 0) {
+            webAssetBytes(mutation.assetId, "WebAnswerResource", node.id)?.copyOf() ?: run {
+                node.webView?.fail(requestId)
+                return
+            }
+        } else {
+            mutation.body
+        }
+        var mime = mutation.mime
+        var pairs = mutation.headers
+        if ((mutation.flags and WebViewWire.ANSWER_HEAD_ASSET) != 0) {
+            // The MIME type, a zero byte, then the header pairs, as the record would hold them.
+            val text = webAssetText(mutation.headAssetId, "WebAnswerResource", node.id)
+            val split = text?.indexOf('\u0000') ?: -1
+            val rest = if (split >= 0) text!!.substring(split + 1) else null
+            if (rest == null || (rest.isNotEmpty() && (!rest.endsWith('\u0000') || rest.count { it == '\u0000' } % 2 != 0))) {
+                if (text != null) {
+                    fail(
+                        TableError.INVALID_WEB_COMMAND,
+                        "WebAnswerResource on node ${node.id}: asset ${mutation.headAssetId} is not a MIME type and header pairs",
+                    )
+                }
+                node.webView?.fail(requestId)
+                return
+            }
+            mime = text!!.substring(0, split)
+            pairs = rest
+        }
+        val headers = webHeaders(pairs)
+        // A request only exists while the view does, so an answer with no view is for one
+        // that already ended, and is dropped like any late answer.
+        node.webView?.answer(requestId, mutation.status, mime, headers, body)
+    }
+
+    /** The `NativeView` a command names, or null after reporting that it names none. */
+    private fun nativeViewNode(nodeId: Int, command: String, webViewToo: Boolean = false): Node? {
+        val node = nodes[nodeId] ?: run {
+            fail(TableError.UNKNOWN_NODE, "$command for unknown node $nodeId")
+            return null
+        }
+        if (node.widget != WidgetKind.NativeView && !(webViewToo && node.widget == WidgetKind.WebView)) {
             fail(TableError.NOT_NATIVE_VIEW, "$command on ${node.widget}, which holds no platform view")
             return null
         }
@@ -908,7 +1336,8 @@ class NodeTable {
     }
 
     private fun focusNativeView(mutation: Mutation.FocusNativeView) {
-        val node = nativeViewNode(mutation.nodeId, "FocusNativeView") ?: return
+        // A `WebView` takes focus through the same command: its view is in a platform view slot.
+        val node = nativeViewNode(mutation.nodeId, "FocusNativeView", webViewToo = true) ?: return
         revision += 1
         node.nativeFocusRequest = NativeFocusRequest(mutation.focus, revision)
     }
@@ -1301,9 +1730,14 @@ class NodeTable {
 
     private fun collectCode(node: Node, includeReports: Boolean = false) {
         val code = node.code ?: return
-        val events = node.codeEvents(code.drainOutput(includeReports)) { message ->
+        val outputs = code.drainOutput(includeReports)
+        // An editor nobody touched has nothing to say, and the batch costs it nothing: the
+        // error callback below captures the node, so it is an object, made only when needed.
+        if (outputs.isEmpty()) return
+        val events = node.codeEvents(outputs) { message ->
             fail(TableError.INVALID_CODE_EDIT, "code editor ${node.id}: $message")
         }
+        if (events.isEmpty()) return
         outbox += scrolls.paired(node.scroll, events)
     }
 
@@ -1314,7 +1748,10 @@ class NodeTable {
         }
         val created = Node(mutation.nodeId, mutation.widget)
         nodes[mutation.nodeId] = created
-        if (created.code != null) codeNodes[mutation.nodeId] = created
+        if (created.code != null) {
+            codeNodes[mutation.nodeId] = created
+            codeNodeList.add(created)
+        }
         // A node the Host never inserts stays a root. The Host has no mutation that attaches
         // the application root, so the first created node is what the Renderer draws.
         // There is no mutation that attaches a root, so roots are inferred here.
@@ -1363,6 +1800,20 @@ class NodeTable {
                 return
             }
         }
+        if (mutation.property == PropertyKind.ImagePlayback) {
+            val tag = (mutation.value as? PropertyValue.Integer)?.value
+            if (tag != null && tag !in 0L..2L) {
+                // A way of playing this renderer does not know is a newer or a broken Host.
+                // The picture plays as one that never chose does.
+                fail(
+                    TableError.UNSUPPORTED_PROPERTY,
+                    "image ${node.id} was given playback $tag, which is not Auto (0), " +
+                        "Paused (1) or Once (2); it plays as Auto",
+                )
+                node.props.remove(mutation.property)
+                return
+            }
+        }
         if (mutation.property == PropertyKind.SheetDetents) {
             val bits = (mutation.value as? PropertyValue.Integer)?.value
             if (bits != null && bits and SHEET_DETENT_MASK.toLong().inv() != 0L) {
@@ -1393,12 +1844,48 @@ class NodeTable {
                 return
             }
         }
+        webPropertyProblem(mutation.property, mutation.value)?.let { problem ->
+            // A list that cannot be read or a folder that is not one: the view is made as
+            // if the property had not been sent, which opens nothing it was not asked to.
+            fail(TableError.UNSUPPORTED_PROPERTY, "web view ${node.id} was given $problem; it is ignored")
+            node.props.remove(mutation.property)
+            return
+        }
         if (mutation.value is PropertyValue.None) {
             node.props.remove(mutation.property)
         } else {
             node.props[mutation.property] = mutation.value
         }
         if (node.code != null) feedCode(node, mutation.property, mutation.value)
+        if (mutation.property == PropertyKind.MediaUrl || mutation.property == PropertyKind.MediaAsset) {
+            // One source or the other. Both is a player the Host has not decided about, and
+            // guessing one would play something nobody chose, so neither is kept.
+            if (node.props.containsKey(PropertyKind.MediaUrl) && node.props.containsKey(PropertyKind.MediaAsset)) {
+                fail(
+                    TableError.INVALID_MEDIA_COMMAND,
+                    "${node.widget} ${node.id} was given a URL and an asset both; it plays neither",
+                )
+                node.props.remove(PropertyKind.MediaUrl)
+                node.props.remove(PropertyKind.MediaAsset)
+            }
+        }
+        if (mutation.property == PropertyKind.MediaAsset) {
+            // An asset registered already is checked now; one registered later is checked
+            // when the player opens it, and fails there with Unsupported.
+            val id = (mutation.value as? PropertyValue.Integer)?.value?.toInt()
+            val asset = id?.let { assets.asset(it) }
+            val refusal = when {
+                asset == null -> null
+                asset !is Asset.Bytes -> "asset $id is not registered as bytes"
+                asset.bytes.size > MEDIA_ASSET_LIMIT_BYTES ->
+                    "asset $id is ${asset.bytes.size} bytes; a player keeps at most $MEDIA_ASSET_LIMIT_BYTES"
+                else -> null
+            }
+            if (refusal != null) {
+                fail(TableError.INVALID_MEDIA_COMMAND, "${node.widget} ${node.id}: $refusal; it plays nothing")
+                node.props.remove(PropertyKind.MediaAsset)
+            }
+        }
         if (mutation.property == PropertyKind.OnBackRequested) {
             val changed = if (mutation.value is PropertyValue.Integer) backNodes.add(node.id) else backNodes.remove(node.id)
             if (changed) backRevision++
@@ -1424,6 +1911,16 @@ class NodeTable {
                     )
                 }
             }
+        }
+        if (mutation.property == PropertyKind.SpanMetrics) {
+            node.spanMetrics = (mutation.value as? PropertyValue.Bytes)?.value?.let { bytes ->
+                SpanMetricRecords.decodeBlob(bytes) { why ->
+                    fail(
+                        TableError.INVALID_SPAN_METRICS,
+                        "span metrics on node ${node.id}: $why; the text is drawn without span metrics",
+                    )
+                }
+            }?.takeIf { it.isNotEmpty() }
         }
         // The revision of a scroll container's own stated move. Where a scroll request is
         // already waiting from this batch, its place among them is kept, so the two are
@@ -1465,6 +1962,28 @@ class NodeTable {
                     "does not know: 0x${unknown.toString(16)}",
             )
             return
+        }
+        if (modifier is ProtocolModifier.Mask && !maskFlagsAreKnown(modifier.flags)) {
+            // A repeat or a size this renderer has no meaning for is a newer or a broken
+            // Host. The modifier is refused and the slot keeps what it held.
+            fail(
+                TableError.INVALID_MODIFIER,
+                "Mask modifier on node ${mutation.nodeId} has flags 0x${modifier.flags.toString(16)}; the repeat " +
+                    "must be 0 to 5, the size mode 0 to 3 and the two bytes above them 0",
+            )
+            return
+        }
+        if (modifier is ProtocolModifier.SizeMotion) {
+            val problem = dev.darkpyonix.composerust.ui.sizeMotionProblem(modifier)
+            if (problem != null) {
+                // A newer or a broken Host. The modifier is refused and the slot keeps what
+                // it held, so the node keeps the size it had.
+                fail(
+                    TableError.INVALID_MODIFIER,
+                    "SizeMotion modifier on node ${mutation.nodeId} cannot be played: $problem",
+                )
+                return
+            }
         }
         if (modifier is ProtocolModifier.Backdrop && !backdropIsDrawable(modifier.blurDp, modifier.saturation)) {
             // Reported and kept: the node still has a surface, and what it is drawn with is
@@ -1575,7 +2094,9 @@ class NodeTable {
 
     private fun removeSubtree(nodeId: Int) {
         val node = nodes.remove(nodeId) ?: return
+        node.removed = true
         if (codeNodes.remove(nodeId) != null) {
+            codeNodeList.remove(node)
             // A query the editor had not answered yet is answered now, with nothing on
             // screen: it never will be otherwise.
             for (request in node.code?.abandonQueries().orEmpty()) {
@@ -1585,9 +2106,17 @@ class NodeTable {
         node.scroll?.let(scrolls::forget)
         if (backNodes.remove(nodeId)) backRevision++
         if (node.nativeHandle != 0L) nativeHandles.remove(node.nativeHandle)
+        // The platform's player goes with its node, and only then: a player moved to
+        // another parent keeps playing.
+        node.media?.release()
+        node.media = null
+        node.mediaCommands.clear()
+        node.webPending.clear()
         if (node.widget == WidgetKind.Window) {
             windowThemes.remove(nodeId)
             fileDialogs.windowRemoved(nodeId)
+            // What was waiting to be said there answered a screen that is gone.
+            messageLines.remove(nodeId)?.clear()
         }
         animations.removeNode(nodeId)
         materials -= node.modifiers.count { it is ProtocolModifier.Material }
@@ -1709,6 +2238,31 @@ class NodeTable {
             WidgetKind.Window,
         )
 
+        /**
+         * The widgets that can hear the nested scroll inside them: the layout containers a
+         * screen is built from, the lazy lists and the code editor. Each of them can hold a
+         * scroll container or be one.
+         */
+        internal val NESTED_SCROLL_LISTENERS: Set<WidgetKind> = setOf(
+            WidgetKind.Column,
+            WidgetKind.Row,
+            WidgetKind.Box,
+            WidgetKind.Card,
+            WidgetKind.Surface,
+            WidgetKind.ScrollColumn,
+            WidgetKind.ScrollRow,
+            WidgetKind.SelectionContainer,
+            WidgetKind.Spacer,
+            WidgetKind.LazyColumn,
+            WidgetKind.LazyRow,
+            WidgetKind.LazyGrid,
+            WidgetKind.CodeEditor,
+        )
+
+        /** The widgets that can take text from the input method without being a text field. */
+        internal val BOX_TEXT_INPUT_WIDGETS: Set<WidgetKind> =
+            setOf(WidgetKind.Box, WidgetKind.Column, WidgetKind.Row)
+
         internal fun supportsProperty(widget: WidgetKind, property: PropertyKind): Boolean =
             when (property) {
                 // The name assistive technology reads can be given to any node.
@@ -1742,6 +2296,9 @@ class NodeTable {
                 // and the track.
                 PropertyKind.Indeterminate,
                 PropertyKind.OutlineColor,
+                PropertyKind.OutlineWidth,
+                PropertyKind.MixedFill,
+                PropertyKind.MixedBar,
                 -> widget == WidgetKind.Checkbox
 
                 // A linear layout gathers the radio buttons inside it into one group.
@@ -1770,10 +2327,60 @@ class NodeTable {
                 // and by the window they are in.
                 PropertyKind.OnBackRequested -> widget in BACK_LISTENERS
 
-                // Whether a platform view shows, and who hears its focus move.
+                // A nested scroll subscription, handler and mask, belongs to the widgets that
+                // can hold a scroll or be one.
+                PropertyKind.OnNestedScroll,
+                PropertyKind.NestedScrollKinds,
+                -> widget in NESTED_SCROLL_LISTENERS
+
+                // Whether a platform view shows, and who hears its focus move. A `WebView` is
+                // a platform view slot whose view the renderer makes, so it takes both.
                 PropertyKind.NativeVisible,
                 PropertyKind.OnNativeViewFocus,
-                -> widget == WidgetKind.NativeView
+                -> widget == WidgetKind.NativeView || widget == WidgetKind.WebView
+
+                // What a web view loads, how its view is made, and who hears what the page does.
+                PropertyKind.WebUrl,
+                PropertyKind.WebHtml,
+                PropertyKind.WebBaseUrl,
+                PropertyKind.WebDevTools,
+                PropertyKind.WebProfile,
+                PropertyKind.WebDocumentStartScripts,
+                PropertyKind.WebUserAgentSuffix,
+                PropertyKind.WebSchemes,
+                PropertyKind.WebAllowedOrigins,
+                PropertyKind.WebFileRoot,
+                PropertyKind.OnWebNavigationStarting,
+                PropertyKind.OnWebNewWindowRequested,
+                PropertyKind.OnWebLoadFinished,
+                PropertyKind.OnWebTitleChanged,
+                PropertyKind.OnWebMessage,
+                PropertyKind.OnWebResourceRequested,
+                PropertyKind.OnWebResourceCancelled,
+                PropertyKind.OnWebScriptResult,
+                PropertyKind.OnWebFocusLeaving,
+                PropertyKind.OnWebProcessGone,
+                PropertyKind.OnWebViewUnavailable,
+                -> widget == WidgetKind.WebView
+
+                // A media player's source, the state the Host wants, its controls and its
+                // listeners. A poster is a video's alone.
+                PropertyKind.MediaUrl,
+                PropertyKind.MediaAsset,
+                PropertyKind.MediaPlaying,
+                PropertyKind.MediaMuted,
+                PropertyKind.MediaVolume,
+                PropertyKind.MediaLooping,
+                PropertyKind.MediaRate,
+                PropertyKind.MediaControls,
+                PropertyKind.MediaPositionIntervalMs,
+                PropertyKind.MediaDescription,
+                PropertyKind.MediaBackground,
+                PropertyKind.OnMediaStateChanged,
+                PropertyKind.OnMediaError,
+                -> widget == WidgetKind.VideoPlayer || widget == WidgetKind.AudioPlayer
+
+                PropertyKind.VideoPoster -> widget == WidgetKind.VideoPlayer
 
                 // Pointer subscription, cursor and selectability belong to the nodes a
                 // pointer can sit over as a region: the containers, text and the HTML
@@ -1993,6 +2600,8 @@ class NodeTable {
                 PropertyKind.Placement,
                 PropertyKind.Align,
                 PropertyKind.OffsetDp,
+                // The node a popover opens beside instead of its anchor.
+                PropertyKind.PopoverSideBox,
                 -> widget == WidgetKind.Popover
                 // A field drawn without the design system's frame.
                 PropertyKind.Bare -> widget == WidgetKind.TextField ||
@@ -2029,7 +2638,9 @@ class NodeTable {
                         // A glyph before a chip's label, and what the one action a screen
                         // is about means.
                         widget == WidgetKind.Chip ||
-                        widget == WidgetKind.FloatingAction
+                        widget == WidgetKind.FloatingAction ||
+                        // An icon that is a role by itself, with no asset behind it.
+                        widget == WidgetKind.Icon
 
                 // Which part of a screen's frame a subtree fills. Only the wrapper a
                 // Scaffold puts around a slot carries it.
@@ -2066,8 +2677,18 @@ class NodeTable {
                     widget == WidgetKind.Text || widget == WidgetKind.TextField ||
                         widget == WidgetKind.CodeEditor
 
+                // A line height that is a multiple of the font size, on a text and on the
+                // labels that are text: a button's, a chip's, and a field's typed text and
+                // placeholder.
+                PropertyKind.LineHeightEm ->
+                    widget == WidgetKind.Text ||
+                        widget == WidgetKind.Button ||
+                        widget == WidgetKind.Chip ||
+                        widget == WidgetKind.TextField
+
                 PropertyKind.SpanFonts,
                 PropertyKind.SpanFontFeatures,
+                PropertyKind.SpanMetrics,
                 PropertyKind.TabSize,
                 PropertyKind.AbsoluteSize,
                 PropertyKind.SoftWrap,
@@ -2144,11 +2765,25 @@ class NodeTable {
                 PropertyKind.OnCompositionChange ->
                     widget == WidgetKind.CodeEditor || widget == WidgetKind.TextField
 
-                // Files over a node and files let go on it. Only the widget that exists
-                // to receive them, because a handler is attached whether or not a screen
-                // supplied one: on any container these would cost every container in the
-                // tree three records for saying nothing.
+                // Text from the input method for a node that draws its own, such as a
+                // terminal. The containers a focusable element is drawn as: the property is
+                // what makes one take platform text input, so a widget that is not one of
+                // them would hold a session nothing can type into.
+                PropertyKind.OnTextInput,
+                // Where such a node draws its caret, for the input method's candidate window.
+                PropertyKind.TextInputCaret,
+                -> widget in BOX_TEXT_INPUT_WIDGETS
+
+                // The handler a text field asks before it pastes. A code editor pastes on
+                // its own and asks nobody.
+                PropertyKind.OnPaste -> widget == WidgetKind.TextField
+
+                // Files over a node, files that left it and files let go on it. Only the
+                // widget that exists to receive them, because a handler is attached
+                // whether or not a screen supplied one: on any container these would cost
+                // every container in the tree records for saying nothing.
                 PropertyKind.OnFilesEntered,
+                PropertyKind.OnFilesLeft,
                 PropertyKind.OnFilesDropped,
                 -> widget == WidgetKind.FileDropTarget
 
@@ -2190,6 +2825,10 @@ class NodeTable {
                 // by item through their own state and do not take it.
                 PropertyKind.Snap -> widget == WidgetKind.ScrollRow || widget == WidgetKind.ScrollColumn
 
+                // How a plain scroll container draws its scrollbar. The lazy containers
+                // do not draw this bar.
+                PropertyKind.ScrollbarWidth -> widget == WidgetKind.ScrollRow || widget == WidgetKind.ScrollColumn
+
                 // The tallest a sheet grows. A dialog sizes itself to its content.
                 PropertyKind.MaxHeightFraction -> widget == WidgetKind.Sheet
 
@@ -2205,6 +2844,9 @@ class NodeTable {
 
                 // Whether a text field rejects edits while keeping focus, selection and copy.
                 PropertyKind.ReadOnly,
+                // Whether it masks its text, and which soft keyboard it asks for.
+                PropertyKind.TextFieldObscured,
+                PropertyKind.TextFieldInputKind,
                 // Whether it keeps character and paragraph formatting, and the two handlers
                 // that hear the formatting at the selection and the document.
                 PropertyKind.RichText,
@@ -2214,7 +2856,10 @@ class NodeTable {
 
                 // How a picture is laid into its box. An icon takes its design system's
                 // optical size, so only an image has a box to lay it into.
-                PropertyKind.ContentScale -> widget == WidgetKind.Image
+                PropertyKind.ContentScale -> widget == WidgetKind.Image || widget == WidgetKind.VideoPlayer
+
+                // Whether an animated picture plays. Only an image plays one.
+                PropertyKind.ImagePlayback -> widget == WidgetKind.Image
 
                 // Whether a bar across the top of a screen draws the design system's
                 // hairline separator underneath.
@@ -2233,4 +2878,49 @@ class NodeTable {
                 PropertyKind.Progress -> widget == WidgetKind.LinearProgressIndicator
             }
     }
+}
+
+/** How many commands a `WebView` that is not drawn yet holds for its view. */
+internal const val MAX_PENDING_WEB_COMMANDS = 256
+
+/** What runs in place of a script that could not be read: it ends its request with an error. */
+private const val FAILED_SCRIPT = "throw new Error('the script could not be read')"
+
+/** A web view property's value that cannot be used, said as a phrase, or null for a good one. */
+internal fun webPropertyProblem(kind: PropertyKind, value: PropertyValue): String? = when (kind) {
+    PropertyKind.WebDocumentStartScripts,
+    PropertyKind.WebSchemes,
+    PropertyKind.WebAllowedOrigins,
+    -> {
+        val bytes = (value as? PropertyValue.Bytes)?.value
+        if (bytes != null && WebViewWire.decodeStringList(bytes) == null) {
+            "a $kind list whose bytes are not a count and that many strings"
+        } else {
+            null
+        }
+    }
+    PropertyKind.WebFileRoot -> {
+        val root = (value as? PropertyValue.Text)?.value
+        if (root != null && root.isNotEmpty() && !isAbsoluteFolder(root)) "the file root \"$root\", which is not an absolute path" else null
+    }
+    else -> null
+}
+
+/** Whether [path] is absolute: `/...`, a drive (`C:\\` or `C:/`), or a share (`\\\\server`). */
+internal fun isAbsoluteFolder(path: String): Boolean =
+    path.startsWith("/") ||
+        path.startsWith("\\\\") ||
+        (path.length >= 3 && path[0].isLetter() && path[1] == ':' && (path[2] == '\\' || path[2] == '/'))
+
+/** `name\u0000value\u0000` pairs as a map; a later name wins. */
+internal fun webHeaders(pairs: String): Map<String, String> {
+    if (pairs.isEmpty()) return emptyMap()
+    val parts = pairs.split('\u0000')
+    val headers = LinkedHashMap<String, String>()
+    var index = 0
+    while (index + 1 < parts.size) {
+        if (parts[index].isNotEmpty()) headers[parts[index]] = parts[index + 1]
+        index += 2
+    }
+    return headers
 }

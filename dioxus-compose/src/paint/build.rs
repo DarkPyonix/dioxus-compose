@@ -7,7 +7,7 @@
 //! decorations from its computed style.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use blitz_dom::node::SpecialElementData;
 use blitz_dom::{BaseDocument, Node, NodeData};
@@ -27,16 +27,20 @@ use crate::layout::{
 };
 use crate::paint::display_list::{
     AnimatedProperty, AnimatedValue, Animation, Border, BorderLine, BoxShadow, CanvasBackground,
-    Corners, DisplayList, FlattenedSpace, ImageFallback, InputField, InputKind, MarkerShape,
-    MeasuredAlt, MeasuredMarker, MeasuredTexts, NodeEntry, Outline, PlayDirection, Radius, Rect,
-    Rgba, RunMarker, ScrollContainer, Sides, SkippedTransform, TextAlign, TextDecoration, TextRun,
-    Transform2D, Transform3D, TransformFunction3D,
+    Corners, DisplayList, DisplayListDiff, FlattenedSpace, ImageFallback, InputField, InputKind,
+    MarkerShape, MeasuredAlt, MeasuredMarker, MeasuredTexts, NodeEntry, Outline, PlayDirection,
+    Radius, Rect, Rgba, RunMarker, ScrollContainer, Sides, SkippedTransform, TextAlign,
+    TextDecoration, TextRun, Transform2D, Transform3D, TransformFunction3D,
 };
 use crate::paint::motion::{AnimationRequest, Playback};
 use crate::paint::transform::{self, Moved, Perspective};
 
 /// What the first walk settles for one box.
+#[derive(PartialEq)]
 struct Placed {
+    /// The box as layout left it, which the entry reads its padding, border and content
+    /// boxes from.
+    layout: taffy::Layout,
     rect: Rect,
     /// Clip imposed by ancestors.
     clip: Option<Rect>,
@@ -87,6 +91,50 @@ struct Ambient {
     perspective: Option<Perspective>,
 }
 
+/// Where each box of a built list was placed, kept so the next build can tell which boxes
+/// are where they were.
+#[derive(Default)]
+pub(crate) struct Placements(HashMap<NodeId, Placed>);
+
+/// The list a build may take entries from instead of building them again: the list built
+/// last, the placements made for it, and the nodes whose entries can have changed since for
+/// a reason their placement does not show. Those are the nodes whose style changed, and the
+/// ancestors and descendants of each: a box's text runs read the styles of the inline
+/// elements inside it, and its text decoration those of the elements around it.
+pub(crate) struct Prior<'p> {
+    pub(crate) list: DisplayList,
+    pub(crate) placements: Placements,
+    pub(crate) touched: &'p HashSet<NodeId>,
+}
+
+/// A display list, what it was built from, and what can have changed from the prior list.
+pub(crate) struct Built {
+    pub(crate) list: DisplayList,
+    pub(crate) placements: Placements,
+    pub(crate) prior: PriorChanges,
+    /// How many entries were built rather than taken from the prior list.
+    pub(crate) entries_built: usize,
+}
+
+/// What a build knows of how its list differs from the prior one.
+pub(crate) enum PriorChanges {
+    /// The build was given no prior list.
+    Nothing,
+    /// The prior list, given back whole because nothing could be taken from it.
+    Whole(DisplayList),
+    /// Entries were taken from the prior list; [`TakenChanges::diff`] says what changed.
+    Taken(TakenChanges),
+}
+
+/// The entries a build made where it could have taken them from the prior list, with the
+/// prior entry of each, and the prior list's order and canvas: everything
+/// [`DisplayList::diff_from`] the prior list needs, once the list is finished.
+pub(crate) struct TakenChanges {
+    order: Vec<NodeId>,
+    canvas: Option<CanvasBackground>,
+    built: Vec<(usize, Option<NodeEntry>)>,
+}
+
 /// Reads a laid-out document into a display list. `playback` says which motions a renderer
 /// plays: with it, a box's `@keyframes` animations are listed on its entry and its
 /// transform is kept as one; without it the document is drawn as it is resolved.
@@ -99,6 +147,39 @@ pub(crate) fn build_display_list<'a>(
     playback: Option<&'a mut dyn Playback>,
     scroll_offsets: &'a HashMap<NodeId, (f32, f32)>,
 ) -> DisplayList {
+    build_display_list_from(doc, texts, images, playback, scroll_offsets, None).list
+}
+
+/// The entries of the prior list, each taken out when the new list uses it.
+struct Taken<'p> {
+    entries: Vec<Option<NodeEntry>>,
+    index: HashMap<NodeId, usize>,
+    order: Vec<NodeId>,
+    canvas: Option<CanvasBackground>,
+    placements: Placements,
+    touched: &'p HashSet<NodeId>,
+}
+
+/// [`build_display_list`], taking from `prior` every entry that cannot have changed since
+/// it was built, and saying what changed from it.
+///
+/// An entry is taken when its node's style and the styles around it are as they were, its
+/// box was placed exactly as before, and nothing it is drawn with lives outside the style
+/// and the layout: images (which arrive whenever the resolver has them), form controls
+/// (whose state the user changes), scroll containers (whose content size is measured from
+/// the boxes inside), and the root element and `<body>` (which the canvas background is
+/// taken off). Every other entry is built, so the list is the one a build from nothing
+/// makes. The caller decides whether a prior can be used at all: never with `playback`,
+/// whose motions are described anew each frame, nor after anything other than styles
+/// changed (the tree, attributes, stylesheets, the viewport, hover).
+pub(crate) fn build_display_list_from<'a>(
+    doc: &'a BaseDocument,
+    texts: &'a MeasuredTexts,
+    images: &'a mut ImageLookup<'_>,
+    playback: Option<&'a mut dyn Playback>,
+    scroll_offsets: &'a HashMap<NodeId, (f32, f32)>,
+    prior: Option<Prior<'_>>,
+) -> Built {
     let mut painter = Painter {
         doc,
         texts,
@@ -128,9 +209,61 @@ pub(crate) fn build_display_list<'a>(
     if painter.placed.contains_key(&root) {
         painter.paint_context(root);
     }
+    // A prior list whose nodes are not each listed once cannot be told apart by node, so
+    // nothing is taken from it and it is compared whole at the end.
+    let (mut taken, whole) = match prior {
+        None => (None, None),
+        Some(prior) => {
+            let order = prior.list.order();
+            let index: HashMap<NodeId, usize> = order
+                .iter()
+                .enumerate()
+                .map(|(index, &node)| (node, index))
+                .collect();
+            if index.len() == order.len() {
+                let DisplayList {
+                    canvas, entries, ..
+                } = prior.list;
+                let taken = Taken {
+                    entries: entries.into_iter().map(Some).collect(),
+                    index,
+                    order,
+                    canvas,
+                    placements: prior.placements,
+                    touched: prior.touched,
+                };
+                (Some(taken), None)
+            } else {
+                (None, Some(prior.list))
+            }
+        }
+    };
     let mut entries = Vec::new();
     let mut index_of = HashMap::new();
+    // The entries built here, by their index in the new list, with the prior entry of
+    // their node: only these can differ from the prior list.
+    let mut built: Vec<(usize, Option<NodeEntry>)> = Vec::new();
+    let mut entries_built = 0;
     for &id in &painter.order {
+        if let Some(taken) = taken.as_mut() {
+            if let Some(entry) = painter.take_unchanged(id, taken) {
+                index_of.insert(id, entries.len());
+                entries.push(entry);
+                continue;
+            }
+            entries_built += 1;
+            if let Some(entry) = painter.entry(id) {
+                let before = taken
+                    .index
+                    .get(&entry.node)
+                    .and_then(|&index| taken.entries[index].take());
+                built.push((entries.len(), before));
+                index_of.insert(id, entries.len());
+                entries.push(entry);
+            }
+            continue;
+        }
+        entries_built += 1;
         if let Some(entry) = painter.entry(id) {
             index_of.insert(id, entries.len());
             entries.push(entry);
@@ -149,12 +282,57 @@ pub(crate) fn build_display_list<'a>(
         }
     }
     let canvas = painter.canvas_background(&mut entries, &index_of);
-    DisplayList {
+    let list = DisplayList {
         canvas,
         entries,
         transitions: Vec::new(),
-        skipped_transforms: painter.skipped,
-        flattened_spaces: painter.flattened,
+        skipped_transforms: std::mem::take(&mut painter.skipped),
+        flattened_spaces: std::mem::take(&mut painter.flattened),
+    };
+    let prior = match (taken, whole) {
+        (Some(taken), _) => PriorChanges::Taken(TakenChanges {
+            order: taken.order,
+            canvas: taken.canvas,
+            built,
+        }),
+        (None, Some(whole)) => PriorChanges::Whole(whole),
+        (None, None) => PriorChanges::Nothing,
+    };
+    Built {
+        list,
+        placements: Placements(std::mem::take(&mut painter.placed)),
+        prior,
+        entries_built,
+    }
+}
+
+impl TakenChanges {
+    /// [`DisplayList::diff_from`] the prior list, for `list` as the build made it and as the
+    /// caller then finished it, changing only entries the build made: every other entry was
+    /// taken from the prior list as it was.
+    pub(crate) fn diff(self, list: &DisplayList) -> DisplayListDiff {
+        let changed = self
+            .built
+            .into_iter()
+            .filter(|(index, before)| before.as_ref() != Some(&list.entries[*index]))
+            .map(|(index, _)| list.entries[index].clone())
+            .collect();
+        let order = list.order();
+        let present: HashSet<NodeId> = order.iter().copied().collect();
+        let removed = self
+            .order
+            .iter()
+            .copied()
+            .filter(|node| !present.contains(node))
+            .collect();
+        let order = (order != self.order).then_some(order);
+        DisplayListDiff {
+            changed,
+            removed,
+            order,
+            transitions: list.transitions.clone(),
+            canvas: (list.canvas != self.canvas).then(|| list.canvas.clone()),
+        }
     }
 }
 
@@ -181,15 +359,20 @@ fn is_box(node: &Node) -> bool {
     matches!(
         node.data,
         NodeData::Element(_) | NodeData::AnonymousBlock(_)
-    ) && node.style.display != taffy::Display::None
+    ) && node.taffy_display() != taffy::Display::None
 }
 
 fn layout_children(node: &Node) -> Vec<NodeId> {
-    node.layout_children.borrow().clone().unwrap_or_default()
+    node.layout_children
+        .borrow()
+        .as_ref()
+        .map(|children| children.to_vec())
+        .unwrap_or_default()
 }
 
 fn clips(style: &ComputedValues) -> bool {
-    style.clone_overflow_x() != Overflow::Visible || style.clone_overflow_y() != Overflow::Visible
+    style.slow_clone_overflow_x() != Overflow::Visible
+        || style.slow_clone_overflow_y() != Overflow::Visible
 }
 
 fn scrolls(overflow: Overflow) -> bool {
@@ -314,7 +497,7 @@ impl Painter<'_, '_> {
         if !is_box(node) {
             return;
         }
-        let layout = &node.unrounded_layout;
+        let layout = node.unrounded_layout();
         let style = node.primary_styles();
         let (width, height) = (layout.size.width, layout.size.height);
         let tag_of = || {
@@ -411,7 +594,7 @@ impl Painter<'_, '_> {
         // can be told.
         if style.as_ref().is_some_and(|style| {
             matches!(
-                style.clone_transform_style(),
+                style.slow_clone_transform_style(),
                 style::values::computed::TransformStyle::Preserve3d
             )
         }) {
@@ -480,13 +663,16 @@ impl Painter<'_, '_> {
             }
         }
 
-        let own_opacity = animated_opacity
-            .unwrap_or_else(|| style.as_ref().map_or(1.0, |style| style.clone_opacity()));
+        let own_opacity = animated_opacity.unwrap_or_else(|| {
+            style
+                .as_ref()
+                .map_or(1.0, |style| style.slow_clone_opacity())
+        });
         let positioned = style
             .as_ref()
-            .is_some_and(|style| style.clone_position() != Position::Static);
+            .is_some_and(|style| style.slow_clone_position() != Position::Static);
         let z_index = style.as_ref().and_then(|style| {
-            let z = style.clone_z_index();
+            let z = style.slow_clone_z_index();
             (!z.is_auto()).then(|| z.integer_or(0))
         });
         // A positioned box with an integer z-index, or any box with opacity below one or a
@@ -530,7 +716,7 @@ impl Painter<'_, '_> {
                     None => padding,
                 });
             }
-            if scrolls(style.clone_overflow_x()) || scrolls(style.clone_overflow_y()) {
+            if scrolls(style.slow_clone_overflow_x()) || scrolls(style.slow_clone_overflow_y()) {
                 let padding = padding_box(&rect, layout);
                 let offset = self.scroll_offsets.get(&id).copied().unwrap_or((0.0, 0.0));
                 inner.scroll_parent = Some(id);
@@ -556,6 +742,7 @@ impl Painter<'_, '_> {
         self.placed.insert(
             id,
             Placed {
+                layout: *layout,
                 rect,
                 clip: ambient.clip,
                 opacity,
@@ -592,7 +779,7 @@ impl Painter<'_, '_> {
             if !is_box(child_node) || is_fixed(child_node) {
                 continue;
             }
-            let cl = &child_node.unrounded_layout;
+            let cl = child_node.unrounded_layout();
             let child_right =
                 scroller_rect.x + cl.location.x + cl.size.width + cl.margin.right.max(0.0);
             let child_bottom =
@@ -626,7 +813,7 @@ impl Painter<'_, '_> {
         let (Some(node), Some(placed)) = (self.doc.get_node(id), self.placed.get(&id)) else {
             return (0.0, 0.0);
         };
-        let layout = &node.unrounded_layout;
+        let layout = node.unrounded_layout();
         let viewport = padding_box(&placed.rect, layout);
         let content = content_box(&placed.rect, layout);
         let mut reach = (content.x, content.y);
@@ -670,8 +857,8 @@ impl Painter<'_, '_> {
                     && !child_placed.positioned
                     && let Some(node) = self.doc.get_node(child)
                 {
-                    right += node.unrounded_layout.margin.right.max(0.0);
-                    bottom += node.unrounded_layout.margin.bottom.max(0.0);
+                    right += node.unrounded_layout().margin.right.max(0.0);
+                    bottom += node.unrounded_layout().margin.bottom.max(0.0);
                 }
                 reach.0 = reach.0.max(right);
                 reach.1 = reach.1.max(bottom);
@@ -739,11 +926,52 @@ impl Painter<'_, '_> {
         }
     }
 
+    /// The prior entry of `id`, taken out of `taken`, when it cannot differ from the entry
+    /// [`Painter::entry`] would build now. See [`build_display_list_from`].
+    fn take_unchanged(&self, id: NodeId, taken: &mut Taken<'_>) -> Option<NodeEntry> {
+        if taken.touched.contains(&id) {
+            return None;
+        }
+        let placed = self.placed.get(&id)?;
+        if taken.placements.0.get(&id) != Some(placed) {
+            return None;
+        }
+        let node = self.doc.get_node(id)?;
+        let NodeData::Element(element) = &node.data else {
+            return None;
+        };
+        if id == self.doc.root_element().id
+            || !matches!(element.special_data, SpecialElementData::None)
+            || matches!(
+                &*element.name.local,
+                "html" | "body" | "img" | "svg" | "input" | "textarea" | "select"
+            )
+        {
+            return None;
+        }
+        if node
+            .primary_styles()
+            .is_some_and(|style| background::has_background_image(&style))
+        {
+            return None;
+        }
+        let &index = taken.index.get(&id)?;
+        let before = taken.entries[index].as_ref()?;
+        if before.scroll.is_some()
+            || before.image.is_some()
+            || before.input.is_some()
+            || !before.backgrounds.is_empty()
+        {
+            return None;
+        }
+        taken.entries[index].take()
+    }
+
     fn entry(&self, id: NodeId) -> Option<NodeEntry> {
         let node = self.doc.get_node(id)?;
         let placed = self.placed.get(&id)?;
         let element = node.element_data()?;
-        let layout = &node.unrounded_layout;
+        let layout = node.unrounded_layout();
         let rect = placed.rect;
         let tag = match node.data {
             NodeData::AnonymousBlock(_) => String::new(),
@@ -800,16 +1028,16 @@ impl Painter<'_, '_> {
 
         if let Some(style) = style.as_ref() {
             entry.visible = matches!(
-                style.clone_visibility(),
+                style.slow_clone_visibility(),
                 style::computed_values::visibility::T::Visible
             );
             entry.clips_children = clips(style);
             entry.pointer_events = !matches!(
-                style.clone_pointer_events(),
+                style.slow_clone_pointer_events(),
                 style::values::computed::PointerEvents::None
             );
-            let overflow_x = style.clone_overflow_x();
-            let overflow_y = style.clone_overflow_y();
+            let overflow_x = style.slow_clone_overflow_x();
+            let overflow_y = style.slow_clone_overflow_y();
             if scrolls(overflow_x) || scrolls(overflow_y) {
                 let viewport = padding_box(&rect, layout);
                 entry.scroll = Some(ScrollContainer {
@@ -906,7 +1134,7 @@ impl Painter<'_, '_> {
 
         let area = self.canvas_area(entries);
         let root_rect = entries[root_index].rect;
-        let root_layout = &root.unrounded_layout;
+        let root_layout = root.unrounded_layout();
         let boxes = Boxes {
             border: root_rect,
             padding: padding_box(&root_rect, root_layout),
@@ -953,7 +1181,7 @@ impl Painter<'_, '_> {
     }
 
     fn decorate(&self, entry: &mut NodeEntry, style: &ComputedValues, layout: &taffy::Layout) {
-        let background = convert::resolve_color(&style.clone_background_color(), style);
+        let background = convert::resolve_color(&style.slow_clone_background_color(), style);
         if !background.is_transparent() {
             entry.background = Some(background);
         }
@@ -976,16 +1204,16 @@ impl Painter<'_, '_> {
             entry.border = Some(Border {
                 widths,
                 colors: Sides {
-                    top: convert::resolve_color(&style.clone_border_top_color(), style),
-                    right: convert::resolve_color(&style.clone_border_right_color(), style),
-                    bottom: convert::resolve_color(&style.clone_border_bottom_color(), style),
-                    left: convert::resolve_color(&style.clone_border_left_color(), style),
+                    top: convert::resolve_color(&style.slow_clone_border_top_color(), style),
+                    right: convert::resolve_color(&style.slow_clone_border_right_color(), style),
+                    bottom: convert::resolve_color(&style.slow_clone_border_bottom_color(), style),
+                    left: convert::resolve_color(&style.slow_clone_border_left_color(), style),
                 },
                 lines: Sides {
-                    top: border_line(style.clone_border_top_style()),
-                    right: border_line(style.clone_border_right_style()),
-                    bottom: border_line(style.clone_border_bottom_style()),
-                    left: border_line(style.clone_border_left_style()),
+                    top: border_line(style.slow_clone_border_top_style()),
+                    right: border_line(style.slow_clone_border_right_style()),
+                    bottom: border_line(style.slow_clone_border_bottom_style()),
+                    left: border_line(style.slow_clone_border_left_style()),
                 },
             });
         }
@@ -994,7 +1222,7 @@ impl Painter<'_, '_> {
         entry.radii = corner_radii(style, entry.rect.width, entry.rect.height);
 
         entry.shadows = style
-            .clone_box_shadow()
+            .slow_clone_box_shadow()
             .0
             .iter()
             .map(|shadow| BoxShadow {
@@ -1086,11 +1314,11 @@ impl Painter<'_, '_> {
     /// to right.
     fn ellipsis(&self, node: &Node, content: &Rect, text_width: f32) -> Option<f32> {
         let style = node.primary_styles()?;
-        let overflow = style.clone_text_overflow();
+        let overflow = style.slow_clone_text_overflow();
         if !matches!(overflow.second, TextOverflowSide::Ellipsis) {
             return None;
         }
-        if style.clone_overflow_x() == Overflow::Visible {
+        if style.slow_clone_overflow_x() == Overflow::Visible {
             return None;
         }
         (text_width > content.width + 0.01).then_some(content.width)
@@ -1154,7 +1382,7 @@ impl Painter<'_, '_> {
                 else {
                     continue;
                 };
-                let metrics = run.metrics();
+                let metrics = run.font_metrics();
                 runs.push(TextRun {
                     owner,
                     rect: Rect::new(
@@ -1294,14 +1522,15 @@ fn display_key(doc: &BaseDocument, node: &Node) -> NodeId {
     // the first one's id with a tag bit set: still a function of DOM nodes only, and never
     // the id of a box that is listed itself.
     match wrapped.first() {
-        Some(&child) => child | ANONYMOUS_BLOCK_TAG,
+        Some(&child) => NodeId::from_u64(child.as_u64() | ANONYMOUS_BLOCK_TAG),
         None => node.id,
     }
 }
 
 /// Set on the id an anonymous block is listed under when it wraps only nodes that have
 /// boxes of their own, so that it cannot be mistaken for the first of them.
-const ANONYMOUS_BLOCK_TAG: NodeId = 1 << (usize::BITS - 1);
+/// The bit is the top bit of the id's version half, which no live node reaches.
+const ANONYMOUS_BLOCK_TAG: u64 = 1 << 63;
 
 /// The element text belongs to: for text shaped in an anonymous block's own style, the
 /// element the block was made inside.
@@ -1356,18 +1585,18 @@ fn rest_value(animation: &Animation) -> AnimatedValue {
 /// The `outline` of a box, or `None` when its style is `none` or its width is zero.
 /// `outline-style: auto` is drawn as a solid line.
 fn outline(style: &ComputedValues) -> Option<Outline> {
-    let line = match style.clone_outline_style() {
+    let line = match style.slow_clone_outline_style() {
         OutlineStyle::Auto => BorderLine::Solid,
         OutlineStyle::BorderStyle(line) => border_line(line),
     };
-    let width = style.clone_outline_width().to_f32_px();
+    let width = style.slow_clone_outline_width().0.to_f32_px();
     if line == BorderLine::None || width <= 0.0 {
         return None;
     }
     Some(Outline {
         width,
-        offset: style.clone_outline_offset().px(),
-        color: convert::resolve_color(&style.clone_outline_color(), style),
+        offset: style.slow_clone_outline_offset().to_f32_px(),
+        color: convert::resolve_color(&style.slow_clone_outline_color(), style),
         line,
     })
 }
@@ -1394,10 +1623,10 @@ fn corner_radii(style: &ComputedValues, width: f32, height: f32) -> Option<Corne
         y: radius.0.height.0.resolve(Length::new(height)).px().max(0.0),
     };
     let mut corners = Corners {
-        top_left: resolve(style.clone_border_top_left_radius()),
-        top_right: resolve(style.clone_border_top_right_radius()),
-        bottom_right: resolve(style.clone_border_bottom_right_radius()),
-        bottom_left: resolve(style.clone_border_bottom_left_radius()),
+        top_left: resolve(style.slow_clone_border_top_left_radius()),
+        top_right: resolve(style.slow_clone_border_top_right_radius()),
+        bottom_right: resolve(style.slow_clone_border_bottom_right_radius()),
+        bottom_left: resolve(style.slow_clone_border_bottom_left_radius()),
     };
     if corners.top_left.is_zero()
         && corners.top_right.is_zero()

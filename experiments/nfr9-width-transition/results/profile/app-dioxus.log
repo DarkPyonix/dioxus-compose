@@ -1,0 +1,31 @@
+compose-rust: a measure call was refused with status -5: the Renderer has nothing to measure with yet (no first frame, or no renderer). Every size in it is zero and the layout carried on.
+2026-12-01 15:17:07.631 nfr9-dioxus[73680:4684274] compose-rust: a window of our own, 400x800 at 1.0x, with no toolkit in it
+2026-12-01 15:17:07.631 nfr9-dioxus[73680:4684274] compose-rust: Compose scene created, main dispatcher kotlinx.coroutines.DarwinMainDispatcher (compose.main.dispatcher=unset), window 400x800 at 1.0x
+2026-12-01 15:17:07.760 nfr9-dioxus[73680:4684274] compose-rust: first frame drawn, 400x800
+nfr9: wrote /Volumes/macMini/darkpyonix/dioxus-compose/.claude/worktrees/nfr9/experiments/nfr9-width-transition/results/profile/dioxus-driven.json
+{
+  "frames": 2500,
+  "unit": "ns",
+  "unattributed_total": 62891448,
+  "phases": {
+    "host_frame": { "frames": 2500, "total": 1823285400, "mean": 729314.2, "min": 597208, "max": 1163958, "p50": 786431, "p90": 786431, "p99": 917503 },
+    "event_handler": { "frames": 2500, "total": 0, "mean": 0.0, "min": 0, "max": 0, "p50": 0, "p90": 0, "p99": 0 },
+    "virtual_dom": { "frames": 2500, "total": 82312615, "mean": 32925.0, "min": 25750, "max": 54917, "p50": 32767, "p90": 36863, "p99": 45055 },
+    "style_resolve": { "frames": 2500, "total": 769403781, "mean": 307761.5, "min": 243542, "max": 482083, "p50": 327679, "p90": 360447, "p99": 425983 },
+    "layout": { "frames": 2500, "total": 153449507, "mean": 61379.8, "min": 52167, "max": 99583, "p50": 61439, "p90": 73727, "p99": 81919 },
+    "display_list": { "frames": 2500, "total": 536207662, "mean": 214483.1, "min": 187708, "max": 362417, "p50": 229375, "p90": 229375, "p99": 262143 },
+    "plan": { "frames": 2500, "total": 33198002, "mean": 13279.2, "min": 9917, "max": 27959, "p50": 13311, "p90": 15359, "p99": 20479 },
+    "bridge_apply": { "frames": 2500, "total": 171955950, "mean": 68782.4, "min": 54708, "max": 130167, "p50": 73727, "p90": 81919, "p99": 90111 },
+    "batch_finish": { "frames": 2500, "total": 650305, "mean": 260.1, "min": 83, "max": 7541, "p50": 255, "p90": 383, "p99": 511 },
+    "poll_work": { "frames": 2500, "total": 13216130, "mean": 5286.5, "min": 3083, "max": 18875, "p50": 5119, "p90": 6655, "p99": 11263 },
+    "measure_wait": { "frames": 2500, "total": 0, "mean": 0.0, "min": 0, "max": 0, "p50": 0, "p90": 0, "p99": 0 }
+  },
+  "counters": {
+    "measure_calls": { "frames": 2500, "total": 0, "mean": 0.0, "min": 0, "max": 0, "p50": 0, "p90": 0, "p99": 0 },
+    "measured_items": { "frames": 2500, "total": 0, "mean": 0.0, "min": 0, "max": 0, "p50": 0, "p90": 0, "p99": 0 },
+    "batch_records": { "frames": 2500, "total": 5000, "mean": 2.0, "min": 2, "max": 2, "p50": 2, "p90": 2, "p99": 2 },
+    "batch_bytes": { "frames": 2500, "total": 170000, "mean": 68.0, "min": 68, "max": 68, "p50": 68, "p90": 68, "p99": 68 },
+    "entries_built": { "frames": 2500, "total": 12500, "mean": 5.0, "min": 5, "max": 5, "p50": 5, "p90": 5, "p99": 5 },
+    "plan_nodes_placed": { "frames": 2500, "total": 5000, "mean": 2.0, "min": 2, "max": 2, "p50": 2, "p90": 2, "p99": 2 }
+  }
+}

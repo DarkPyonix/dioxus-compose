@@ -1,0 +1,322 @@
+samples: 16298; threads (ms/frame):
+     4.977  Main Thread (0x4779f2) (nfr9-dioxus, pid: 73680)
+     3.614  Main GC thread (0x4779f5) (nfr9-dioxus, pid: 73680)
+     0.098  nfr9-dioxus (0x477a76) (nfr9-dioxus, pid: 73680)
+     0.091  nfr9-dioxus (0x4779f7) (nfr9-dioxus, pid: 73680)
+     0.067  nfr9-dioxus (0x4779f6) (nfr9-dioxus, pid: 73680)
+     0.033  nfr9-dioxus (0x477a0b) (nfr9-dioxus, pid: 73680)
+     0.017  nfr9-dioxus (0x477a3d) (nfr9-dioxus, pid: 73680)
+     0.007  GC finalizer processor (0x477a44) (nfr9-dioxus, pid: 73680)
+main thread: Main Thread (0x4779f2) (nfr9-dioxus, pid: 73680)
+main thread total: 4.977 ms/frame
+
+buckets by leaf (ms/frame):
+     1.779  Kotlin/Compose
+     0.922  Host (Rust)
+     0.734  other
+     0.120  Skia
+     0.103  AppKit/CA/Metal
+     0.081  malloc
+
+inclusive (ms/frame):
+     0.551  in render_frame (Host)
+     1.586  under pumpHost (NSTimer turn)
+     2.111  under updateLayer/display (AppKit redraw)
+     1.441  paintFrame
+     2.328  scene render
+     0.900  recompose
+     1.855  measure/layout (Compose)
+     2.203  draw (Compose)
+     2.521  Skia flush/submit
+     0.010  idle/mach_msg wait
+     1.570  pumpHost path only
+     2.095  display path only
+  pumpHost: render_frame 0.221, rest 1.366
+  display: render_frame 0.332, rest 1.779
+
+bottom-up self time, top 30 (ms/frame):
+     0.439  _tlv_get_addr  [libdyld.dylib]
+     0.151  kfun:androidx.collection.ScatterMap#get(1:0){}1:1?  [nfr9-dioxus]
+     0.085  kfun:org.thisisthepy.compose.window.scene#describe__at__androidx.compose.ui.semantics.SemanticsNode(kotlin.Int;kotlin.Float){}org.thisisthepy.compose.window.Acc
+     0.074  kotlin::alloc::CustomAllocator::Allocate(kotlin::alloc::AllocationSize)  [nfr9-dioxus]
+     0.062  kfun:androidx.compose.ui.semantics#SemanticsNode(androidx.compose.ui.node.LayoutNode;kotlin.Boolean){}androidx.compose.ui.semantics.SemanticsNode  [nfr9-dioxus]
+     0.054  kfun:androidx.compose.ui.node.NodeCoordinator#localBoundingBoxOf(androidx.compose.ui.layout.LayoutCoordinates;kotlin.Boolean){}androidx.compose.ui.geometry.Rect
+     0.054  kfun:androidx.compose.ui.node.NodeCoordinator#<get-parentLayoutCoordinates>(){}androidx.compose.ui.layout.LayoutCoordinates?  [nfr9-dioxus]
+     0.051  kfun:androidx.collection.ScatterSet#contains(1:0){}kotlin.Boolean  [nfr9-dioxus]
+     0.049  kfun:androidx.compose.runtime.CompositionImpl.addPendingInvalidationsLocked#internal.96  [nfr9-dioxus]
+     0.049  kfun:androidx.compose.runtime.snapshots.SnapshotStateObserver.SnapshotStateObserver$2.$<bridge-DNN>invoke(kotlin.Any){}#internal  [nfr9-dioxus]
+     0.048  _platform_memmove  [libsystem_platform.dylib]
+     0.038  <deduplicated_symbol>  [nfr9-dioxus]
+     0.037  kfun:kotlin.collections.ArrayList#<init>(kotlin.Int){}  [nfr9-dioxus]
+     0.036  kfun:androidx.compose.ui.node.NodeCoordinator.drawContainedDrawModifiers#internal  [nfr9-dioxus]
+     0.034  _xzm_free  [libsystem_malloc.dylib]
+     0.032  _RNvNtCs4mblQHDgGWl_14dioxus_compose6layout26resolve_styles_incremental  [nfr9-dioxus]
+     0.032  _RNvMNtCshaGGu9OYW7l_9blitz_dom8documentNtB2_12BaseDocument26update_form_control_states  [nfr9-dioxus]
+     0.032  kfun:androidx.compose.ui.node.LayoutNodeLayoutDelegate#onCoordinatesUsed(){}  [nfr9-dioxus]
+     0.031  kfun:androidx.compose.runtime.snapshots.readable#internal  [nfr9-dioxus]
+     0.029  _RNvXs3_NtNtCslWxY2MhVcag_4core4hash3sipINtB5_6HasherNtB5_11Sip13RoundsENtB7_6Hasher5writeCs4mblQHDgGWl_14dioxus_compose  [nfr9-dioxus]
+     0.026  kfun:androidx.collection.MutableObjectIntMap.findIndex#internal  [nfr9-dioxus]
+     0.026  kfun:org.jetbrains.skia.impl.InteropScope#release(){}  [nfr9-dioxus]
+     0.026  kfun:androidx.compose.runtime.snapshots#readable__at__0:0(androidx.compose.runtime.snapshots.StateObject){0§<androidx.compose.runtime.snapshots.StateRecord>}0:0
+     0.025  kfun:kotlin.Any#hashCode(){}kotlin.Int  [nfr9-dioxus]
+     0.025  (anonymous namespace)::beforeHeapRefUpdateSlowPath(kotlin::mm::DirectRefAccessor, ObjHeader*, bool)  [nfr9-dioxus]
+     0.025  kfun:androidx.compose.ui.node.LayoutNode#<get-parent>(){}androidx.compose.ui.node.LayoutNode?  [nfr9-dioxus]
+     0.023  kfun:androidx.compose.runtime.snapshots.SnapshotStateObserver.ObservedScopeMap.recordRead#internal.151  [nfr9-dioxus]
+     0.022  _RNvNtNtCs4mblQHDgGWl_14dioxus_compose5paint5build23build_display_list_from  [nfr9-dioxus]
+     0.021  skia::textlayout::TextLine::measureTextInsideOneRun(skia::textlayout::SkRange<unsigned long>, skia::textlayout::Run const*, float, float, bool, skia::textlayout
+     0.020  kfun:org.jetbrains.skia.impl.InteropScope#<init>(){}  [nfr9-dioxus]
+
+main thread outside render_frame and idle: 3.179 ms/frame
+heaviest 15 stacks outside render_frame (leaf first, 12 frames):
+
+#1 0.067 ms/frame
+    kfun:androidx.collection.ScatterMap#get(1:0){}1:1?
+    kfun:org.thisisthepy.compose.window.scene#describe__at__androidx.compose.ui.semantics.SemanticsNode(kotlin.Int;kotlin.Float){}org.thisisthepy.compose.
+    kfun:org.thisisthepy.compose.window.scene.describeTree#internal
+    kfun:org.thisisthepy.compose.window.scene.describeTree#internal
+    kfun:org.thisisthepy.compose.window.scene.describeTree#internal
+    kfun:org.thisisthepy.compose.window.scene.describeTree#internal
+    kfun:org.thisisthepy.compose.window.scene.describeTree#internal
+    kfun:org.thisisthepy.compose.window.scene.describeTree#internal
+    kfun:org.thisisthepy.compose.window.scene.describeTree#internal
+    kfun:org.thisisthepy.compose.window.scene.describeTree#internal
+    kfun:org.thisisthepy.compose.window.scene.describeTree#internal
+    kfun:org.thisisthepy.compose.window.scene.describeTree#internal
+
+#2 0.053 ms/frame
+    kfun:androidx.compose.ui.node.NodeCoordinator#localBoundingBoxOf(androidx.compose.ui.layout.LayoutCoordinates;kotlin.Boolean){}androidx.compose.ui.geo
+    kfun:org.thisisthepy.compose.window.scene#describe__at__androidx.compose.ui.semantics.SemanticsNode(kotlin.Int;kotlin.Float){}org.thisisthepy.compose.
+    kfun:org.thisisthepy.compose.window.scene.describeTree#internal
+    kfun:org.thisisthepy.compose.window.scene.describeTree#internal
+    kfun:org.thisisthepy.compose.window.scene.describeTree#internal
+    kfun:org.thisisthepy.compose.window.scene.describeTree#internal
+    kfun:org.thisisthepy.compose.window.scene.describeTree#internal
+    kfun:org.thisisthepy.compose.window.scene.describeTree#internal
+    kfun:org.thisisthepy.compose.window.scene.describeTree#internal
+    kfun:org.thisisthepy.compose.window.scene.describeTree#internal
+    kfun:org.thisisthepy.compose.window.scene.describeTree#internal
+    kfun:org.thisisthepy.compose.window.scene.describeTree#internal
+
+#3 0.047 ms/frame
+    kfun:androidx.compose.ui.node.NodeCoordinator#<get-parentLayoutCoordinates>(){}androidx.compose.ui.layout.LayoutCoordinates?
+    kfun:androidx.compose.ui.layout#findRootCoordinates__at__androidx.compose.ui.layout.LayoutCoordinates(){}androidx.compose.ui.layout.LayoutCoordinates
+    kfun:org.thisisthepy.compose.window.scene#describe__at__androidx.compose.ui.semantics.SemanticsNode(kotlin.Int;kotlin.Float){}org.thisisthepy.compose.
+    kfun:org.thisisthepy.compose.window.scene.describeTree#internal
+    kfun:org.thisisthepy.compose.window.scene.describeTree#internal
+    kfun:org.thisisthepy.compose.window.scene.describeTree#internal
+    kfun:org.thisisthepy.compose.window.scene.describeTree#internal
+    kfun:org.thisisthepy.compose.window.scene.describeTree#internal
+    kfun:org.thisisthepy.compose.window.scene.describeTree#internal
+    kfun:org.thisisthepy.compose.window.scene.describeTree#internal
+    kfun:org.thisisthepy.compose.window.scene.describeTree#internal
+    kfun:org.thisisthepy.compose.window.scene.describeTree#internal
+
+#4 0.045 ms/frame
+    kfun:org.thisisthepy.compose.window.scene#describe__at__androidx.compose.ui.semantics.SemanticsNode(kotlin.Int;kotlin.Float){}org.thisisthepy.compose.
+    kfun:org.thisisthepy.compose.window.scene#describe__at__androidx.compose.ui.semantics.SemanticsNode(kotlin.Int;kotlin.Float){}org.thisisthepy.compose.
+    kfun:org.thisisthepy.compose.window.scene.describeTree#internal
+    kfun:org.thisisthepy.compose.window.scene.describeTree#internal
+    kfun:org.thisisthepy.compose.window.scene.describeTree#internal
+    kfun:org.thisisthepy.compose.window.scene.describeTree#internal
+    kfun:org.thisisthepy.compose.window.scene.describeTree#internal
+    kfun:org.thisisthepy.compose.window.scene.describeTree#internal
+    kfun:org.thisisthepy.compose.window.scene.describeTree#internal
+    kfun:org.thisisthepy.compose.window.scene.describeTree#internal
+    kfun:org.thisisthepy.compose.window.scene.describeTree#internal
+    kfun:org.thisisthepy.compose.window.scene.describeTree#internal
+
+#5 0.039 ms/frame
+    _tlv_get_addr
+    kfun:androidx.collection.ScatterMap#get(1:0){}1:1?
+    kfun:org.thisisthepy.compose.window.scene#describe__at__androidx.compose.ui.semantics.SemanticsNode(kotlin.Int;kotlin.Float){}org.thisisthepy.compose.
+    kfun:org.thisisthepy.compose.window.scene.describeTree#internal
+    kfun:org.thisisthepy.compose.window.scene.describeTree#internal
+    kfun:org.thisisthepy.compose.window.scene.describeTree#internal
+    kfun:org.thisisthepy.compose.window.scene.describeTree#internal
+    kfun:org.thisisthepy.compose.window.scene.describeTree#internal
+    kfun:org.thisisthepy.compose.window.scene.describeTree#internal
+    kfun:org.thisisthepy.compose.window.scene.describeTree#internal
+    kfun:org.thisisthepy.compose.window.scene.describeTree#internal
+    kfun:org.thisisthepy.compose.window.scene.describeTree#internal
+
+#6 0.038 ms/frame
+    kfun:androidx.collection.ScatterMap#get(1:0){}1:1?
+    kfun:org.thisisthepy.compose.window.scene#describe__at__androidx.compose.ui.semantics.SemanticsNode(kotlin.Int;kotlin.Float){}org.thisisthepy.compose.
+    kfun:org.thisisthepy.compose.window.scene.describeTree#internal
+    kfun:org.thisisthepy.compose.window.scene.describeTree#internal
+    kfun:org.thisisthepy.compose.window.scene.describeTree#internal
+    kfun:org.thisisthepy.compose.window.scene.describeTree#internal
+    kfun:org.thisisthepy.compose.window.scene.describeTree#internal
+    kfun:org.thisisthepy.compose.window.scene.describeTree#internal
+    kfun:org.thisisthepy.compose.window.scene.describeTree#internal
+    kfun:org.thisisthepy.compose.window.scene.describeTree#internal
+    kfun:org.thisisthepy.compose.window.scene.describeTree#internal
+    kfun:org.thisisthepy.compose.window.scene.ComposeWindowHost.ComposeWindowHost$2.invoke#internal
+
+#7 0.033 ms/frame
+    kfun:androidx.compose.runtime.CompositionImpl.addPendingInvalidationsLocked#internal.96
+    kfun:androidx.compose.runtime.CompositionImpl.drainPendingModificationsLocked#internal
+    kfun:androidx.compose.runtime.CompositionImpl#recordModificationsOf(kotlin.collections.Set<kotlin.Any>){}
+    kfun:androidx.compose.runtime.Recomposer.recordComposerModifications#internal
+    kfun:androidx.compose.runtime.Recomposer.Recomposer$runRecomposeAndApplyChanges$2.Recomposer$runRecomposeAndApplyChanges$2$invoke$2.$<bridge-DNU>invok
+    kfun:androidx.compose.runtime.BroadcastFrameClock.BroadcastFrameClock$sendFrame$1.$<bridge-DNN>invoke(androidx.compose.runtime.BroadcastFrameClock.Fra
+    kfun:androidx.compose.runtime.internal.AwaiterQueue#flushAndDispatchAwaiters(kotlin.Function1<1:0,kotlin.Unit>){}
+    kfun:androidx.compose.ui.scene.BaseComposeScene#render(androidx.compose.ui.graphics.Canvas;kotlin.Long){}
+    kfun:org.thisisthepy.compose.window.macos.MacosWindow.MacosWindow$5.MacosWindow$5$updateLayer$drew$$FUNCTION_REFERENCE_FOR$paintFrame$4.$<bridge-DNNUU
+    kfun:org.thisisthepy.compose.window.macos.MacosWindow.MacosWindow$5.updateLayer#internal
+    _6f72672e74686973697374686570792e636f6d706f73652e77696e646f773a6e61746976652d6d61636f732f55736572732f72756e6e65722f776f726b2f636f6d706f73652d727573742
+    -[CALayer display]
+
+#8 0.031 ms/frame
+    kfun:org.thisisthepy.compose.window.scene#describe__at__androidx.compose.ui.semantics.SemanticsNode(kotlin.Int;kotlin.Float){}org.thisisthepy.compose.
+    kfun:org.thisisthepy.compose.window.scene#describe__at__androidx.compose.ui.semantics.SemanticsNode(kotlin.Int;kotlin.Float){}org.thisisthepy.compose.
+    kfun:org.thisisthepy.compose.window.scene.describeTree#internal
+    kfun:org.thisisthepy.compose.window.scene.describeTree#internal
+    kfun:org.thisisthepy.compose.window.scene.describeTree#internal
+    kfun:org.thisisthepy.compose.window.scene.describeTree#internal
+    kfun:org.thisisthepy.compose.window.scene.describeTree#internal
+    kfun:org.thisisthepy.compose.window.scene.describeTree#internal
+    kfun:org.thisisthepy.compose.window.scene.describeTree#internal
+    kfun:org.thisisthepy.compose.window.scene.describeTree#internal
+    kfun:org.thisisthepy.compose.window.scene.describeTree#internal
+    kfun:org.thisisthepy.compose.window.scene.ComposeWindowHost.ComposeWindowHost$2.invoke#internal
+
+#9 0.030 ms/frame
+    kfun:androidx.compose.ui.semantics#SemanticsNode(androidx.compose.ui.node.LayoutNode;kotlin.Boolean){}androidx.compose.ui.semantics.SemanticsNode
+    kfun:androidx.compose.ui.semantics.SemanticsNode.fillOneLayerOfSemanticsWrappers#internal
+    kfun:androidx.compose.ui.semantics.SemanticsNode#getChildren(kotlin.Boolean;kotlin.Boolean;kotlin.Boolean){}kotlin.collections.List<androidx.compose.u
+    kfun:org.thisisthepy.compose.window.scene.describeTree#internal
+    kfun:org.thisisthepy.compose.window.scene.describeTree#internal
+    kfun:org.thisisthepy.compose.window.scene.describeTree#internal
+    kfun:org.thisisthepy.compose.window.scene.describeTree#internal
+    kfun:org.thisisthepy.compose.window.scene.describeTree#internal
+    kfun:org.thisisthepy.compose.window.scene.describeTree#internal
+    kfun:org.thisisthepy.compose.window.scene.describeTree#internal
+    kfun:org.thisisthepy.compose.window.scene.describeTree#internal
+    kfun:org.thisisthepy.compose.window.scene.describeTree#internal
+
+#10 0.024 ms/frame
+    kfun:androidx.compose.ui.semantics#SemanticsNode(androidx.compose.ui.node.LayoutNode;kotlin.Boolean){}androidx.compose.ui.semantics.SemanticsNode
+    kfun:androidx.compose.ui.semantics.SemanticsNode.fillOneLayerOfSemanticsWrappers#internal
+    kfun:androidx.compose.ui.semantics.SemanticsNode#getChildren(kotlin.Boolean;kotlin.Boolean;kotlin.Boolean){}kotlin.collections.List<androidx.compose.u
+    kfun:org.thisisthepy.compose.window.scene.describeTree#internal
+    kfun:org.thisisthepy.compose.window.scene.describeTree#internal
+    kfun:org.thisisthepy.compose.window.scene.describeTree#internal
+    kfun:org.thisisthepy.compose.window.scene.describeTree#internal
+    kfun:org.thisisthepy.compose.window.scene.describeTree#internal
+    kfun:org.thisisthepy.compose.window.scene.describeTree#internal
+    kfun:org.thisisthepy.compose.window.scene.describeTree#internal
+    kfun:org.thisisthepy.compose.window.scene.describeTree#internal
+    kfun:org.thisisthepy.compose.window.scene.ComposeWindowHost.ComposeWindowHost$2.invoke#internal
+
+#11 0.023 ms/frame
+    kfun:androidx.compose.ui.node.LayoutNodeLayoutDelegate#onCoordinatesUsed(){}
+    kfun:androidx.compose.ui.node.NodeCoordinator#<get-parentLayoutCoordinates>(){}androidx.compose.ui.layout.LayoutCoordinates?
+    kfun:androidx.compose.ui.layout#findRootCoordinates__at__androidx.compose.ui.layout.LayoutCoordinates(){}androidx.compose.ui.layout.LayoutCoordinates
+    kfun:org.thisisthepy.compose.window.scene#describe__at__androidx.compose.ui.semantics.SemanticsNode(kotlin.Int;kotlin.Float){}org.thisisthepy.compose.
+    kfun:org.thisisthepy.compose.window.scene.describeTree#internal
+    kfun:org.thisisthepy.compose.window.scene.describeTree#internal
+    kfun:org.thisisthepy.compose.window.scene.describeTree#internal
+    kfun:org.thisisthepy.compose.window.scene.describeTree#internal
+    kfun:org.thisisthepy.compose.window.scene.describeTree#internal
+    kfun:org.thisisthepy.compose.window.scene.describeTree#internal
+    kfun:org.thisisthepy.compose.window.scene.describeTree#internal
+    kfun:org.thisisthepy.compose.window.scene.describeTree#internal
+
+#12 0.021 ms/frame
+    kfun:androidx.collection.ScatterSet#contains(1:0){}kotlin.Boolean
+    kfun:androidx.compose.runtime.CompositionImpl.addPendingInvalidationsLocked#internal.96
+    kfun:androidx.compose.runtime.CompositionImpl.drainPendingModificationsLocked#internal
+    kfun:androidx.compose.runtime.CompositionImpl#recordModificationsOf(kotlin.collections.Set<kotlin.Any>){}
+    kfun:androidx.compose.runtime.Recomposer.recordComposerModifications#internal
+    kfun:androidx.compose.runtime.Recomposer.Recomposer$runRecomposeAndApplyChanges$2.Recomposer$runRecomposeAndApplyChanges$2$invoke$2.$<bridge-DNU>invok
+    kfun:androidx.compose.runtime.BroadcastFrameClock.BroadcastFrameClock$sendFrame$1.$<bridge-DNN>invoke(androidx.compose.runtime.BroadcastFrameClock.Fra
+    kfun:androidx.compose.runtime.internal.AwaiterQueue#flushAndDispatchAwaiters(kotlin.Function1<1:0,kotlin.Unit>){}
+    kfun:androidx.compose.ui.scene.BaseComposeScene#render(androidx.compose.ui.graphics.Canvas;kotlin.Long){}
+    kfun:org.thisisthepy.compose.window.scene.ComposeWindowHost.ComposeWindowHost$open$3.$<bridge-DNUUU>invoke(kotlin.Int;kotlin.Int;kotlin.Float){}#inter
+    kfun:org.thisisthepy.compose.window.WindowFrames#draw(){}kotlin.Boolean
+    kfun:org.thisisthepy.compose.window.scene.ComposeWindowHost#turn(kotlin.Long){}
+
+#13 0.021 ms/frame
+    kfun:androidx.collection.ScatterSet#contains(1:0){}kotlin.Boolean
+    kfun:androidx.compose.runtime.CompositionImpl.addPendingInvalidationsLocked#internal.96
+    kfun:androidx.compose.runtime.CompositionImpl.drainPendingModificationsLocked#internal
+    kfun:androidx.compose.runtime.CompositionImpl#recordModificationsOf(kotlin.collections.Set<kotlin.Any>){}
+    kfun:androidx.compose.runtime.Recomposer.recordComposerModifications#internal
+    kfun:androidx.compose.runtime.Recomposer.Recomposer$runRecomposeAndApplyChanges$2.Recomposer$runRecomposeAndApplyChanges$2$invoke$2.$<bridge-DNU>invok
+    kfun:androidx.compose.runtime.BroadcastFrameClock.BroadcastFrameClock$sendFrame$1.$<bridge-DNN>invoke(androidx.compose.runtime.BroadcastFrameClock.Fra
+    kfun:androidx.compose.runtime.internal.AwaiterQueue#flushAndDispatchAwaiters(kotlin.Function1<1:0,kotlin.Unit>){}
+    kfun:androidx.compose.ui.scene.BaseComposeScene#render(androidx.compose.ui.graphics.Canvas;kotlin.Long){}
+    kfun:org.thisisthepy.compose.window.macos.MacosWindow.MacosWindow$5.MacosWindow$5$updateLayer$drew$$FUNCTION_REFERENCE_FOR$paintFrame$4.$<bridge-DNNUU
+    kfun:org.thisisthepy.compose.window.macos.MacosWindow.MacosWindow$5.updateLayer#internal
+    _6f72672e74686973697374686570792e636f6d706f73652e77696e646f773a6e61746976652d6d61636f732f55736572732f72756e6e65722f776f726b2f636f6d706f73652d727573742
+
+#14 0.019 ms/frame
+    kfun:androidx.compose.ui.node.LayoutNode#<get-parent>(){}androidx.compose.ui.node.LayoutNode?
+    kfun:androidx.compose.ui.node.NodeCoordinator#findCommonAncestor(androidx.compose.ui.node.NodeCoordinator){}androidx.compose.ui.node.NodeCoordinator
+    kfun:androidx.compose.ui.node.NodeCoordinator#localBoundingBoxOf(androidx.compose.ui.layout.LayoutCoordinates;kotlin.Boolean){}androidx.compose.ui.geo
+    kfun:org.thisisthepy.compose.window.scene#describe__at__androidx.compose.ui.semantics.SemanticsNode(kotlin.Int;kotlin.Float){}org.thisisthepy.compose.
+    kfun:org.thisisthepy.compose.window.scene.describeTree#internal
+    kfun:org.thisisthepy.compose.window.scene.describeTree#internal
+    kfun:org.thisisthepy.compose.window.scene.describeTree#internal
+    kfun:org.thisisthepy.compose.window.scene.describeTree#internal
+    kfun:org.thisisthepy.compose.window.scene.describeTree#internal
+    kfun:org.thisisthepy.compose.window.scene.describeTree#internal
+    kfun:org.thisisthepy.compose.window.scene.describeTree#internal
+    kfun:org.thisisthepy.compose.window.scene.describeTree#internal
+
+#15 0.017 ms/frame
+    kfun:androidx.compose.ui.layout#findRootCoordinates__at__androidx.compose.ui.layout.LayoutCoordinates(){}androidx.compose.ui.layout.LayoutCoordinates
+    kfun:org.thisisthepy.compose.window.scene#describe__at__androidx.compose.ui.semantics.SemanticsNode(kotlin.Int;kotlin.Float){}org.thisisthepy.compose.
+    kfun:org.thisisthepy.compose.window.scene.describeTree#internal
+    kfun:org.thisisthepy.compose.window.scene.describeTree#internal
+    kfun:org.thisisthepy.compose.window.scene.describeTree#internal
+    kfun:org.thisisthepy.compose.window.scene.describeTree#internal
+    kfun:org.thisisthepy.compose.window.scene.describeTree#internal
+    kfun:org.thisisthepy.compose.window.scene.describeTree#internal
+    kfun:org.thisisthepy.compose.window.scene.describeTree#internal
+    kfun:org.thisisthepy.compose.window.scene.describeTree#internal
+    kfun:org.thisisthepy.compose.window.scene.describeTree#internal
+    kfun:org.thisisthepy.compose.window.scene.describeTree#internal
+
+top-down inclusive outside render_frame, top 40 (ms/frame):
+     3.179  kfun:dev.darkpyonix.composerust.ui.platform#runRenderer(kotlin.Function0<dev.darkpyonix.composerust.runtime.HostConnection>){}kotlin.Int
+     3.179  call_once<fn(), ()>
+     3.179  -[NSApplication(NSEventRouting) nextEventMatchingMask:untilDate:inMode:dequeue:]
+     3.179  compose_rust_renderer_run
+     3.179  _RNvNtCs7mRY9FNn263_3std2rt19lang_start_internal
+     3.179  ReceiveNextEventCommon
+     3.179  _RNCINvNtCs7mRY9FNn263_3std2rt10lang_startuE0Cs2jrPiB7pjNf_11nfr9_dioxus
+     3.179  _RINvMs9_NtCs33nWn3KnW51_12compose_rust8boundaryNtB6_13LaunchBuilder18try_launch_runtimeINtNtCs6KVRSXc8uZF_5alloc5boxed3BoxDINtNtNtCslWxY2MhVcag_4core
+     3.179  _BlockUntilNextEventMatchingListInMode
+     3.179  _konan_function_2
+     3.179  _DPSNextEvent
+     3.179  -[NSApplication run]
+     3.179  main
+     3.179  start
+     3.179  _DPSBlockUntilNextEventMatchingListInMode
+     3.179  -[NSApplication(NSEventRouting) _nextEventMatchingEventMask:untilDate:inMode:dequeue:]
+     3.179  _RNvMs4_NtCs4mblQHDgGWl_14dioxus_compose4hostNtB5_13LaunchBuilder6launch
+     3.179  _RNvCs2jrPiB7pjNf_11nfr9_dioxus4main
+     3.179  _RNvNtCs33nWn3KnW51_12compose_rust8boundary10native_run
+     3.175  RunCurrentEventLoopInMode
+     3.173  _CFRunLoopRunSpecificWithOptions
+     3.169  __CFRunLoopRun
+     1.779  UC::DriverCore::continueProcessing()
+     1.775  kfun:androidx.compose.ui.scene.BaseComposeScene#render(androidx.compose.ui.graphics.Canvas;kotlin.Long){}
+     1.775  stepTransactionFlush
+     1.773  CA::Transaction::flush_as_runloop_observer(bool)
+     1.772  CA::Transaction::commit()
+     1.740  CA::Context::commit_transaction(CA::Transaction*, double, double*)
+     1.722  CA::Layer::display_if_needed(CA::Transaction*)
+     1.718  -[CALayer display]
+     1.718  _6f72672e74686973697374686570792e636f6d706f73652e77696e646f773a6e61746976652d6d61636f732f55736572732f72756e6e65722f776f726b2f636f6d706f73652d727573742
+     1.716  kfun:org.thisisthepy.compose.window.macos.MacosWindow.MacosWindow$5.updateLayer#internal
+     1.375  __CFRunLoopDoTimers
+     1.373  __CFRunLoopDoTimer
+     1.367  __CFRUNLOOP_IS_CALLING_OUT_TO_A_TIMER_CALLBACK_FUNCTION__
+     1.364  __NSFireTimer
+     1.363  kfun:dev.darkpyonix.composerust.ui.platform.startSingleWindowTurns$timer$1.$<bridge-DNN>invoke(platform.Foundation.NSTimer?){}#internal
+     1.363  ___6d61636f732f55736572732f72756e6e65722f776f726b2f636f6d706f73652d727573742f636f6d706f73652d727573742f72656e64657265722f6d61636f732f7372632f4d61636f7
+     1.363  kfun:org.thisisthepy.compose.window.macos.MacosWindow#pumpHost(kotlin.Long){}
+     1.363  kfun:org.thisisthepy.compose.window.scene.ComposeWindowHost#turn(kotlin.Long){}

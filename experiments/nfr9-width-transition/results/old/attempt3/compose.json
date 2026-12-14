@@ -1,0 +1,18 @@
+{
+"app": "compose",
+"mode": "animatable",
+"window_width": 400,
+"window_height": 800,
+"rows": 300,
+"warmup_frames": 30,
+"frames": 150,
+"refresh_hz": 75.0,
+"mean_ms": 16.6520,
+"p50_ms": 16.6678,
+"p95_ms": 18.7689,
+"p99_ms": 19.4169,
+"max_ms": 26.6990,
+"dropped_frames": 1,
+"long_frames": 1,
+"measured_seconds": 2.498
+}

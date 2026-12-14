@@ -50,7 +50,8 @@ use dioxus_core::{Element, ScopeId};
 use dioxus_html::{Code, Key, Location, Modifiers};
 
 use crate::dom::{
-    HtmlConfig, HtmlDom, KeyInput, PointerInput, PointerKind, PointerType, WheelMode,
+    HtmlConfig, HtmlDom, KeyInput, PointerInput, PointerKind, PointerType, TextInputPhase,
+    WheelMode,
 };
 use crate::html::scroll::{Report, ScrollSync};
 use crate::html::{ColorScheme, NodeId, PlanKey, Rect};
@@ -62,6 +63,69 @@ use crate::paint::plan::LiteralColours;
 /// is. The renderer reports the size of the page's box when it first lays it out, and the
 /// page is laid out again at that size.
 const FALLBACK_VIEWPORT: (f32, f32) = (800.0, 600.0);
+
+thread_local! {
+    /// The time of the frame the renderer is drawing on this thread, in nanoseconds, while
+    /// a runtime renders it. `None` outside a frame and for a render an event started,
+    /// which has no frame time. A page that is one island of a widget tree reads it here,
+    /// since the tree's runtime is the one the renderer hands the time to.
+    static FRAME_TIME: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+}
+
+/// Records the time of the frame being rendered, for the pages drawn in it.
+pub(crate) fn set_frame_time(frame_time_nanos: Option<u64>) {
+    FRAME_TIME.with(|time| time.set(frame_time_nanos));
+}
+
+fn frame_time() -> Option<u64> {
+    FRAME_TIME.with(std::cell::Cell::get)
+}
+
+/// The clock CSS motions that change layout are resolved at, driven by the renderer's
+/// frame times.
+///
+/// The document's clock moves only while such a motion runs, so a page at rest, or one
+/// whose motions the renderer plays by itself (`opacity`, `transform`, colours), does no
+/// work in a frame that changed nothing. A motion starts at whatever the document's clock
+/// says when the change that starts it is laid out, which can be long after the last
+/// frame the clock saw. The first frame after the start is therefore tied to that moment,
+/// and every later frame moves the clock by the time that passed since it: the motion
+/// begins at the frame after the change, from its start value, and never jumps ahead by
+/// the time the page spent idle.
+#[derive(Default)]
+struct MotionClock {
+    /// A frame time and the document time it stands for, from the first frame of the
+    /// motion running now. `None` while nothing runs.
+    anchor: Option<(u64, f64)>,
+}
+
+impl MotionClock {
+    /// Moves the document's clock to the frame's time, when a motion the Host has to tick
+    /// is running and the render has a frame time.
+    fn advance(&mut self, dom: &mut HtmlDom, frame_time_nanos: Option<u64>) {
+        let Some(nanos) = frame_time_nanos else {
+            return;
+        };
+        if !dom.needs_frames() {
+            self.anchor = None;
+            return;
+        }
+        let (at, seconds) = *self.anchor.get_or_insert((nanos, dom.time()));
+        let elapsed = nanos.saturating_sub(at) as f64 / 1e9;
+        let now = seconds + elapsed;
+        // The clock only moves forward, even if the renderer's frame times do not.
+        if now > dom.time() {
+            dom.set_time(now);
+        }
+    }
+
+    /// Forgets the anchor once nothing runs, so the next motion is tied to its own start.
+    fn settle(&mut self, dom: &HtmlDom) {
+        if !dom.needs_frames() {
+            self.anchor = None;
+        }
+    }
+}
 
 /// The factor the page is drawn at: what the renderer reported, kept to a number a page can
 /// be laid out at. One before the renderer has said anything.
@@ -169,10 +233,24 @@ pub struct HtmlRuntime {
     /// Whether `env(titlebar-area-*)` follows the window's reports. It does for a
     /// whole-screen page whose configuration names no title bar area of its own.
     titlebar_follows_window: bool,
-    /// Nodes currently composing with an IME.
-    composing: HashSet<NodeId>,
-    /// Text waiting to be delivered as a `paste` event to the focused element.
-    pending_pastes: Rc<RefCell<Vec<(NodeId, String)>>>,
+    /// Fields composing with an IME, each with the text it held when the composition
+    /// started, so the composed part can be told apart from the text around it.
+    composing: HashMap<NodeId, String>,
+    /// Clipboard text waiting to be delivered as a `paste` event.
+    pending_pastes: Rc<RefCell<Vec<PendingPaste>>>,
+    /// The clock the page's layout motions run on, which follows the renderer's frames.
+    clock: MotionClock,
+}
+
+/// A clipboard read a paste shortcut asked for, answered and waiting for the page.
+struct PendingPaste {
+    /// The element the shortcut was pressed in.
+    node: NodeId,
+    text: String,
+    /// Whether the shortcut was pressed in a native field. The field pastes the text
+    /// itself, at its caret, and reports the result as its new text, so the page only
+    /// hears the `paste` event and inserts nothing.
+    into_field: bool,
 }
 
 impl HtmlRuntime {
@@ -191,7 +269,7 @@ impl HtmlRuntime {
         let token = compose_rust::window::next_node_token();
         bridge.observe_island(token);
         let follows = config.titlebar_area.is_none();
-        let mut runtime = Self::with_bridge(app, config, bridge);
+        let mut runtime = Self::with_bridge(app, config, bridge, None);
         runtime.titlebar_follows_window = follows;
         runtime.island_size = Some(compose_rust::window::subscribe_node(
             token,
@@ -209,13 +287,19 @@ impl HtmlRuntime {
         config: HtmlConfig,
         first_node: u32,
         first_handler: u64,
+        window: Option<crate::dioxus_view::TreeWindow>,
     ) -> Self {
         let mut bridge = PlanBridge::with_id_bases(first_node, first_handler);
         bridge.size_scroll_to_viewport();
-        Self::with_bridge(app, config, bridge)
+        Self::with_bridge(app, config, bridge, window)
     }
 
-    fn with_bridge(app: fn() -> Element, config: HtmlConfig, bridge: PlanBridge) -> Self {
+    fn with_bridge(
+        app: fn() -> Element,
+        config: HtmlConfig,
+        bridge: PlanBridge,
+        window: Option<crate::dioxus_view::TreeWindow>,
+    ) -> Self {
         let configured_scheme = config.color_scheme;
         let configured_reduced_motion = config.reduced_motion;
         let moments: Rc<RefCell<Vec<AnimationMoment>>> = Rc::default();
@@ -243,7 +327,7 @@ impl HtmlRuntime {
             renderer_focused: None,
             configured_scheme,
             configured_reduced_motion,
-            dom: HtmlDom::with_config(app, config),
+            dom: HtmlDom::with_config_in(app, config, window),
             bridge,
             batch: Batch::new(),
             typed: HashMap::new(),
@@ -255,14 +339,22 @@ impl HtmlRuntime {
             content_size: None,
             scroll,
             titlebar_follows_window: false,
-            composing: HashSet::new(),
+            composing: HashMap::new(),
             pending_pastes: Rc::default(),
+            clock: MotionClock::default(),
         }
     }
 
     /// The document the application renders into.
     pub fn dom(&self) -> &HtmlDom {
         &self.dom
+    }
+
+    /// Builds every display list and plan from nothing when `on` is false. See
+    /// [`HtmlDom::set_incremental_paint`]. Only with the `frame-phases` feature.
+    #[cfg(feature = "frame-phases")]
+    pub fn set_incremental_paint(&mut self, on: bool) {
+        self.dom.set_incremental_paint(on);
     }
 
     /// The viewport the page is laid out in, in CSS pixels: the area the window draws it in.
@@ -318,9 +410,14 @@ impl HtmlRuntime {
         for place in crate::html_widget::refresh(self.owner, viewport.0) {
             self.dom.mark_node_style_dirty(place);
         }
-        if let Some(plan) = self.plan_at(viewport) {
-            self.bridge
-                .apply(plan, viewport, &self.dom, &mut self.batch);
+        if let Some(unchanged) = self.plan_at(viewport) {
+            Self::apply_plan(
+                &mut self.dom,
+                &mut self.bridge,
+                unchanged,
+                viewport,
+                &mut self.batch,
+            );
         }
         self.scroll
             .write(&mut self.dom, &self.bridge, &mut self.batch);
@@ -346,8 +443,33 @@ impl HtmlRuntime {
         );
     }
 
-    /// Lays the document out in `viewport`, in dp, and returns what to draw.
-    fn plan_at(&mut self, viewport: (f32, f32)) -> Option<crate::html::Plan> {
+    /// Writes into `batch` what turns the renderer's tree into the plan the document made
+    /// last. The bridge reads the plan where the document keeps it, and is told what changed
+    /// from the plan it drew last when the document made the one from the other, so it
+    /// compares no plans itself.
+    fn apply_plan(
+        dom: &mut HtmlDom,
+        bridge: &mut PlanBridge,
+        unchanged: bool,
+        viewport: (f32, f32),
+        batch: &mut Batch,
+    ) {
+        let _span = frame_phase!(BridgeApply);
+        let revision = dom.layout_revision();
+        let changes = bridge
+            .applied_revision()
+            .and_then(|from| dom.take_plan_changes(from, revision));
+        let dom = &*dom;
+        let Some(plan) = dom.last_plan() else {
+            return;
+        };
+        bridge.apply_lent(plan, unchanged, changes, viewport, dom, batch);
+    }
+
+    /// Lays the document out in `viewport`, in dp, and plans what to draw. `Some(true)` when
+    /// the plan is the one drawn last, `Some(false)` for a new one, `None` when there is
+    /// nothing to write.
+    fn plan_at(&mut self, viewport: (f32, f32)) -> Option<bool> {
         // A media query that asks for the scheme is answered with the theme's, so a page
         // switched to dark with the rest of the application is restyled with it.
         let scheme = match compose_rust::theme::current_theme().color_scheme {
@@ -391,6 +513,11 @@ impl HtmlRuntime {
         self.dom.set_zoom(zoom);
         self.bridge.set_zoom(zoom);
         self.dom.layout(viewport.0, viewport.1, zoom);
+        #[cfg(feature = "frame-phases")]
+        crate::frame_phases::count(
+            crate::frame_phases::Counter::EntriesBuilt,
+            self.dom.display_list_stats().entries_built,
+        );
         let rev_key = (
             self.dom.layout_revision(),
             viewport.0.to_bits(),
@@ -401,7 +528,16 @@ impl HtmlRuntime {
             return None;
         }
         self.applied_revision = Some(rev_key);
-        self.dom.plan(&mut LiteralColours)
+        let _span = frame_phase!(Plan);
+        let unchanged = self.dom.make_plan(&mut LiteralColours);
+        #[cfg(feature = "frame-phases")]
+        if unchanged == Some(false) {
+            crate::frame_phases::count(
+                crate::frame_phases::Counter::PlanNodesPlaced,
+                self.dom.plan_stats().slots_placed,
+            );
+        }
+        unchanged
     }
 
     /// Runs the page's pending work when `run_dom` says so, lays it out in `viewport` and
@@ -416,9 +552,13 @@ impl HtmlRuntime {
     ) -> Option<u32> {
         let _owner = crate::html_widget::OwnerScope::enter(self.owner);
         if run_dom {
+            self.clock.advance(&mut self.dom, frame_time());
             self.deliver_moments();
             self.deliver_pastes();
-            self.dom.render();
+            {
+                let _span = frame_phase!(VirtualDom);
+                self.dom.render();
+            }
             self.prune_removed_nodes();
         }
         let first = self.bridge.root_node().is_none();
@@ -427,8 +567,8 @@ impl HtmlRuntime {
         for place in crate::html_widget::refresh(self.owner, viewport.0) {
             self.dom.mark_node_style_dirty(place);
         }
-        if let Some(plan) = self.plan_at(viewport) {
-            self.bridge.apply(plan, viewport, &self.dom, batch);
+        if let Some(unchanged) = self.plan_at(viewport) {
+            Self::apply_plan(&mut self.dom, &mut self.bridge, unchanged, viewport, batch);
         }
         self.scroll.write(&mut self.dom, &self.bridge, batch);
         Self::sync_focus(
@@ -455,6 +595,7 @@ impl HtmlRuntime {
             &|node| bridge.node_id(PlanKey::Node(node)),
             batch,
         );
+        self.clock.settle(&self.dom);
         if first { self.bridge.root_node() } else { None }
     }
 
@@ -568,8 +709,8 @@ impl HtmlRuntime {
     /// The field `node` lost the focus: `change` if its text changed, then `blur`, in the
     /// order a browser sends them.
     fn deliver_blur(&mut self, node: NodeId) {
-        if self.composing.remove(&node) {
-            let data = self.typed.get(&node).cloned().unwrap_or_default();
+        if let Some(base) = self.composing.remove(&node) {
+            let data = self.composed_text(node, &base);
             self.dom.composition_end(node, &data);
         }
         self.deliver_change(node);
@@ -588,10 +729,16 @@ impl HtmlRuntime {
         }
         self.typed.insert(node, text.to_owned());
         self.edited.insert(node);
-        if self.composing.contains(&node) {
-            self.dom.composition_update(node, text);
+        if let Some(base) = self.composing.get(&node) {
+            let data = composed_part(base, text).to_owned();
+            self.dom.composition_update(node, &data);
         }
         self.dom.input(node, text);
+    }
+
+    /// What the IME has composed in `node` since its composition started from `base`.
+    fn composed_text(&self, node: NodeId, base: &str) -> String {
+        composed_part(base, &self.dom.field_text(node)).to_owned()
     }
 
     /// The user is done with a field: `change`, if its text changed since the last one.
@@ -606,8 +753,12 @@ impl HtmlRuntime {
     /// Delivers pending clipboard paste events to their target DOM elements.
     fn deliver_pastes(&mut self) {
         let pastes = self.pending_pastes.borrow_mut().split_off(0);
-        for (node, text) in pastes {
-            self.dom.paste(node, &text);
+        for paste in pastes {
+            if paste.into_field {
+                self.dom.paste_event(paste.node, &paste.text);
+            } else {
+                self.dom.paste(paste.node, &paste.text);
+            }
         }
     }
 
@@ -623,7 +774,7 @@ impl HtmlRuntime {
             self.composing.remove(&node);
             self.pending_pastes
                 .borrow_mut()
-                .retain(|(id, _)| *id != node);
+                .retain(|paste| paste.node != node);
         }
     }
 
@@ -648,38 +799,9 @@ impl HtmlRuntime {
     }
 }
 
-impl Runtime for HtmlRuntime {
-    fn batch(&self) -> &Batch {
-        &self.batch
-    }
-
-    fn batch_mut(&mut self) -> &mut Batch {
-        &mut self.batch
-    }
-
-    /// The island box is the one node a whole-screen page asks to have measured, so its
-    /// size reaches [`compose_rust::window::node_size`] and the page is laid out again.
-    fn size_token(&self, node_id: u32) -> Option<u32> {
-        let subscription = self.island_size.as_ref()?;
-        (self.bridge.island_node() == Some(node_id)).then_some(subscription.token())
-    }
-
-    fn rebuild(&mut self) {
-        self.draw();
-        self.deliver_host_moments();
-    }
-
-    fn render(&mut self, _frame_time_nanos: Option<u64>) {
-        let _owner = crate::html_widget::OwnerScope::enter(self.owner);
-        self.deliver_moments();
-        self.deliver_pastes();
-        self.dom.render();
-        self.prune_removed_nodes();
-        self.draw();
-        self.deliver_host_moments();
-    }
-
-    fn handle_event(&mut self, event: &HostEvent<'_>) -> Result<i64, ProtocolError> {
+impl HtmlRuntime {
+    /// What `Runtime::handle_event` does, apart from timing it.
+    fn dispatch_event(&mut self, event: &HostEvent<'_>) -> Result<i64, ProtocolError> {
         // A widget answers for itself and does not consume a click, so the renderer offers
         // it to the clickable box around the widget, which arrives here as an ordinary
         // click on the page.
@@ -734,7 +856,8 @@ impl Runtime for HtmlRuntime {
                 },
             ) => {
                 let modifiers = wire_modifiers(*shift_key, *ctrl_key, *alt_key, *meta_key);
-                let is_composing = self.composing.contains(&node);
+                let is_composing =
+                    self.composing.contains_key(&node) || self.dom.text_input_composing().is_some();
                 let input = wire_key_input(*key, modifiers, *repeat, *code, text, is_composing);
                 let dom_code = input.code;
                 let from_field = kind == BridgeEvent::FieldKeyDown;
@@ -742,40 +865,43 @@ impl Runtime for HtmlRuntime {
                     self.deliver_focus(node);
                 }
                 let prevented = self.dom.key_down_input(Some(node), &input);
-                if !prevented {
-                    let is_mac = cfg!(target_os = "macos");
-                    let cmd_ctrl = if is_mac {
-                        *meta_key && !*ctrl_key
-                    } else {
-                        *ctrl_key && !*meta_key
-                    };
-                    if cmd_ctrl && !*alt_key {
-                        let is_v = text.eq_ignore_ascii_case("v") || matches!(dom_code, Code::KeyV);
-                        let is_c = text.eq_ignore_ascii_case("c") || matches!(dom_code, Code::KeyC);
-                        let is_x = text.eq_ignore_ascii_case("x") || matches!(dom_code, Code::KeyX);
-                        if is_v {
-                            let target = self.focused.unwrap_or(node);
-                            let pending = self.pending_pastes.clone();
-                            compose_rust::clipboard::read_text(move |result| {
-                                if let Ok(Some(clip_text)) = result {
-                                    pending.borrow_mut().push((target, clip_text));
-                                }
-                            });
-                        } else if is_c {
-                            let target = self.focused.unwrap_or(node);
-                            self.dom.copy(target);
-                        } else if is_x {
-                            let target = self.focused.unwrap_or(node);
-                            self.dom.cut(target);
-                        }
+                if !prevented
+                    && !is_composing
+                    && shortcut_modifier(*ctrl_key, *meta_key)
+                    && !*alt_key
+                {
+                    let is_v = text.eq_ignore_ascii_case("v") || matches!(dom_code, Code::KeyV);
+                    let is_c = text.eq_ignore_ascii_case("c") || matches!(dom_code, Code::KeyC);
+                    let is_x = text.eq_ignore_ascii_case("x") || matches!(dom_code, Code::KeyX);
+                    if is_v {
+                        let target = self.focused.unwrap_or(node);
+                        let pending = self.pending_pastes.clone();
+                        compose_rust::clipboard::read_text(move |result| {
+                            if let Ok(Some(text)) = result {
+                                pending.borrow_mut().push(PendingPaste {
+                                    node: target,
+                                    text,
+                                    into_field: from_field,
+                                });
+                            }
+                        });
+                    } else if is_c {
+                        let target = self.focused.unwrap_or(node);
+                        self.dom.copy(target);
+                    } else if is_x {
+                        let target = self.focused.unwrap_or(node);
+                        self.dom.cut(target);
                     }
                 }
                 self.deliver_pastes();
                 // In a field, a key nobody prevented goes on to the field: Enter submits
                 // or starts a line. From a box, the key has been offered to the element
                 // and, by bubbling, to every element around it, so the boxes around this
-                // one must not offer it again.
-                return Ok(i64::from(prevented || !from_field));
+                // one must not offer it again. A box the renderer runs an input method on
+                // is like a field: a key nobody prevented goes on to the input method,
+                // and one the page prevented does not, so no character arrives twice.
+                let goes_on = from_field || self.bridge.runs_input_method(node);
+                return Ok(i64::from(prevented || !goes_on));
             }
             (
                 kind @ (BridgeEvent::KeyUp | BridgeEvent::FieldKeyUp),
@@ -791,7 +917,8 @@ impl Runtime for HtmlRuntime {
                 },
             ) => {
                 let modifiers = wire_modifiers(*shift_key, *ctrl_key, *alt_key, *meta_key);
-                let is_composing = self.composing.contains(&node);
+                let is_composing =
+                    self.composing.contains_key(&node) || self.dom.text_input_composing().is_some();
                 let input = wire_key_input(*key, modifiers, *repeat, *code, text, is_composing);
                 let from_field = kind == BridgeEvent::FieldKeyUp;
                 let prevented = self.dom.key_up_input(Some(node), &input);
@@ -880,14 +1007,27 @@ impl Runtime for HtmlRuntime {
             }
             (BridgeEvent::CompositionChange, EventPayload::CompositionChanged { composing }) => {
                 if *composing {
-                    if self.composing.insert(node) {
-                        let data = self.typed.get(&node).cloned().unwrap_or_default();
-                        self.dom.composition_start(node, &data);
+                    if !self.composing.contains_key(&node) {
+                        let base = self.dom.field_text(node);
+                        self.composing.insert(node, base);
+                        // A browser's `compositionstart` carries the selected text the
+                        // composition replaces. The field keeps its selection to itself, so
+                        // the composition starts from nothing here.
+                        self.dom.composition_start(node, "");
                     }
-                } else if self.composing.remove(&node) {
-                    let data = self.typed.get(&node).cloned().unwrap_or_default();
+                } else if let Some(base) = self.composing.remove(&node) {
+                    let data = self.composed_text(node, &base);
                     self.dom.composition_end(node, &data);
                 }
+            }
+            (BridgeEvent::TextInput, payload) => {
+                let Some((phase, text)) = text_input_report(payload) else {
+                    return Err(ProtocolError::InvalidValueKind(0));
+                };
+                let Some(phase) = TextInputPhase::from_wire(phase) else {
+                    return Err(ProtocolError::InvalidValueKind(0));
+                };
+                self.dom.text_input(node, phase, text);
             }
             (BridgeEvent::Toggle, EventPayload::ValueChanged(value)) => {
                 self.dom.check(node, *value != 0.0);
@@ -903,13 +1043,71 @@ impl Runtime for HtmlRuntime {
         }
         Ok(0)
     }
+}
+
+impl Runtime for HtmlRuntime {
+    fn batch(&self) -> &Batch {
+        &self.batch
+    }
+
+    fn batch_mut(&mut self) -> &mut Batch {
+        &mut self.batch
+    }
+
+    /// The island box is the one node a whole-screen page asks to have measured, so its
+    /// size reaches [`compose_rust::window::node_size`] and the page is laid out again.
+    fn size_token(&self, node_id: u32) -> Option<u32> {
+        let subscription = self.island_size.as_ref()?;
+        (self.bridge.island_node() == Some(node_id)).then_some(subscription.token())
+    }
+
+    fn rebuild(&mut self) {
+        self.draw();
+        self.deliver_host_moments();
+    }
+
+    fn render(&mut self, frame_time_nanos: Option<u64>) {
+        let _call = frame_call!(Render);
+        let _owner = crate::html_widget::OwnerScope::enter(self.owner);
+        set_frame_time(frame_time_nanos);
+        self.clock.advance(&mut self.dom, frame_time_nanos);
+        self.deliver_moments();
+        self.deliver_pastes();
+        {
+            let _span = frame_phase!(VirtualDom);
+            self.dom.render();
+        }
+        self.prune_removed_nodes();
+        self.draw();
+        self.deliver_host_moments();
+        self.clock.settle(&self.dom);
+        set_frame_time(None);
+    }
+
+    fn handle_event(&mut self, event: &HostEvent<'_>) -> Result<i64, ProtocolError> {
+        let _call = frame_call!(Event);
+        let result = {
+            let _span = frame_phase!(EventHandler);
+            self.dispatch_event(event)
+        };
+        frame_event_failed!(result);
+        result
+    }
 
     fn poll_work(&mut self, context: &mut Context<'_>) -> Poll<()> {
+        let _call = frame_call!(Poll);
+        // The Host closes the batch after this call, and this is the last place the frame
+        // can see it.
+        frame_probe_batch!(&mut self.batch);
+        let _span = frame_phase!(PollWork);
         // A pointer that moved `:hover` or `:active` changed no signal, but the page has to
         // be restyled, so it asks for a frame as a handler's write does.
         let restyled = self.dom.take_pointer_restyle();
         // Text measured before the renderer could answer is measured again next frame.
         let relayout = self.dom.wants_relayout();
+        // A motion that changes layout is drawn by the Host, a frame at a time, so the
+        // next frame is asked for as long as one runs. Nothing is asked for once it ends.
+        let moving = self.dom.needs_frames();
         let future = self.dom.virtual_dom_mut().wait_for_work();
         let mut future = pin!(future);
         let outer = future.as_mut().poll(context);
@@ -927,6 +1125,9 @@ impl Runtime for HtmlRuntime {
         if !self.pending_pastes.borrow().is_empty() {
             return Poll::Ready(());
         }
+        if moving {
+            return Poll::Ready(());
+        }
         outer
     }
 
@@ -937,6 +1138,42 @@ impl Runtime for HtmlRuntime {
     }
 }
 
+/// Whether the modifiers held are the ones the platform's clipboard shortcuts use:
+/// Command on Apple systems, Control elsewhere, alone either way.
+///
+/// A page built for the web runs on every system in one binary and cannot tell at compile
+/// time which one it is on, so there either key alone counts: a browser on macOS sends
+/// Command V, one on Windows or Linux sends Control V, and neither hands the page the
+/// other combination for a paste.
+fn shortcut_modifier(ctrl_key: bool, meta_key: bool) -> bool {
+    if cfg!(target_arch = "wasm32") {
+        ctrl_key != meta_key
+    } else if cfg!(any(target_os = "macos", target_os = "ios")) {
+        meta_key && !ctrl_key
+    } else {
+        ctrl_key && !meta_key
+    }
+}
+
+/// The part of `text` an IME composed into a field that held `base` when the composition
+/// started: what is left once the text both share at the start and at the end is taken
+/// away. Composing types at one place, so the rest of the field is the same on both sides.
+fn composed_part<'a>(base: &str, text: &'a str) -> &'a str {
+    let prefix = base
+        .char_indices()
+        .zip(text.char_indices())
+        .find(|((_, a), (_, b))| a != b)
+        .map_or(base.len().min(text.len()), |((at, _), _)| at);
+    let suffix = base[prefix..]
+        .chars()
+        .rev()
+        .zip(text[prefix..].chars().rev())
+        .take_while(|(a, b)| a == b)
+        .map(|(a, _)| a.len_utf8())
+        .sum::<usize>();
+    &text[prefix..text.len() - suffix]
+}
+
 fn wire_modifiers(shift_key: bool, ctrl_key: bool, alt_key: bool, meta_key: bool) -> Modifiers {
     let mut modifiers = Modifiers::empty();
     modifiers.set(Modifiers::SHIFT, shift_key);
@@ -944,6 +1181,17 @@ fn wire_modifiers(shift_key: bool, ctrl_key: bool, alt_key: bool, meta_key: bool
     modifiers.set(Modifiers::ALT, alt_key);
     modifiers.set(Modifiers::META, meta_key);
     modifiers
+}
+
+/// The phase number and the text of a report from the input method running on a focusable
+/// box: 0 a composition started, 1 the composing string changed, 2 it was committed or
+/// cancelled, 3 text was committed without a composition. `None` for any other payload.
+///
+/// The pinned renderer sends no such report yet, since it runs no input method on a box,
+/// so every payload is `None`. Once it does, this reads `EventPayload::TextInput`.
+fn text_input_report<'a>(payload: &EventPayload<'a>) -> Option<(u32, &'a str)> {
+    let _ = payload;
+    None
 }
 
 /// Converts a wire key event payload into a DOM [`KeyInput`], resolving the W3C `Code`

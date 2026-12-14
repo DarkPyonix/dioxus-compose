@@ -128,6 +128,14 @@ pub(crate) fn resolve_current_window() -> u32 {
         .as_ref()
         .and_then(|rt| rt.try_current_scope_id())
     {
+        // A Dioxus tree inside a compose-rust composition sits in one window, which its
+        // root provides. Its scope ids are its own and would collide with another tree's
+        // in the map below, so it never reaches it.
+        if let Some(crate::dioxus_view::TreeWindow(window)) =
+            dioxus_core::try_consume_context::<crate::dioxus_view::TreeWindow>()
+        {
+            return window;
+        }
         if let Some(known) = SCOPE_WINDOWS.with_borrow(|map| map.get(&scope).copied()) {
             return known;
         }
@@ -626,6 +634,12 @@ pub(crate) enum EditorRequest {
         token: u32,
         document: compose_rust::rich_text::RichDocument,
     },
+    /// What a media handle asks of its player: play, pause, or a move in milliseconds.
+    Media {
+        token: u32,
+        op: compose_rust::schema::MediaOp,
+        position_ms: i64,
+    },
 }
 
 /// The callback a position query waits with, taken out once when the query is written.
@@ -646,7 +660,8 @@ impl EditorRequest {
             | Self::SetSelections { token, .. }
             | Self::InsertSnippet { token, .. }
             | Self::FormatText { token, .. }
-            | Self::SetRichText { token, .. } => *token,
+            | Self::SetRichText { token, .. }
+            | Self::Media { token, .. } => *token,
         }
     }
 }
@@ -957,6 +972,114 @@ impl RichTextHandle {
         let mut signal = self.document;
         dioxus_signals::WritableExt::set(&mut signal, document);
     }
+}
+
+/// A media player's transport, and what it last reported: [`use_media`] makes one and a
+/// `VideoPlayer` or an `AudioPlayer` takes it as its `handle`.
+///
+/// What it asks goes to the player that carries it with the batch the current call
+/// produces; a handle no player carries asks nothing. The state, the position and the
+/// length are kept here as signals, so a component that reads them draws again when the
+/// player reports. The position moves at the player's `position_interval`.
+#[derive(Clone, Copy, PartialEq)]
+pub struct MediaHandle {
+    token: u32,
+    state: dioxus_signals::Signal<compose_rust::schema::MediaState>,
+    position: dioxus_signals::Signal<std::time::Duration>,
+    duration: dioxus_signals::Signal<Option<std::time::Duration>>,
+}
+
+impl std::fmt::Debug for MediaHandle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MediaHandle")
+            .field("token", &self.token)
+            .finish_non_exhaustive()
+    }
+}
+
+impl MediaHandle {
+    pub(crate) fn token(self) -> u32 {
+        self.token
+    }
+
+    pub fn play(&self) {
+        self.ask(compose_rust::schema::MediaOp::Play, 0);
+    }
+
+    pub fn pause(&self) {
+        self.ask(compose_rust::schema::MediaOp::Pause, 0);
+    }
+
+    /// Moves to `position` from the start.
+    pub fn seek(&self, position: std::time::Duration) {
+        self.ask(compose_rust::schema::MediaOp::Seek, media_millis(position));
+    }
+
+    /// Moves forward by `amount` from where the player is.
+    pub fn seek_by(&self, amount: std::time::Duration) {
+        self.ask(compose_rust::schema::MediaOp::SeekBy, media_millis(amount));
+    }
+
+    /// Moves back by `amount` from where the player is.
+    pub fn seek_back(&self, amount: std::time::Duration) {
+        self.ask(
+            compose_rust::schema::MediaOp::SeekBy,
+            media_millis(amount).saturating_neg(),
+        );
+    }
+
+    /// What the player last said it is doing. `Loading` until it has said anything.
+    pub fn state(&self) -> compose_rust::schema::MediaState {
+        dioxus_signals::ReadableExt::cloned(&self.state)
+    }
+
+    /// Where the player last said it is.
+    pub fn position(&self) -> std::time::Duration {
+        dioxus_signals::ReadableExt::cloned(&self.position)
+    }
+
+    /// How long the source is, once the player knows. A live stream has no length.
+    pub fn duration(&self) -> Option<std::time::Duration> {
+        dioxus_signals::ReadableExt::cloned(&self.duration)
+    }
+
+    fn ask(&self, op: compose_rust::schema::MediaOp, position_ms: i64) {
+        EDITS.with_borrow_mut(|edits| {
+            edits.push(EditorRequest::Media {
+                token: self.token,
+                op,
+                position_ms,
+            });
+        });
+    }
+
+    /// Keeps what the player reported.
+    pub(crate) fn read(&self, report: &compose_rust::ui::MediaEvent) {
+        let (mut state, mut position, mut duration) = (self.state, self.position, self.duration);
+        dioxus_signals::WritableExt::set(&mut state, report.state());
+        dioxus_signals::WritableExt::set(&mut position, report.position());
+        dioxus_signals::WritableExt::set(&mut duration, report.duration());
+    }
+
+    /// The player failed: its state is `Error` from here on.
+    pub(crate) fn failed(&self) {
+        let mut state = self.state;
+        dioxus_signals::WritableExt::set(&mut state, compose_rust::schema::MediaState::Error);
+    }
+}
+
+fn media_millis(duration: std::time::Duration) -> i64 {
+    i64::try_from(duration.as_millis()).unwrap_or(i64::MAX)
+}
+
+/// A handle to the media player this component draws, the same one on every render.
+pub fn use_media() -> MediaHandle {
+    dioxus_core::use_hook(|| MediaHandle {
+        token: CodeEditorHandle::new().token(),
+        state: dioxus_signals::Signal::new(compose_rust::schema::MediaState::Loading),
+        position: dioxus_signals::Signal::new(std::time::Duration::ZERO),
+        duration: dioxus_signals::Signal::new(None),
+    })
 }
 
 /// A rich text handle for the field this component draws, the same one on every render.

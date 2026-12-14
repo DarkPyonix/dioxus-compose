@@ -163,16 +163,29 @@ impl Runtime for DioxusRuntime {
         self.finalize_frame();
     }
 
-    fn render(&mut self, _frame_time_nanos: Option<u64>) {
-        self.dom.render_immediate(&mut self.renderer);
+    fn render(&mut self, frame_time_nanos: Option<u64>) {
+        let _call = frame_call!(Render);
+        // The HTML pages this tree holds run their layout motions on the frame's time.
+        crate::html::set_frame_time(frame_time_nanos);
+        {
+            let _span = frame_phase!(VirtualDom);
+            self.dom.render_immediate(&mut self.renderer);
+        }
         self.finalize_frame();
+        crate::html::set_frame_time(None);
     }
 
     fn handle_event(&mut self, event: &HostEvent<'_>) -> Result<i64, ProtocolError> {
-        if let Some(result) = crate::html_view::route_event(event) {
-            return result;
-        }
-        deliver_event(&mut self.dom, &self.renderer, event)
+        let _call = frame_call!(Event);
+        let result = {
+            let _span = frame_phase!(EventHandler);
+            match crate::html_view::route_event(event) {
+                Some(result) => result,
+                None => deliver_event(&mut self.dom, &self.renderer, event),
+            }
+        };
+        frame_event_failed!(result);
+        result
     }
 
     fn size_token(&self, node_id: u32) -> Option<u32> {
@@ -184,6 +197,11 @@ impl Runtime for DioxusRuntime {
     }
 
     fn poll_work(&mut self, context: &mut Context<'_>) -> Poll<()> {
+        let _call = frame_call!(Poll);
+        // The Host closes the batch after this call, and this is the last place the frame
+        // can see it.
+        frame_probe_batch!(self.renderer.batch_mut());
+        let _span = frame_phase!(PollWork);
         let future = self.dom.wait_for_work();
         let mut future = pin!(future);
         let outer = future.as_mut().poll(context);
@@ -239,6 +257,10 @@ pub(crate) fn deliver_event(
     let mut key_event = None;
     let mut pointer_event = None;
     let mut back_request = None;
+    let mut paste_request = None;
+    let mut nested_scroll = None;
+    #[cfg(feature = "webview")]
+    let mut web_navigation = None;
     // A press on a link run arrives as a click on the handler the run was given, and
     // reaches the `Text`'s link listener with the value the application named it by.
     let link = renderer.link_value(event.handler_id);
@@ -312,6 +334,66 @@ pub(crate) fn deliver_event(
             pointer_event = Some(value.clone());
             Event::new(Rc::new(value), true).into_any()
         }
+        // What a web view reports, to the listener for that report on its node. The
+        // listener takes the report out, so a request's responder has one owner. A
+        // navigation about to start answers with whether the application consumed it.
+        #[cfg(feature = "webview")]
+        EventPayload::WebText { .. } | EventPayload::WebResourceRequest { .. } => {
+            if !name.trim_start_matches("on").starts_with("web") {
+                return Err(ProtocolError::InvalidValueKind(0));
+            }
+            let Some(value) =
+                compose_rust::web_view::WebEvent::from_payload(node_id, &event.payload)
+            else {
+                return Err(ProtocolError::InvalidValueKind(0));
+            };
+            if let compose_rust::web_view::WebEvent::Navigation(navigation) = &value {
+                web_navigation = Some(navigation.clone());
+            }
+            Event::new(Rc::new(crate::WebReport::new(value)), false).into_any()
+        }
+        // What a media player says of itself: a change of state, or where it is while it
+        // plays. Both go to the one handler, which can tell them apart.
+        ref payload @ (EventPayload::MediaStateChanged { .. } | EventPayload::MediaPosition { .. }) => {
+            let report = compose_rust::ui::MediaEvent::from_payload(payload)
+                .ok_or(ProtocolError::InvalidValueKind(0))?;
+            Event::new(Rc::new(report), false).into_any()
+        }
+        ref payload @ EventPayload::MediaError { .. } => {
+            let failure = compose_rust::ui::MediaFailure::from_payload(payload)
+                .ok_or(ProtocolError::InvalidValueKind(0))?;
+            Event::new(Rc::new(failure), false).into_any()
+        }
+        // Text from the input method, for a container that draws its own. What is being
+        // composed stays the Renderer's; the handler is told and sends nothing back.
+        EventPayload::TextInput { phase, text } => {
+            let Some(phase) = compose_rust::TextInputPhase::from_wire(phase) else {
+                return Err(ProtocolError::InvalidValueKind(0));
+            };
+            Event::new(Rc::new(compose_rust::TextInput::new(phase, text)), false).into_any()
+        }
+        // One step of a scroll inside the node. It is that node's own report, so it does
+        // not bubble: an ancestor that subscribed is sent its own. What the handler took
+        // is the call's result.
+        EventPayload::NestedScroll {
+            phase,
+            source,
+            pointer_type,
+            available_x,
+            available_y,
+            consumed_x,
+            consumed_y,
+        } => {
+            let value = compose_rust::NestedScroll::new(
+                phase,
+                source,
+                pointer_type,
+                (available_x, available_y),
+                (consumed_x, consumed_y),
+            );
+            nested_scroll = Some(value.clone());
+            Event::new(Rc::new(value), false).into_any()
+        }
         // A pointer over a code editor, with the character under it. Consuming a press keeps
         // the caret where it was, so the result goes back as a pointer handler's does.
         EventPayload::CodePointer { .. } => {
@@ -329,7 +411,9 @@ pub(crate) fn deliver_event(
             };
             Event::new(Rc::new(value), false).into_any()
         }
-        EventPayload::FilesEntered => Event::new(Rc::new(()), true).into_any(),
+        EventPayload::FilesEntered | EventPayload::FilesLeft => {
+            Event::new(Rc::new(()), true).into_any()
+        }
         EventPayload::FilesDropped(paths) => {
             Event::new(Rc::new(FileDrop::new(paths)), true).into_any()
         }
@@ -376,11 +460,16 @@ pub(crate) fn deliver_event(
             line,
             column,
             phase,
+            modifiers,
+            x_dp,
+            y_dp,
         } => Event::new(
             Rc::new(CodeHover {
                 decoration: (decoration != 0).then_some(decoration),
                 position: Position::new(line, column),
                 phase,
+                modifiers: compose_rust::Modifiers::from_bits(modifiers),
+                pointer: (x_dp, y_dp),
             }),
             true,
         )
@@ -512,6 +601,22 @@ pub(crate) fn deliver_event(
         // each container out that has a handler in turn, and stops at the one whose handler
         // consumed it, so the request does not bubble here and whether it was consumed is
         // the call's result, as a previewed key's is.
+        // A paste a text field is about to make, put to its handler first. It is that
+        // field's own, so it does not bubble, and whether the handler consumed it is the
+        // call's result: consumed, the field inserts nothing.
+        EventPayload::PasteRequested { status, len, text } => {
+            let value = match status {
+                compose_rust::clipboard::read_status::TEXT => compose_rust::PasteRequest::new(text),
+                compose_rust::clipboard::read_status::TOO_LONG => {
+                    compose_rust::PasteRequest::too_long(len as usize)
+                }
+                // A paste is asked about only when there is text, so any other word is a
+                // newer or a broken Renderer, and a guess could insert what nobody saw.
+                _ => return Err(ProtocolError::InvalidValueKind(0)),
+            };
+            paste_request = Some(value.clone());
+            Event::new(Rc::new(value), false).into_any()
+        }
         EventPayload::BackRequested { source } => {
             let value = crate::BackRequest::new(source);
             back_request = Some(value.clone());
@@ -644,11 +749,27 @@ pub(crate) fn deliver_event(
     let _window_guard = crate::hooks::ActiveWindowGuard::enter(renderer.window_of(node_id));
     let name = if selections { "selectionschange" } else { name };
     dom.runtime().handle_event(name, event_data, element);
+    // A nested scroll step answers with how much was taken, not with whether it was.
+    if let Some(step) = nested_scroll {
+        return Ok(nested_scroll_answer(step.consumed()));
+    }
+    #[cfg(feature = "webview")]
+    if let Some(navigation) = web_navigation {
+        return Ok(i64::from(navigation.consumed()));
+    }
     Ok(i64::from(
         key_event.is_some_and(|event| event.consumed())
             || pointer_event.is_some_and(|event| event.consumed())
-            || back_request.is_some_and(|request| request.consumed()),
+            || back_request.is_some_and(|request| request.consumed())
+            || paste_request.is_some_and(|request| request.consumed()),
     ))
+}
+
+/// What a nested scroll handler took, as the one `i64` an event answers with: the bits of
+/// `x` in the low 32 bits and those of `y` in the high 32, which is how the Renderer reads
+/// it. Nothing taken is 0, the answer of a handler that never consumes.
+fn nested_scroll_answer((x, y): (f32, f32)) -> i64 {
+    ((u64::from(y.to_bits()) << 32) | u64::from(x.to_bits())) as i64
 }
 
 /// The runtime factory for one Dioxus application.

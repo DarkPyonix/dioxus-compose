@@ -9,9 +9,19 @@
 //!    places every box and text, and the display list is built (`layout_document`, or
 //!    `HtmlDom::layout`);
 //! 3. `display_list_diff`: `DisplayList::diff_from` the previous frame's list;
-//! 4. `plan`: `plan_from` turns the list into drawing elements;
-//! 5. `plan_diff`: `diff` against the previous frame's plan, which is what crosses to the
-//!    renderer.
+//! 4. `plan`: `IncrementalPlan::update` turns the list into drawing elements, from the
+//!    previous frame's plan and the display list diff: it places again only the entries
+//!    whose plan nodes can have changed, and plans from scratch when it cannot show the
+//!    rest stands (see `PlanStats::rebuilt`);
+//! 5. `plan_diff`: `IncrementalPlan::changes`, what changed from the previous frame's plan,
+//!    which is what crosses to the renderer: `diff` of the two plans, listed from the nodes
+//!    the update made again, or `diff` itself after a rebuild;
+//! 6. `bridge_apply`: `PlanBridge::apply`, which turns the plan into the records the
+//!    renderer gets, asking the document about clicks, keys, semantics and the pointer.
+//!    Only the scenarios built on an `HtmlDom` have a bridge, so only they time it. The
+//!    plan it is handed is the document's own (`HtmlDom::plan`), built outside the timed
+//!    stage and taken out of the total, with the frame's `plan_diff`
+//!    (`PlanBridge::apply_with_changes`), so the plans are diffed once a frame.
 //!
 //! `total` is the frame from start to end, including dropping the previous frame's list
 //! and plan. Each stage is its own Criterion benchmark, timed inside full frames, so the
@@ -42,9 +52,9 @@
 //! and this path has no recorded numbers yet; whether an overrun fails the build is for
 //! whoever records the first baseline to decide.
 //!
-//! `blitz_resolve_phases/<region>` is a diagnostic: blitz-dom's four resolve phases alone,
-//! called the way the layout pass calls them before its own layout, so the share of
-//! `layout` that is style and box construction can be read off directly.
+//! `blitz_resolve_phases/<region>` is a diagnostic: blitz-dom's `resolve` alone, called the
+//! way the layout pass calls it before its own layout, so the share of `layout` that is
+//! style and box construction can be read off directly.
 //!
 //! The fixtures' text is sized by the measurer that answers with VS Code's own text sizes
 //! (`tests/support/`), built so that it does not allocate per call. The app's text is
@@ -59,10 +69,11 @@ use std::time::{Duration, Instant};
 use blitz_dom::{BaseDocument, LocalName, Namespace, QualName};
 use blitz_traits::shell::{ColorScheme, Viewport};
 use criterion::{Criterion, criterion_group, criterion_main};
+use dioxus_compose::Batch;
 use dioxus_compose::html::prelude::*;
 use dioxus_compose::html::{
-    DisplayList, DisplayListDiff, NodeId, Plan, PlanChange, TextLineHeight, TextMeasureRequest,
-    TextMeasurer, TextMetrics, diff, layout_document, plan_from,
+    DisplayList, DisplayListDiff, IncrementalPlan, LiteralColours, NodeId, PlanBridge, PlanChange,
+    TextLineHeight, TextMeasureRequest, TextMeasurer, TextMetrics, layout_document,
 };
 use dioxus_core::ScopeId;
 
@@ -89,6 +100,7 @@ struct FrameTimes {
     display_list_diff: Duration,
     plan: Duration,
     plan_diff: Duration,
+    bridge_apply: Duration,
     total: Duration,
 }
 
@@ -101,6 +113,8 @@ struct Sent {
     entries_removed: usize,
     order_changed: bool,
     plan_changes: usize,
+    /// Why the frame's plan was built from scratch, `None` when it was updated in place.
+    rebuilt: Option<&'static str>,
 }
 
 impl Sent {
@@ -111,6 +125,7 @@ impl Sent {
             entries_removed: list_diff.removed.len(),
             order_changed: list_diff.order.is_some(),
             plan_changes: changes.len(),
+            rebuilt: None,
         }
     }
 }
@@ -120,7 +135,7 @@ struct Stage {
     time: fn(&FrameTimes) -> Duration,
 }
 
-const STAGE_COUNT: usize = 6;
+const STAGE_COUNT: usize = 7;
 
 const STAGES: [Stage; STAGE_COUNT] = [
     Stage {
@@ -144,6 +159,10 @@ const STAGES: [Stage; STAGE_COUNT] = [
         time: |times| times.plan_diff,
     },
     Stage {
+        name: "bridge_apply",
+        time: |times| times.bridge_apply,
+    },
+    Stage {
         name: "total",
         time: |times| times.total,
     },
@@ -154,19 +173,90 @@ trait Frames {
     /// Whether a frame starts with a change. Without one, `apply` is always zero and is not
     /// benchmarked.
     fn changes_something(&self) -> bool;
+    /// Whether a frame ends in `PlanBridge::apply`. Without a bridge, `bridge_apply` is
+    /// always zero and is not benchmarked.
+    fn applies_bridge(&self) -> bool {
+        false
+    }
     fn frame(&mut self) -> (FrameTimes, Sent);
+}
+
+/// The bridge of a scenario built on an `HtmlDom`, and the batch it writes into.
+struct Bridged {
+    bridge: PlanBridge,
+    batch: Batch,
+}
+
+impl Bridged {
+    /// A bridge that has already sent the document's first plan.
+    fn new(dom: &mut HtmlDom) -> Self {
+        let mut bridged = Self {
+            bridge: PlanBridge::new(),
+            batch: Batch::new(),
+        };
+        bridged.apply(dom, None);
+        bridged
+    }
+
+    /// Hands the bridge the plan of the document's last layout and returns how long
+    /// `apply` took. Building the plan is not part of it. With `changes`, the frame's own
+    /// plan diff, the bridge does not diff the plans again.
+    fn apply(&mut self, dom: &mut HtmlDom, changes: Option<Vec<PlanChange>>) -> Duration {
+        let plan = dom
+            .plan(&mut LiteralColours)
+            .expect("the document was laid out");
+        self.batch.begin();
+        let viewport = (APP_WIDTH, APP_HEIGHT);
+        let started = Instant::now();
+        match changes {
+            Some(changes) => {
+                self.bridge
+                    .apply_with_changes(plan, changes, viewport, &*dom, &mut self.batch)
+            }
+            None => self.bridge.apply(plan, viewport, &*dom, &mut self.batch),
+        }
+        let applied = Instant::now();
+        drop(black_box(self.batch.finish()));
+        applied - started
+    }
+
+    /// Adds the bridge's stage to a frame that `Downstream::finish` timed, handing the
+    /// bridge the diff that frame already made. `Downstream` plans the same display list
+    /// the document does (literal colours, no images), so its diff is the
+    /// diff of the document's plans. What the bridge needs that is not its own work (the
+    /// plan, closing the batch) is left out of the total.
+    fn finish_frame(
+        &mut self,
+        dom: &mut HtmlDom,
+        downstream: &mut Downstream,
+        times: &mut FrameTimes,
+    ) {
+        let changes = std::mem::take(&mut downstream.changes);
+        let applied = self.apply(dom, Some(changes));
+        times.bridge_apply = applied;
+        times.total += applied;
+    }
 }
 
 /// The diff and plan stages, shared by every scenario: everything after the display list.
 struct Downstream {
     list: DisplayList,
-    plan: Plan,
+    /// The previous frame's plan, and what it needs to make the next from it.
+    planner: IncrementalPlan,
+    /// The last frame's plan diff, which a scenario with a bridge hands to it, so the frame
+    /// diffs its plans once, as the Host does.
+    changes: Vec<PlanChange>,
 }
 
 impl Downstream {
     fn new(list: DisplayList) -> Self {
-        let plan = plan_from(&list);
-        Self { list, plan }
+        let mut planner = IncrementalPlan::new();
+        planner.rebuild(&list, &mut LiteralColours, None);
+        Self {
+            list,
+            planner,
+            changes: Vec::new(),
+        }
     }
 
     /// Diffs `list` against the previous frame, plans it and diffs the plan. Returns the
@@ -181,16 +271,20 @@ impl Downstream {
         let at = Instant::now();
         let list_diff = list.diff_from(&self.list);
         let diffed = Instant::now();
-        let plan = plan_from(&list);
+        self.planner
+            .update(&list, &list_diff, &mut LiteralColours, None);
         let planned = Instant::now();
-        let changes = diff(&self.plan, &plan);
+        let changes = self
+            .planner
+            .changes()
+            .expect("the planner had the previous frame's plan");
         let plan_diffed = Instant::now();
 
-        let sent = Sent::of(&list, &list_diff, &changes);
+        let mut sent = Sent::of(&list, &list_diff, &changes);
+        sent.rebuilt = self.planner.stats().rebuilt;
         drop(black_box(list_diff));
-        drop(black_box(changes));
+        self.changes = black_box(changes);
         self.list = list;
-        self.plan = plan;
         let ended = Instant::now();
 
         times.display_list_diff = diffed - at;
@@ -341,16 +435,23 @@ impl Frames for FixtureFrames {
     }
 }
 
-/// blitz-dom's resolve phases as the layout pass runs them before its own layout: the
-/// style cascade, layout tree construction, the deferred construction tasks (Parley
-/// shaping each inline formatting context) and the conversion of computed styles to
-/// Taffy styles. Kept in step with `resolve_styles` in src/layout.rs by hand.
+/// blitz-dom's resolve as the layout pass runs it before its own layout: the style
+/// cascade, damage, layout tree construction and the deferred construction tasks (Parley
+/// shaping each inline formatting context), with blitz-dom's own layout left out when the
+/// workspace's patch is there to leave it out. Then the conversion of computed styles to
+/// Taffy styles, which blitz-dom 0.3 no longer keeps on its nodes and the layout pass does
+/// itself: `stylo_taffy::to_taffy_style` over every styled node. Kept in step with
+/// `resolve_styles` in src/layout.rs by hand.
 fn blitz_resolve_phases(doc: &mut BaseDocument) {
-    doc.resolve_stylist(0.0);
-    doc.resolve_layout_children();
-    doc.resolve_deferred_tasks();
-    let root = doc.root_element().id;
-    doc.flush_styles_to_layout(root);
+    #[cfg(feature = "patched-blitz")]
+    doc.set_skip_layout_in_resolve(true);
+    // Every pass resolves at the document's own frame time, which nothing here moves on.
+    doc.resolve_at_frame_time();
+    for (_, node) in doc.tree().iter() {
+        if let Some(style) = node.primary_styles() {
+            black_box(stylo_taffy::to_taffy_style(&style));
+        }
+    }
 }
 
 // ------------------------------------------------------------------------------------------
@@ -420,6 +521,7 @@ impl TextMeasurer for FixedAdvance {
 struct AppFrames {
     dom: HtmlDom,
     downstream: Downstream,
+    bridged: Bridged,
 }
 
 impl AppFrames {
@@ -432,9 +534,11 @@ impl AppFrames {
         };
         let mut dom = HtmlDom::with_config(list_of_rows, config);
         let list = dom.layout(APP_WIDTH, APP_HEIGHT, 1.0).clone();
+        let bridged = Bridged::new(&mut dom);
         Self {
             dom,
             downstream: Downstream::new(list),
+            bridged,
         }
     }
 }
@@ -445,6 +549,10 @@ impl Frames for AppFrames {
     }
 
     fn changes_something(&self) -> bool {
+        true
+    }
+
+    fn applies_bridge(&self) -> bool {
         true
     }
 
@@ -468,6 +576,8 @@ impl Frames for AppFrames {
         };
         let (mut times, sent) = self.downstream.finish(list, started, times);
         times.total -= copied - laid_out;
+        self.bridged
+            .finish_frame(&mut self.dom, &mut self.downstream, &mut times);
         (times, sent)
     }
 }
@@ -514,6 +624,7 @@ fn rows_under_a_meter() -> Element {
 struct TickedFrames {
     dom: HtmlDom,
     downstream: Downstream,
+    bridged: Bridged,
     seconds: f64,
 }
 
@@ -528,9 +639,11 @@ impl TickedFrames {
         let mut dom = HtmlDom::with_config(rows_under_a_meter, config);
         dom.set_time(0.0);
         let list = dom.layout(APP_WIDTH, APP_HEIGHT, 1.0).clone();
+        let bridged = Bridged::new(&mut dom);
         Self {
             dom,
             downstream: Downstream::new(list),
+            bridged,
             seconds: 0.0,
         }
     }
@@ -544,6 +657,15 @@ impl TickedFrames {
         self.seconds += FRAME_SECONDS;
         self.dom.set_time(self.seconds);
         self.dom.layout(APP_WIDTH, APP_HEIGHT, 1.0);
+        // The bridge and the shared stages see every layout, as the Host does, so a timed
+        // frame never carries the restart's changes and both diff from the same plan.
+        self.bridged.apply(&mut self.dom, None);
+        let list = self
+            .dom
+            .display_list()
+            .expect("the restart laid the page out")
+            .clone();
+        self.downstream = Downstream::new(list);
         assert!(
             self.dom.needs_frames(),
             "a width transition that has just started is ticked by the Host"
@@ -559,6 +681,10 @@ impl Frames for TickedFrames {
     /// The change is the clock, which `layout` is handed: there is no separate `apply`.
     fn changes_something(&self) -> bool {
         false
+    }
+
+    fn applies_bridge(&self) -> bool {
+        true
     }
 
     fn frame(&mut self) -> (FrameTimes, Sent) {
@@ -589,6 +715,8 @@ impl Frames for TickedFrames {
         };
         let (mut times, sent) = self.downstream.finish(list, started, times);
         times.total -= copied - laid_out;
+        self.bridged
+            .finish_frame(&mut self.dom, &mut self.downstream, &mut times);
         (times, sent)
     }
 }
@@ -607,13 +735,17 @@ fn report_sent(frames: &mut dyn Frames) {
     let (_, sent) = frames.frame();
     eprintln!(
         "html_frame {}: one frame sends {} of {} display list entries, {} removed, \
-         order changed: {}, {} plan changes",
+         order changed: {}, {} plan changes, plan {}",
         frames.name(),
         sent.entries_changed,
         sent.entries,
         sent.entries_removed,
         sent.order_changed,
-        sent.plan_changes
+        sent.plan_changes,
+        sent.rebuilt
+            .map_or("updated in place".to_string(), |why| format!(
+                "rebuilt: {why}"
+            ))
     );
 }
 
@@ -626,6 +758,9 @@ fn bench_frames(criterion: &mut Criterion, frames: &mut dyn Frames) {
     group.measurement_time(Duration::from_secs(5));
     for stage in &STAGES {
         if stage.name == "apply" && !frames.changes_something() {
+            continue;
+        }
+        if stage.name == "bridge_apply" && !frames.applies_bridge() {
             continue;
         }
         group.bench_function(stage.name, |bencher| {
@@ -652,6 +787,9 @@ fn print_p99(frames: &mut dyn Frames, samples: usize) {
     let mut total = 0;
     for (stage, recorded) in STAGES.iter().zip(&mut by_stage) {
         if stage.name == "apply" && !frames.changes_something() {
+            continue;
+        }
+        if stage.name == "bridge_apply" && !frames.applies_bridge() {
             continue;
         }
         let value = p99(recorded);

@@ -989,7 +989,7 @@ struct BlockValues {
 /// function it knows, with no parser of this crate's to keep in step.
 struct ValueProbe {
     doc: BaseDocument,
-    node: usize,
+    node: NodeId,
     /// Answers already worked out, by declarations, font size and box size.
     known: HashMap<(String, u32, u32, u32), Option<BlockValues>>,
 }
@@ -1008,6 +1008,7 @@ impl ValueProbe {
             net_provider: Some(Arc::new(DummyNetProvider)),
             ..DocumentConfig::default()
         });
+        let root = doc.root_node().id;
         let node = {
             let mut mutator = doc.mutate();
             let html = mutator.create_element(qualified("html", HTML), Vec::new());
@@ -1016,7 +1017,7 @@ impl ValueProbe {
             let probe = mutator.create_element(qualified("div", HTML), Vec::new());
             mutator.append_children(body, &[probe]);
             mutator.append_children(html, &[head, body]);
-            mutator.append_children(0, &[html]);
+            mutator.append_children(root, &[html]);
             probe
         };
         Self {
@@ -1070,9 +1071,9 @@ impl ValueProbe {
         let style = node.primary_styles()?;
         let style: &ComputedValues = &style;
         Some(BlockValues {
-            opacity: style.clone_opacity(),
+            opacity: style.slow_clone_opacity(),
             color: convert::text_color(style),
-            background: convert::resolve_color(&style.clone_background_color(), style),
+            background: convert::resolve_color(&style.slow_clone_background_color(), style),
             functions: functions_of(style, width, height),
             functions_3d: functions_3d(style, width, height),
         })

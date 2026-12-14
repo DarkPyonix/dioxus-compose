@@ -1,0 +1,13 @@
+turn: 60 Hz (period the missed turns are counted against), display: 75.00 Hz
+baseline for the overheads: compose (renderer pacing)
+app               fps   p50 ms   p95 ms   p99 ms   max ms missed    p99 +  cpu/frm  cpu/f +   ui/frm   ui/f +    cpu/s  cpu/s +     ui/s   ui/s +
+compose        135.01  11.0500  13.3275  13.8013  14.1270      0        -   1.4644        -   1.0455        -  197.714        -  141.159        -
+compose-turn    60.00  16.6498  18.3873  18.6043  18.7167      0   +34.8%   1.9693   +34.5%   1.3952   +33.4%  118.151   -40.2%   83.708   -40.7%
+dioxus-css      81.35   8.9933  23.0583  23.3345  31.7619      1   +69.1%  12.5780  +758.9%   8.2700  +691.0% 1023.223  +417.5%  672.767  +376.6%
+dioxus-driven  102.83   7.2910  20.3610  20.7323  21.0545      0   +50.2%   9.8469  +572.4%   5.7423  +449.2% 1012.512  +412.1%  590.459  +318.3%
+
+fps:     frames stamped per second (renderer frame callbacks the page took part in).
+cpu/frm: process CPU time (user + system, all threads) per measured frame, ms.
+ui/frm:  CPU time of the UI thread, which runs the Host and Compose, per measured frame, ms.
+cpu/s, ui/s: the same CPU times per second of wall time, ms/s; valid when the fps differ.
+Host only (bench, no window, p99 per frame): 1.7884 ms; see bench.txt for the stages.

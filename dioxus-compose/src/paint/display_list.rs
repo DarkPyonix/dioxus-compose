@@ -514,7 +514,7 @@ pub struct ReplacedImage {
     /// outside is not drawn. Without a natural size it is the content box.
     pub image_rect: Rect,
     pub fit: ObjectFit,
-    /// What the application's [`ImageResolver`](crate::html::ImageResolver) answered for the
+    /// What the application's [`ResourceResolver`](crate::html::ResourceResolver) answered for the
     /// image's natural size during layout, if anything.
     pub natural_size: Option<(f32, f32)>,
     /// The element's computed CSS `color`, which `currentColor` in an SVG image takes.
@@ -1824,11 +1824,11 @@ pub(crate) struct MeasuredMarker {
 #[derive(Debug, Default)]
 pub(crate) struct MeasuredTexts {
     /// The text of each inline formatting context the measurer sized, keyed by its node.
-    pub texts: HashMap<usize, MeasuredText>,
+    pub texts: HashMap<NodeId, MeasuredText>,
     /// The list markers drawn as runs of their own, keyed by the list item's node.
-    pub markers: HashMap<usize, MeasuredMarker>,
+    pub markers: HashMap<NodeId, MeasuredMarker>,
     /// The alt text of each `<img>` drawn as a broken image, keyed by the `<img>`.
-    pub alts: HashMap<usize, MeasuredAlt>,
+    pub alts: HashMap<NodeId, MeasuredAlt>,
 }
 
 /// The alt text of an `<img>` drawn as a broken image, measured during layout.

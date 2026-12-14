@@ -18,7 +18,7 @@ use dioxus_compose::Host;
 use dioxus_compose::prelude::*;
 use dioxus_compose::protocol::{HostEvent, Mutation, PropertyValue, decode_batch};
 use dioxus_compose::schema::{
-    EventPayload, MODIFIER_SCHEMA, Modifier, PROPERTY_SCHEMA, PointerKind, PointerType,
+    EventPayload, MODIFIER_SCHEMA, MediaOp, Modifier, PROPERTY_SCHEMA, PointerKind, PointerType,
     PropertyKind, WIDGET_SCHEMA, WheelDeltaMode, WidgetKind,
 };
 use dioxus_compose::spans::{TextSpan, TextSpans};
@@ -35,6 +35,7 @@ fn css_font() -> FontRefs {
 /// Runs that each name OpenType features of their own.
 fn featured_spans() -> TextSpans {
     TextSpans::new_with_features([(TextSpan::new(0, 3), vec![FontFeature::new(b"tnum", 1)])])
+        .with_metrics([dioxus_compose::spans::SpanMetric::new(0, 18.0, 0.5)])
 }
 
 /// The platform view the `NativeView` in `surface()` is handed.
@@ -141,6 +142,75 @@ const TWO_SELECTIONS: [u8; 32] = [
 ];
 
 /// Every element the prelude exports, once, with its main properties and handlers.
+/// The web view of `surface()`. Without the `webview` feature the crate has no `WebView`
+/// to write, and the checks below leave the web view's widget and properties out.
+#[cfg(feature = "webview")]
+fn web_part() -> Element {
+    let web = use_web_view();
+    rsx! {
+        WebView {
+            source: WebSource::html_with_base("<p>hello</p>", "https://example.com/"),
+            width: 320.0,
+            height: 200.0,
+            visible: false,
+            handle: web,
+            config: WebViewConfig {
+                dev_tools: true,
+                profile: Some("mail".to_owned()),
+                document_start_scripts: vec!["window.a = 1".to_owned()],
+                user_agent_suffix: Some("Inbox/1".to_owned()),
+                schemes: vec!["app".to_owned()],
+                allowed_origins: vec!["https://example.com".to_owned()],
+                file_root: Some(std::path::PathBuf::from("/srv/pages")),
+            },
+            on_navigation_starting: move |navigation: WebNavigation| {
+                navigation.consume();
+                fired(format!("WebView.on_navigation_starting({},{})", navigation.url(), navigation.user_initiated()))
+            },
+            on_new_window_requested: move |(url, asked): (String, bool)| {
+                fired(format!("WebView.on_new_window_requested({url},{asked})"))
+            },
+            on_load_finished: move |(url, loaded): (String, bool)| {
+                fired(format!("WebView.on_load_finished({url},{loaded})"))
+            },
+            on_title_changed: move |title: String| fired(format!("WebView.on_title_changed({title})")),
+            on_message: move |json: String| fired(format!("WebView.on_message({json})")),
+            on_resource_requested: move |request: WebResourceRequest| {
+                fired(format!("WebView.on_resource_requested({} {})", request.method, request.url));
+                request.responder.answer(200, "text/plain", &[], b"ok".to_vec());
+            },
+            on_resource_cancelled: move |request: u32| {
+                fired(format!("WebView.on_resource_cancelled({request})"))
+            },
+            on_script_result: move |(request, result): (u32, Result<String, String>)| {
+                fired(format!("WebView.on_script_result({request},{result:?})"))
+            },
+            on_focus_leaving: move |direction: WebFocusDirection| {
+                fired(format!("WebView.on_focus_leaving({direction:?})"))
+            },
+            on_focus_change: move |focused: bool| fired(format!("WebView.on_focus_change({focused})")),
+            on_process_gone: move |reason: String| fired(format!("WebView.on_process_gone({reason})")),
+            on_unavailable: move |unavailable: WebViewUnavailable| {
+                fired(format!("WebView.on_unavailable({})", unavailable.reason()))
+            },
+            Text { text: "No web view here" }
+        }
+        // A page by address: the other way a web view is given its content.
+        WebView { source: WebSource::url("https://example.com/"), width: 320.0, height: 200.0 }
+    }
+}
+
+#[cfg(not(feature = "webview"))]
+fn web_part() -> Element {
+    rsx! {}
+}
+
+/// Whether a widget or a property of the schema belongs to the web view, which only a
+/// build with the `webview` feature can write.
+fn web_only(name: &str) -> bool {
+    !cfg!(feature = "webview") && (name.starts_with("Web") || name.starts_with("OnWeb"))
+}
+
 fn surface() -> Element {
     let (text, spans) = spans();
     let rich = use_rich_text();
@@ -236,6 +306,8 @@ fn surface() -> Element {
                     )),
                     material: MaterialRole::Thin,
                     backdrop: Backdrop::new(24.0, 1.8, SURFACE),
+                    mask: Mask::new(1).size(24.0, -1.0),
+                    size_motion: SizeMotion::new(MotionRole::Quick).height_only(),
                     on_back_requested: move |request: BackRequest| {
                         fired(format!("Column.on_back_requested({:?})", request.source()))
                     },
@@ -259,6 +331,15 @@ fn surface() -> Element {
                     on_pointer: move |event: PointerEvent| {
                         fired(format!("Column.on_pointer({:?})", event.kind()))
                     },
+                    nested_scroll_kinds: NestedScrollKinds::PRE_SCROLL.union(NestedScrollKinds::POST_SCROLL),
+                    on_nested_scroll: move |step: NestedScroll| {
+                        step.consume(0.0, 5.0);
+                        fired(format!("Column.on_nested_scroll({:?})", step.phase()))
+                    },
+                    on_text_input: move |input: TextInput| {
+                        fired(format!("Column.on_text_input({:?},{})", input.phase(), input.text()))
+                    },
+                    text_input_caret: [1.0, 2.0, 3.0, 4.0],
                     Row {
                         width: 320.0,
                         height: 48.0,
@@ -322,6 +403,12 @@ fn surface() -> Element {
                         on_focus_lost: move |_| fired("TextField.on_focus_lost"),
                         on_key_down: move |event: KeyEvent| fired(format!("TextField.on_key_down({:?})", event.key())),
                         bare: true,
+                        on_paste: move |request: dioxus_compose::PasteRequest| fired(format!(
+                            "TextField.on_paste({:?})", request.text()
+                        )),
+                        line_height_em: 1.25,
+                        obscured: true,
+                        input_kind: dioxus_compose::schema::TextInputKind::Number,
                         font_feature_settings: vec![FontFeature::SLASHED_ZERO],
                         on_motion_finished: move |size: MotionFinished| fired(format!(
                             "TextField.on_motion_finished({},{})",
@@ -350,6 +437,7 @@ fn surface() -> Element {
                     ScrollColumn {
                         fill_max_width: true,
                         snap: Snap::ItemStart,
+                        scrollbar_width: dioxus_compose::schema::ScrollbarWidth::Thin,
                         on_scroll_changed: move |change: ScrollChange| fired(format!(
                             "ScrollColumn.on_scroll_changed({},{},{},{},{},{},{},{},{},{})",
                             change.item,
@@ -363,7 +451,43 @@ fn surface() -> Element {
                             change.viewport_width_px,
                             change.viewport_height_px
                         )),
-                        Image { asset_id: 7, width: 64.0, height: 64.0, content_scale: ContentScale::Crop }
+                        Image { asset_id: 7, width: 64.0, height: 64.0, content_scale: ContentScale::Crop, playback: dioxus_compose::schema::ImagePlayback::Once }
+                        {web_part()}
+                        VideoPlayer {
+                            source: "https://example.com/film.mp4",
+                            playing: true,
+                            volume: 0.5,
+                            rate: 1.5,
+                            position_interval: std::time::Duration::from_millis(250),
+                            poster: 9_u32,
+                            content_scale: ContentScale::Crop,
+                            description: "The trailer",
+                            plays_in_background: true,
+                            on_state_changed: move |report: MediaEvent| {
+                                fired(format!(
+                                    "VideoPlayer.on_state_changed({:?},{},{})",
+                                    report.state(),
+                                    report.position().as_millis(),
+                                    report.is_position_report()
+                                ))
+                            },
+                            on_error: move |failure: MediaFailure| {
+                                fired(format!(
+                                    "VideoPlayer.on_error({:?},{})",
+                                    failure.code(),
+                                    failure.message()
+                                ))
+                            },
+                        }
+                        AudioPlayer {
+                            source: MediaSource::Asset(12),
+                            muted: true,
+                            looping: true,
+                            controls: false,
+                            on_state_changed: move |report: MediaEvent| {
+                                fired(format!("AudioPlayer.on_state_changed({:?})", report.state()))
+                            },
+                        }
                         Icon { asset_id: 8, color: TERTIARY }
                         Icon { icon_asset: 11_u32, color: PRIMARY }
                     }
@@ -492,6 +616,9 @@ fn surface() -> Element {
                             container_color: PRIMARY,
                             check_color: SURFACE,
                             outline_color: OUTLINE,
+                            outline_width: 1.5,
+                            mixed_fill: false,
+                            mixed_bar: (2.0, 3.0, 1.0),
                             size: 18.0,
                             on_change: move |value: bool| fired(format!("Checkbox.on_change({value})")),
                         }
@@ -585,6 +712,7 @@ fn surface() -> Element {
                     FileDropTarget {
                         alignment: Alignment::Center,
                         on_files_entered: move |_| fired("FileDropTarget.on_files_entered"),
+                        on_files_left: move |_| fired("FileDropTarget.on_files_left"),
                         on_files_dropped: move |drop: FileDrop| {
                             fired(format!("FileDropTarget.on_files_dropped({:?})", drop.paths()))
                         },
@@ -653,6 +781,7 @@ fn surface() -> Element {
                         align: PopoverAlign::End,
                         offset: 6.0,
                         scrim: true,
+                        side_box: "surface-spacer",
                         on_dismiss: move |_| fired("Popover.on_dismiss"),
                         anchor: rsx! { Text { text: "popover anchor" } },
                         Text { text: "popover body" }
@@ -905,6 +1034,18 @@ fn expectations() -> Vec<(WidgetKind, Vec<(PropertyKind, Expect)>)> {
                 (P::UserSelect, role(UserSelect::None)),
                 (P::PointerKinds, int(1 | 64)),
                 (P::OnPointer, Handler),
+                (P::NestedScrollKinds, int(1 | 2)),
+                (P::OnNestedScroll, Handler),
+                (P::OnTextInput, Handler),
+                (
+                    P::TextInputCaret,
+                    is(Value::Bytes(
+                        [1.0_f32, 2.0, 3.0, 4.0]
+                            .iter()
+                            .flat_map(|value| value.to_le_bytes())
+                            .collect(),
+                    )),
+                ),
                 (P::TearOffKey, text("tab:inbox")),
                 (P::OnWindowDragOver, Handler),
                 (P::AccessibleName, text("Mail")),
@@ -1016,6 +1157,7 @@ fn expectations() -> Vec<(WidgetKind, Vec<(PropertyKind, Expect)>)> {
             vec![
                 (P::OnScrollChanged, Handler),
                 (P::Snap, role(Snap::ItemStart)),
+                (P::ScrollbarWidth, int(1)),
             ],
         ),
         (W::AbsoluteBox, vec![(P::IslandZoom, float(1.5))]),
@@ -1116,10 +1258,41 @@ fn expectations() -> Vec<(WidgetKind, Vec<(PropertyKind, Expect)>)> {
             ],
         ),
         (
+            W::VideoPlayer,
+            vec![
+                (P::MediaUrl, text("https://example.com/film.mp4")),
+                (P::MediaPlaying, flag(true)),
+                (P::MediaMuted, flag(false)),
+                (P::MediaVolume, float(0.5)),
+                (P::MediaLooping, flag(false)),
+                (P::MediaRate, float(1.5)),
+                (P::MediaControls, flag(true)),
+                (P::MediaPositionIntervalMs, int(250)),
+                (P::VideoPoster, int(9)),
+                (P::ContentScale, role(ContentScale::Crop)),
+                (P::MediaDescription, text("The trailer")),
+                (P::MediaBackground, flag(true)),
+                (P::OnMediaStateChanged, Handler),
+                (P::OnMediaError, Handler),
+            ],
+        ),
+        (
+            W::AudioPlayer,
+            vec![
+                (P::MediaAsset, int(12)),
+                (P::MediaPlaying, flag(false)),
+                (P::MediaMuted, flag(true)),
+                (P::MediaLooping, flag(true)),
+                (P::MediaControls, flag(false)),
+                (P::OnMediaStateChanged, Handler),
+            ],
+        ),
+        (
             W::Image,
             vec![
                 (P::Asset, int(7)),
                 (P::ContentScale, role(ContentScale::Crop)),
+                (P::ImagePlayback, int(2)),
             ],
         ),
         (
@@ -1136,6 +1309,8 @@ fn expectations() -> Vec<(WidgetKind, Vec<(PropertyKind, Expect)>)> {
                 (P::ContainerColor, int(paint_bits(PRIMARY))),
                 (P::CheckColor, int(paint_bits(SURFACE))),
                 (P::OutlineColor, int(paint_bits(OUTLINE))),
+                (P::OutlineWidth, float(1.5)),
+                (P::MixedFill, flag(false)),
                 (P::ControlSize, pair_bytes(18.0, 18.0)),
             ],
         ),
@@ -1304,6 +1479,7 @@ fn expectations() -> Vec<(WidgetKind, Vec<(PropertyKind, Expect)>)> {
             vec![
                 (P::Alignment, role(Alignment::Center)),
                 (P::OnFilesEntered, Handler),
+                (P::OnFilesLeft, Handler),
                 (P::OnFilesDropped, Handler),
             ],
         ),
@@ -1326,16 +1502,24 @@ fn expectations() -> Vec<(WidgetKind, Vec<(PropertyKind, Expect)>)> {
                 (P::Align, role(PopoverAlign::End)),
                 (P::OffsetDp, float(6.0)),
                 (P::Scrim, flag(true)),
+                // The node the key names: a number the Host chose, like a handler's.
+                (P::PopoverSideBox, Handler),
                 (P::OnDismiss, Handler),
             ],
         ),
         // What compose-rust 0.0.11 added, each on the widget that takes it.
         (
             W::Text,
-            vec![(
-                P::SpanFontFeatures,
-                is(Value::Bytes(featured_spans().feature_table().to_vec())),
-            )],
+            vec![
+                (
+                    P::SpanFontFeatures,
+                    is(Value::Bytes(featured_spans().feature_table().to_vec())),
+                ),
+                (
+                    P::SpanMetrics,
+                    is(Value::Bytes(featured_spans().metrics_table().to_vec())),
+                ),
+            ],
         ),
         (
             W::TextField,
@@ -1403,7 +1587,7 @@ fn fr15_every_widget_in_the_schema_has_an_rsx_element() {
     let created: BTreeSet<u16> = wire.nodes.values().map(|node| node.kind as u16).collect();
     let missing: Vec<String> = WIDGET_SCHEMA
         .iter()
-        .filter(|widget| !created.contains(&widget.tag))
+        .filter(|widget| !created.contains(&widget.tag) && !web_only(widget.name))
         .map(|widget| format!("{} (tag {})", widget.name, widget.tag))
         .collect();
     assert!(
@@ -1463,7 +1647,7 @@ fn fr15_every_property_in_the_schema_is_reachable_from_rsx() {
         .collect();
     let missing: Vec<String> = PROPERTY_SCHEMA
         .iter()
-        .filter(|property| !sent.contains(&property.tag))
+        .filter(|property| !sent.contains(&property.tag) && !web_only(property.name))
         .map(|property| format!("{} (tag {})", property.name, property.tag))
         .collect();
     assert!(
@@ -1560,6 +1744,58 @@ fn fr15_every_event_handler_written_in_rsx_is_called() {
                 timestamp_nanos: 0,
             },
             "Column.on_pointer(Move)",
+        ),
+        (
+            W::Column,
+            P::OnNestedScroll,
+            EventPayload::NestedScroll {
+                phase: NestedScrollPhase::PreScroll,
+                source: NestedScrollSource::Drag,
+                pointer_type: NestedScrollPointer::Touch,
+                available_x: 0.0,
+                available_y: 12.0,
+                consumed_x: 0.0,
+                consumed_y: 0.0,
+            },
+            "Column.on_nested_scroll(PreScroll)",
+        ),
+        (
+            W::Column,
+            P::OnTextInput,
+            EventPayload::TextInput {
+                phase: 3,
+                text: "가",
+            },
+            "Column.on_text_input(Commit,가)",
+        ),
+        (
+            W::VideoPlayer,
+            P::OnMediaStateChanged,
+            EventPayload::MediaPosition {
+                state: MediaState::Playing,
+                duration_ms: Some(90_000),
+                position_ms: 1_500,
+            },
+            "VideoPlayer.on_state_changed(Playing,1500,true)",
+        ),
+        (
+            W::VideoPlayer,
+            P::OnMediaError,
+            EventPayload::MediaError {
+                code: MediaErrorCode::Decode,
+                message: "no decoder",
+            },
+            "VideoPlayer.on_error(Decode,no decoder)",
+        ),
+        (
+            W::AudioPlayer,
+            P::OnMediaStateChanged,
+            EventPayload::MediaStateChanged {
+                state: MediaState::Ended,
+                duration_ms: None,
+                position_ms: 0,
+            },
+            "AudioPlayer.on_state_changed(Ended)",
         ),
         (
             W::TextField,
@@ -1689,6 +1925,7 @@ fn fr15_every_event_handler_written_in_rsx_is_called() {
                 delta_mode: WheelDeltaMode::Pixel,
                 timestamp_nanos: 0,
                 position: Some(Position::new(1, 13)),
+                gutter_line: None,
             },
             "CodeEditor.on_code_pointer(Down,Some((1, 13)))",
         ),
@@ -1775,6 +2012,12 @@ fn fr15_every_event_handler_written_in_rsx_is_called() {
             P::OnFilesEntered,
             EventPayload::FilesEntered,
             "FileDropTarget.on_files_entered",
+        ),
+        (
+            W::FileDropTarget,
+            P::OnFilesLeft,
+            EventPayload::FilesLeft,
+            "FileDropTarget.on_files_left",
         ),
         (
             W::FileDropTarget,
@@ -1919,6 +2162,16 @@ fn fr15_every_event_handler_written_in_rsx_is_called() {
             },
             "window.onbackrequested(Escape)",
         ),
+        (
+            W::TextField,
+            P::OnPaste,
+            EventPayload::PasteRequested {
+                status: 1,
+                len: 5,
+                text: "paste",
+            },
+            "TextField.on_paste(Ok(\"paste\"))",
+        ),
     ];
     let mut failures = Vec::new();
     for (kind, property, payload, label) in events.iter().cloned() {
@@ -2047,6 +2300,137 @@ fn fr15_on_key_up_delivers_the_key_event_on_key_down_does() {
     );
 }
 
+fn half_taker() -> Element {
+    rsx! {
+        ScrollColumn {
+            nested_scroll_kinds: NestedScrollKinds::POST_SCROLL,
+            on_nested_scroll: move |step: NestedScroll| {
+                let (x, y) = step.available();
+                step.consume(x / 2.0, y / 2.0);
+            },
+            Text { text: "rows" }
+        }
+    }
+}
+
+/// A nested scroll step is answered with how much the handler took of it, the two amounts
+/// in the one number the Renderer reads: x in its low half and y in its high half.
+#[test]
+fn fr15_a_nested_scroll_handler_answers_with_what_it_took() {
+    let (mut host, batch) = first_frame(half_taker);
+    let mutations = decoded(&batch);
+    let heard = announced(&mutations, PropertyKind::OnNestedScroll);
+    assert_eq!(heard.len(), 1, "{mutations:?}");
+    let (node_id, handler_id) = heard[0];
+    let step = |available_x: f32, available_y: f32| EventPayload::NestedScroll {
+        phase: NestedScrollPhase::PostScroll,
+        source: NestedScrollSource::Drag,
+        pointer_type: NestedScrollPointer::Touch,
+        available_x,
+        available_y,
+        consumed_x: 0.0,
+        consumed_y: 0.0,
+    };
+    let (_, answer) = host
+        .dispatch(HostEvent::new(node_id, handler_id, step(6.0, -40.0)))
+        .expect("the step is delivered");
+    let packed = (u64::from((-20.0_f32).to_bits()) << 32) | u64::from(3.0_f32.to_bits());
+    assert_eq!(answer, packed as i64);
+    let (_, nothing) = host
+        .dispatch(HostEvent::new(node_id, handler_id, step(0.0, 0.0)))
+        .expect("the step is delivered");
+    assert_eq!(
+        nothing, 0,
+        "a step with nothing to take is answered with nothing taken"
+    );
+}
+
+fn player_with_a_handle() -> Element {
+    let media = use_media();
+    let stray = use_media();
+    dioxus_core::use_hook(|| {
+        media.seek(std::time::Duration::from_secs(5));
+        media.play();
+        stray.pause();
+    });
+    rsx! {
+        Column {
+            AudioPlayer { source: "https://example.com/talk.mp3", handle: media }
+            Text { text: format!("{:?} {} {:?}", media.state(), media.position().as_millis(), media.duration()) }
+            Button { text: "Back", on_click: move |_| media.seek_back(std::time::Duration::from_secs(10)) }
+        }
+    }
+}
+
+/// What a media handle is asked goes to the player that carries it, in the order asked and
+/// in the batch that drew the player; a handle no player carries sends nothing. What the
+/// player reports is kept in the handle, so what reads it is drawn again.
+#[test]
+fn fr96_a_media_handle_moves_its_player_and_keeps_what_it_reports() {
+    let (mut host, batch) = first_frame(player_with_a_handle);
+    let mutations = decoded(&batch);
+    let asked: Vec<_> = mutations
+        .iter()
+        .filter_map(|mutation| match mutation {
+            Mutation::MediaAction {
+                node_id,
+                op,
+                position_ms,
+            } => Some((*node_id, *op, *position_ms)),
+            _ => None,
+        })
+        .collect();
+    let heard = announced(&mutations, PropertyKind::OnMediaStateChanged);
+    assert_eq!(
+        heard.len(),
+        1,
+        "the handle listens for the player: {mutations:?}"
+    );
+    let (player, on_state) = heard[0];
+    assert_eq!(
+        asked,
+        [(player, MediaOp::Seek, 5_000), (player, MediaOp::Play, 0)],
+        "{mutations:?}"
+    );
+
+    let (batch, _) = host
+        .dispatch(HostEvent::new(
+            player,
+            on_state,
+            EventPayload::MediaStateChanged {
+                state: MediaState::Playing,
+                duration_ms: Some(60_000),
+                position_ms: 5_000,
+            },
+        ))
+        .expect("the report is delivered");
+    let batch = batch.to_vec();
+    assert!(
+        decoded(&batch).iter().any(|mutation| matches!(
+            mutation,
+            Mutation::SetProp { property: PropertyKind::Text, value: PropertyValue::String(text), .. }
+                if *text == "Playing 5000 Some(60s)"
+        )),
+        "{:?}",
+        decoded(&batch)
+    );
+
+    let (_, on_click) = announced(&mutations, PropertyKind::OnClick)[0];
+    let (button, _) = announced(&mutations, PropertyKind::OnClick)[0];
+    let (batch, _) = host
+        .dispatch(HostEvent::new(button, on_click, EventPayload::Clicked))
+        .expect("the press is delivered");
+    let batch = batch.to_vec();
+    assert!(
+        decoded(&batch).iter().any(|mutation| matches!(
+            mutation,
+            Mutation::MediaAction { node_id, op: MediaOp::SeekBy, position_ms: -10_000 } if *node_id == player
+        )),
+        "{:?}",
+        decoded(&batch)
+    );
+}
+
 fn nothing_asked() -> Element {
     rsx! {
         Column {
@@ -2156,6 +2540,15 @@ fn fr15_what_a_screen_leaves_out_is_never_sent() {
         P::SheetDragToDismiss,
         P::ShortcutLabel,
         P::MenuEntry,
+        P::SpanMetrics,
+        P::LineHeightEm,
+        P::TextFieldObscured,
+        P::TextFieldInputKind,
+        P::ScrollbarWidth,
+        P::ImagePlayback,
+        P::OutlineWidth,
+        P::MixedFill,
+        P::MixedBar,
     ];
     let sent: Vec<String> = mutations
         .iter()

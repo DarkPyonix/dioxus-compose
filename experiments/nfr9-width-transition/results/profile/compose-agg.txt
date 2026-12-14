@@ -1,0 +1,321 @@
+samples: 2713; threads (ms/frame):
+     0.963  Main Thread (0x478500) (compose-baseline.kexe, pid: 73889)
+     0.207  Main GC thread (0x478503) (compose-baseline.kexe, pid: 73889)
+     0.057  compose-baseline.kexe (0x47854a) (compose-baseline.kexe, pid: 73889)
+     0.051  compose-baseline.kexe (0x478506) (compose-baseline.kexe, pid: 73889)
+     0.039  compose-baseline.kexe (0x478504) (compose-baseline.kexe, pid: 73889)
+     0.022  compose-baseline.kexe (0x478555) (compose-baseline.kexe, pid: 73889)
+     0.001  GC Timer thread (0x478502) (compose-baseline.kexe, pid: 73889)
+main thread: Main Thread (0x478500) (compose-baseline.kexe, pid: 73889)
+main thread total: 0.963 ms/frame
+
+buckets by leaf (ms/frame):
+     0.281  Kotlin/Compose
+     0.216  other
+     0.161  Skia
+     0.064  AppKit/CA/Metal
+     0.041  Host (Rust)
+     0.039  malloc
+
+inclusive (ms/frame):
+     0.000  in render_frame (Host)
+     0.391  under pumpHost (NSTimer turn)
+     0.379  under updateLayer/display (AppKit redraw)
+     0.283  paintFrame
+     0.282  scene render
+     0.021  recompose
+     0.508  measure/layout (Compose)
+     0.582  draw (Compose)
+     0.412  Skia flush/submit
+     0.006  idle/mach_msg wait
+     0.389  pumpHost path only
+     0.377  display path only
+  pumpHost: render_frame 0.000, rest 0.391
+  display: render_frame 0.000, rest 0.379
+
+bottom-up self time, top 30 (ms/frame):
+     0.077  _tlv_get_addr  [libdyld.dylib]
+     0.015  _xzm_free  [libsystem_malloc.dylib]
+     0.014  kotlin::alloc::CustomAllocator::Allocate(kotlin::alloc::AllocationSize)  [compose-baseline.kexe]
+     0.010  kfun:kotlin.collections.ArrayList#<init>(kotlin.Int){}  [compose-baseline.kexe]
+     0.010  SkM44::setConcat(SkM44 const&, SkM44 const&)  [compose-baseline.kexe]
+     0.009  skia::textlayout::TextLine::measureTextInsideOneRun(skia::textlayout::SkRange<unsigned long>, skia::textlayout::Run const*, float, float, bool, skia::textlayout
+     0.009  SkMatrixPriv::MapRect(SkM44 const&, SkRect const&)  [compose-baseline.kexe]
+     0.008  kfun:org.jetbrains.skia.impl.InteropScope#release(){}  [compose-baseline.kexe]
+     0.008  skia::textlayout::TextLine::iterateThroughSingleRunByStyles(skia::textlayout::TextLine::TextAdjustment, skia::textlayout::Run const*, float, skia::textlayout::S
+     0.008  SkDevice::setGlobalCTM(SkM44 const&)  [compose-baseline.kexe]
+     0.007  <inlined-lambda>  [compose-baseline.kexe]
+     0.007  objc_msgSend  [libobjc.A.dylib]
+     0.007  _platform_memmove  [libsystem_platform.dylib]
+     0.006  kevent_id  [libsystem_kernel.dylib]
+     0.006  <deduplicated_symbol>  [dyld]
+     0.005  __kdebug_trace64  [libsystem_kernel.dylib]
+     0.005  SkCanvas::translate(float, float)  [compose-baseline.kexe]
+     0.005  kfun:androidx.compose.ui.node.NodeCoordinator.drawContainedDrawModifiers#internal  [compose-baseline.kexe]
+     0.005  mach_msg2_trap  [libsystem_kernel.dylib]
+     0.004  <inlined-out:forEach>  [compose-baseline.kexe]
+     0.004  kfun:androidx.compose.ui.node.LayoutNode#<get-parent>(){}androidx.compose.ui.node.LayoutNode?  [compose-baseline.kexe]
+     0.004  kfun:org.jetbrains.skia.Canvas#translate(kotlin.Float;kotlin.Float){}org.jetbrains.skia.Canvas  [compose-baseline.kexe]
+     0.004  <inlined-out:visitAncestors>  [compose-baseline.kexe]
+     0.004  _xzm_xzone_malloc_tiny  [libsystem_malloc.dylib]
+     0.004  kfun:androidx.compose.ui.node.NodeCoordinator.headNode#internal  [compose-baseline.kexe]
+     0.004  decltype(fp((SkRecords::NoOp*)(nullptr))) SkRecord::Record::mutate<SkRecord::Destroyer&>(SkRecord::Destroyer&)  [compose-baseline.kexe]
+     0.004  kfun:androidx.compose.ui.node.LayoutModifierNodeCoordinator#<get-tail>(){}androidx.compose.ui.Modifier.Node  [compose-baseline.kexe]
+     0.004  kfun:org.jetbrains.skia.impl.InteropScope#<init>(){}  [compose-baseline.kexe]
+     0.004  SkPaint::SkPaint(SkPaint const&)  [compose-baseline.kexe]
+     0.003  SkM44::preTranslate(float, float, float)  [compose-baseline.kexe]
+
+main thread outside render_frame and idle: 0.797 ms/frame
+heaviest 15 stacks outside render_frame (leaf first, 12 frames):
+
+#1 0.008 ms/frame
+    _xzm_free
+    std::__1::__function::__func<skia::textlayout::TextLine::paint(skia::textlayout::ParagraphPainter*, float, float)::$_0, std::__1::allocator<skia::text
+    skia::textlayout::TextLine::iterateThroughVisualRuns(bool, std::__1::function<bool (skia::textlayout::Run const*, float, skia::textlayout::SkRange<uns
+    skia::textlayout::TextLine::paint(skia::textlayout::ParagraphPainter*, float, float)
+    skia::textlayout::ParagraphImpl::paint(SkCanvas*, float, float)
+    kfun:org.jetbrains.skia.paragraph.Paragraph#paint(org.jetbrains.skia.Canvas?;kotlin.Float;kotlin.Float){}org.jetbrains.skia.paragraph.Paragraph
+    kfun:androidx.compose.ui.text.SkiaParagraph#paint(androidx.compose.ui.graphics.Canvas;androidx.compose.ui.graphics.Color;androidx.compose.ui.graphics.
+    kfun:androidx.compose.ui.text.Paragraph#paint$default(androidx.compose.ui.graphics.Canvas;androidx.compose.ui.graphics.Color;androidx.compose.ui.graph
+    kfun:androidx.compose.ui.node.DrawModifierNode#draw__at__androidx.compose.ui.graphics.drawscope.ContentDrawScope(){}-trampoline
+    <inlined-lambda>
+    kfun:androidx.compose.ui.node.NodeCoordinator#draw(androidx.compose.ui.graphics.Canvas;androidx.compose.ui.graphics.layer.GraphicsLayer?){}
+    kfun:androidx.compose.ui.node.LayoutModifierNodeCoordinator#performDraw(androidx.compose.ui.graphics.Canvas;androidx.compose.ui.graphics.layer.Graphic
+
+#2 0.005 ms/frame
+    skia::textlayout::TextLine::measureTextInsideOneRun(skia::textlayout::SkRange<unsigned long>, skia::textlayout::Run const*, float, float, bool, skia::
+    skia::textlayout::TextLine::measureTextInsideOneRun(skia::textlayout::SkRange<unsigned long>, skia::textlayout::Run const*, float, float, bool, skia::
+    skia::textlayout::TextLine::iterateThroughSingleRunByStyles(skia::textlayout::TextLine::TextAdjustment, skia::textlayout::Run const*, float, skia::tex
+    std::__1::__function::__func<skia::textlayout::TextLine::paint(skia::textlayout::ParagraphPainter*, float, float)::$_0, std::__1::allocator<skia::text
+    skia::textlayout::TextLine::iterateThroughVisualRuns(bool, std::__1::function<bool (skia::textlayout::Run const*, float, skia::textlayout::SkRange<uns
+    skia::textlayout::TextLine::paint(skia::textlayout::ParagraphPainter*, float, float)
+    skia::textlayout::ParagraphImpl::paint(SkCanvas*, float, float)
+    kfun:org.jetbrains.skia.paragraph.Paragraph#paint(org.jetbrains.skia.Canvas?;kotlin.Float;kotlin.Float){}org.jetbrains.skia.paragraph.Paragraph
+    kfun:androidx.compose.ui.text.SkiaParagraph#paint(androidx.compose.ui.graphics.Canvas;androidx.compose.ui.graphics.Color;androidx.compose.ui.graphics.
+    kfun:androidx.compose.ui.text.Paragraph#paint$default(androidx.compose.ui.graphics.Canvas;androidx.compose.ui.graphics.Color;androidx.compose.ui.graph
+    kfun:androidx.compose.ui.node.DrawModifierNode#draw__at__androidx.compose.ui.graphics.drawscope.ContentDrawScope(){}-trampoline
+    <inlined-lambda>
+
+#3 0.004 ms/frame
+    skia::textlayout::TextLine::iterateThroughSingleRunByStyles(skia::textlayout::TextLine::TextAdjustment, skia::textlayout::Run const*, float, skia::tex
+    std::__1::__function::__func<skia::textlayout::TextLine::paint(skia::textlayout::ParagraphPainter*, float, float)::$_0, std::__1::allocator<skia::text
+    std::__1::__function::__func<skia::textlayout::TextLine::paint(skia::textlayout::ParagraphPainter*, float, float)::$_0, std::__1::allocator<skia::text
+    skia::textlayout::TextLine::iterateThroughVisualRuns(bool, std::__1::function<bool (skia::textlayout::Run const*, float, skia::textlayout::SkRange<uns
+    skia::textlayout::TextLine::paint(skia::textlayout::ParagraphPainter*, float, float)
+    skia::textlayout::ParagraphImpl::paint(SkCanvas*, float, float)
+    kfun:org.jetbrains.skia.paragraph.Paragraph#paint(org.jetbrains.skia.Canvas?;kotlin.Float;kotlin.Float){}org.jetbrains.skia.paragraph.Paragraph
+    kfun:androidx.compose.ui.text.SkiaParagraph#paint(androidx.compose.ui.graphics.Canvas;androidx.compose.ui.graphics.Color;androidx.compose.ui.graphics.
+    kfun:androidx.compose.ui.text.Paragraph#paint$default(androidx.compose.ui.graphics.Canvas;androidx.compose.ui.graphics.Color;androidx.compose.ui.graph
+    kfun:androidx.compose.ui.node.DrawModifierNode#draw__at__androidx.compose.ui.graphics.drawscope.ContentDrawScope(){}-trampoline
+    <inlined-lambda>
+    kfun:androidx.compose.ui.node.NodeCoordinator#draw(androidx.compose.ui.graphics.Canvas;androidx.compose.ui.graphics.layer.GraphicsLayer?){}
+
+#4 0.004 ms/frame
+    SkM44::setConcat(SkM44 const&, SkM44 const&)
+    SkDevice::setGlobalCTM(SkM44 const&)
+    SkCanvas::translate(float, float)
+    <inlined-lambda>
+    kfun:androidx.compose.ui.graphics.SkiaBackedCanvas#translate(kotlin.Float;kotlin.Float){}
+    kfun:androidx.compose.ui.graphics.Canvas#translate(kotlin.Float;kotlin.Float){}-trampoline
+    <inlined-lambda>
+    <inlined-lambda>
+    kfun:androidx.compose.ui.node.NodeCoordinator#performDraw(androidx.compose.ui.graphics.Canvas;androidx.compose.ui.graphics.layer.GraphicsLayer?){}-tra
+    kfun:androidx.compose.ui.node.NodeCoordinator#draw(androidx.compose.ui.graphics.Canvas;androidx.compose.ui.graphics.layer.GraphicsLayer?){}
+    kfun:androidx.compose.ui.node.LayoutModifierNodeCoordinator#performDraw(androidx.compose.ui.graphics.Canvas;androidx.compose.ui.graphics.layer.Graphic
+    kfun:androidx.compose.ui.node.NodeCoordinator#performDraw(androidx.compose.ui.graphics.Canvas;androidx.compose.ui.graphics.layer.GraphicsLayer?){}-tra
+
+#5 0.004 ms/frame
+    <inlined-out:visitAncestors>
+    kfun:androidx.compose.foundation.text.modifiers#inheritedTextStyle__at__androidx.compose.ui.node.DelegatableNode(androidx.compose.foundation.text.modi
+    <inlined-lambda>
+    kfun:androidx.compose.ui.node.DrawModifierNode#draw__at__androidx.compose.ui.graphics.drawscope.ContentDrawScope(){}-trampoline
+    <inlined-lambda>
+    kfun:androidx.compose.ui.node.NodeCoordinator#draw(androidx.compose.ui.graphics.Canvas;androidx.compose.ui.graphics.layer.GraphicsLayer?){}
+    kfun:androidx.compose.ui.node.LayoutModifierNodeCoordinator#performDraw(androidx.compose.ui.graphics.Canvas;androidx.compose.ui.graphics.layer.Graphic
+    kfun:androidx.compose.ui.node.NodeCoordinator#performDraw(androidx.compose.ui.graphics.Canvas;androidx.compose.ui.graphics.layer.GraphicsLayer?){}-tra
+    kfun:androidx.compose.ui.node.NodeCoordinator#draw(androidx.compose.ui.graphics.Canvas;androidx.compose.ui.graphics.layer.GraphicsLayer?){}
+    <inlined-lambda>
+    <inlined-lambda>
+    kfun:androidx.compose.ui.node.NodeCoordinator#performDraw(androidx.compose.ui.graphics.Canvas;androidx.compose.ui.graphics.layer.GraphicsLayer?){}-tra
+
+#6 0.003 ms/frame
+    skia::textlayout::TextLine::measureTextInsideOneRun(skia::textlayout::SkRange<unsigned long>, skia::textlayout::Run const*, float, float, bool, skia::
+    skia::textlayout::TextLine::iterateThroughSingleRunByStyles(skia::textlayout::TextLine::TextAdjustment, skia::textlayout::Run const*, float, skia::tex
+    skia::textlayout::TextLine::iterateThroughSingleRunByStyles(skia::textlayout::TextLine::TextAdjustment, skia::textlayout::Run const*, float, skia::tex
+    std::__1::__function::__func<skia::textlayout::TextLine::paint(skia::textlayout::ParagraphPainter*, float, float)::$_0, std::__1::allocator<skia::text
+    skia::textlayout::TextLine::iterateThroughVisualRuns(bool, std::__1::function<bool (skia::textlayout::Run const*, float, skia::textlayout::SkRange<uns
+    skia::textlayout::TextLine::paint(skia::textlayout::ParagraphPainter*, float, float)
+    skia::textlayout::ParagraphImpl::paint(SkCanvas*, float, float)
+    kfun:org.jetbrains.skia.paragraph.Paragraph#paint(org.jetbrains.skia.Canvas?;kotlin.Float;kotlin.Float){}org.jetbrains.skia.paragraph.Paragraph
+    kfun:androidx.compose.ui.text.SkiaParagraph#paint(androidx.compose.ui.graphics.Canvas;androidx.compose.ui.graphics.Color;androidx.compose.ui.graphics.
+    kfun:androidx.compose.ui.text.Paragraph#paint$default(androidx.compose.ui.graphics.Canvas;androidx.compose.ui.graphics.Color;androidx.compose.ui.graph
+    kfun:androidx.compose.ui.node.DrawModifierNode#draw__at__androidx.compose.ui.graphics.drawscope.ContentDrawScope(){}-trampoline
+    <inlined-lambda>
+
+#7 0.003 ms/frame
+    SkMatrixPriv::MapRect(SkM44 const&, SkRect const&)
+    SkCanvas::internalRestore()
+    SkCanvas::restore()
+    SkRecordDraw(SkRecord const&, SkCanvas*, SkPicture const* const*, SkDrawable* const*, int, SkBBoxHierarchy const*, SkPicture::AbortCallback*)
+    SkDrawable::draw(SkCanvas*, SkMatrix const*)
+    skgpu::ganesh::Device::drawDrawable(SkCanvas*, SkDrawable*, SkMatrix const*)
+    skiko::node::RenderNode::onDraw(SkCanvas*)
+    SkDrawable::draw(SkCanvas*, SkMatrix const*)
+    skgpu::ganesh::Device::drawDrawable(SkCanvas*, SkDrawable*, SkMatrix const*)
+    SkRecordDraw(SkRecord const&, SkCanvas*, SkPicture const* const*, SkDrawable* const*, int, SkBBoxHierarchy const*, SkPicture::AbortCallback*)
+    SkDrawable::draw(SkCanvas*, SkMatrix const*)
+    skgpu::ganesh::Device::drawDrawable(SkCanvas*, SkDrawable*, SkMatrix const*)
+
+#8 0.003 ms/frame
+    SkM44::setConcat(SkM44 const&, SkM44 const&)
+    SkDevice::setGlobalCTM(SkM44 const&)
+    SkCanvas::translate(float, float)
+    SkRecordDraw(SkRecord const&, SkCanvas*, SkPicture const* const*, SkDrawable* const*, int, SkBBoxHierarchy const*, SkPicture::AbortCallback*)
+    SkDrawable::draw(SkCanvas*, SkMatrix const*)
+    skgpu::ganesh::Device::drawDrawable(SkCanvas*, SkDrawable*, SkMatrix const*)
+    skiko::node::RenderNode::onDraw(SkCanvas*)
+    SkDrawable::draw(SkCanvas*, SkMatrix const*)
+    skgpu::ganesh::Device::drawDrawable(SkCanvas*, SkDrawable*, SkMatrix const*)
+    SkRecordDraw(SkRecord const&, SkCanvas*, SkPicture const* const*, SkDrawable* const*, int, SkBBoxHierarchy const*, SkPicture::AbortCallback*)
+    SkDrawable::draw(SkCanvas*, SkMatrix const*)
+    skgpu::ganesh::Device::drawDrawable(SkCanvas*, SkDrawable*, SkMatrix const*)
+
+#9 0.003 ms/frame
+    SkCanvas::translate(float, float)
+    SkRecordDraw(SkRecord const&, SkCanvas*, SkPicture const* const*, SkDrawable* const*, int, SkBBoxHierarchy const*, SkPicture::AbortCallback*)
+    SkDrawable::draw(SkCanvas*, SkMatrix const*)
+    skgpu::ganesh::Device::drawDrawable(SkCanvas*, SkDrawable*, SkMatrix const*)
+    skiko::node::RenderNode::onDraw(SkCanvas*)
+    SkDrawable::draw(SkCanvas*, SkMatrix const*)
+    skgpu::ganesh::Device::drawDrawable(SkCanvas*, SkDrawable*, SkMatrix const*)
+    SkRecordDraw(SkRecord const&, SkCanvas*, SkPicture const* const*, SkDrawable* const*, int, SkBBoxHierarchy const*, SkPicture::AbortCallback*)
+    SkDrawable::draw(SkCanvas*, SkMatrix const*)
+    skgpu::ganesh::Device::drawDrawable(SkCanvas*, SkDrawable*, SkMatrix const*)
+    skiko::node::RenderNode::onDraw(SkCanvas*)
+    SkDrawable::draw(SkCanvas*, SkMatrix const*)
+
+#10 0.003 ms/frame
+    SkMatrixPriv::MapRect(SkM44 const&, SkRect const&)
+    SkCanvas::internalQuickReject(SkRect const&, SkPaint const&, SkMatrix const*)
+    SkCanvas::onDrawRect(SkRect const&, SkPaint const&)
+    SkCanvas::drawRect(SkRect const&, SkPaint const&)
+    SkRecordDraw(SkRecord const&, SkCanvas*, SkPicture const* const*, SkDrawable* const*, int, SkBBoxHierarchy const*, SkPicture::AbortCallback*)
+    SkDrawable::draw(SkCanvas*, SkMatrix const*)
+    skgpu::ganesh::Device::drawDrawable(SkCanvas*, SkDrawable*, SkMatrix const*)
+    skiko::node::RenderNode::onDraw(SkCanvas*)
+    SkDrawable::draw(SkCanvas*, SkMatrix const*)
+    skgpu::ganesh::Device::drawDrawable(SkCanvas*, SkDrawable*, SkMatrix const*)
+    SkRecordDraw(SkRecord const&, SkCanvas*, SkPicture const* const*, SkDrawable* const*, int, SkBBoxHierarchy const*, SkPicture::AbortCallback*)
+    SkDrawable::draw(SkCanvas*, SkMatrix const*)
+
+#11 0.003 ms/frame
+    SkDevice::setGlobalCTM(SkM44 const&)
+    SkCanvas::translate(float, float)
+    SkRecordDraw(SkRecord const&, SkCanvas*, SkPicture const* const*, SkDrawable* const*, int, SkBBoxHierarchy const*, SkPicture::AbortCallback*)
+    SkDrawable::draw(SkCanvas*, SkMatrix const*)
+    skgpu::ganesh::Device::drawDrawable(SkCanvas*, SkDrawable*, SkMatrix const*)
+    skiko::node::RenderNode::onDraw(SkCanvas*)
+    SkDrawable::draw(SkCanvas*, SkMatrix const*)
+    skgpu::ganesh::Device::drawDrawable(SkCanvas*, SkDrawable*, SkMatrix const*)
+    SkRecordDraw(SkRecord const&, SkCanvas*, SkPicture const* const*, SkDrawable* const*, int, SkBBoxHierarchy const*, SkPicture::AbortCallback*)
+    SkDrawable::draw(SkCanvas*, SkMatrix const*)
+    skgpu::ganesh::Device::drawDrawable(SkCanvas*, SkDrawable*, SkMatrix const*)
+    skiko::node::RenderNode::onDraw(SkCanvas*)
+
+#12 0.003 ms/frame
+    <deduplicated_symbol>
+    invocation function for block in mach_o::UnsafeHeader::forEachSection(void (mach_o::UnsafeHeader::SectionInfo const&, bool&) block_pointer) const
+    mach_o::UnsafeHeader::forEachLoadCommand(void (load_command const*, bool&) block_pointer) const
+    mach_o::UnsafeHeader::forEachSection(void (mach_o::UnsafeHeader::SectionInfo const&, bool&) block_pointer) const
+    dyld3::MachOLoaded::findSectionContent(char const*, char const*, unsigned long long&) const
+    dyld4::APIs::_dyld_find_unwind_sections(void*, dyld_unwind_sections*)
+    libunwind::UnwindCursor<libunwind::LocalAddressSpace, libunwind::Registers_arm64>::setInfoBasedOnIPRegister(bool)
+    libunwind::UnwindCursor<libunwind::LocalAddressSpace, libunwind::Registers_arm64>::step(bool)
+    _Unwind_RaiseException
+    __cxa_throw
+    ExceptionObjHolder::Throw(ObjHeader*)
+    ThrowException
+
+#13 0.003 ms/frame
+    kfun:org.jetbrains.skia.impl.InteropScope#release(){}
+    <inlined-out:interopScope>
+    kfun:androidx.compose.ui.graphics.SkiaBackedCanvas#translate(kotlin.Float;kotlin.Float){}
+    kfun:androidx.compose.ui.graphics.Canvas#translate(kotlin.Float;kotlin.Float){}-trampoline
+    kfun:androidx.compose.ui.node.LayoutModifierNodeCoordinator#performDraw(androidx.compose.ui.graphics.Canvas;androidx.compose.ui.graphics.layer.Graphic
+    kfun:androidx.compose.ui.node.NodeCoordinator#performDraw(androidx.compose.ui.graphics.Canvas;androidx.compose.ui.graphics.layer.GraphicsLayer?){}-tra
+    kfun:androidx.compose.ui.node.NodeCoordinator#draw(androidx.compose.ui.graphics.Canvas;androidx.compose.ui.graphics.layer.GraphicsLayer?){}
+    <inlined-lambda>
+    <inlined-lambda>
+    kfun:androidx.compose.ui.node.NodeCoordinator#performDraw(androidx.compose.ui.graphics.Canvas;androidx.compose.ui.graphics.layer.GraphicsLayer?){}-tra
+    kfun:androidx.compose.ui.node.NodeCoordinator#draw(androidx.compose.ui.graphics.Canvas;androidx.compose.ui.graphics.layer.GraphicsLayer?){}
+    kfun:androidx.compose.ui.node.LayoutModifierNodeCoordinator#performDraw(androidx.compose.ui.graphics.Canvas;androidx.compose.ui.graphics.layer.Graphic
+
+#14 0.002 ms/frame
+    skia::textlayout::TextLine::iterateThroughVisualRuns(bool, std::__1::function<bool (skia::textlayout::Run const*, float, skia::textlayout::SkRange<uns
+    skia::textlayout::TextLine::paint(skia::textlayout::ParagraphPainter*, float, float)
+    skia::textlayout::ParagraphImpl::paint(SkCanvas*, float, float)
+    kfun:org.jetbrains.skia.paragraph.Paragraph#paint(org.jetbrains.skia.Canvas?;kotlin.Float;kotlin.Float){}org.jetbrains.skia.paragraph.Paragraph
+    kfun:androidx.compose.ui.text.SkiaParagraph#paint(androidx.compose.ui.graphics.Canvas;androidx.compose.ui.graphics.Color;androidx.compose.ui.graphics.
+    kfun:androidx.compose.ui.text.Paragraph#paint$default(androidx.compose.ui.graphics.Canvas;androidx.compose.ui.graphics.Color;androidx.compose.ui.graph
+    kfun:androidx.compose.ui.node.DrawModifierNode#draw__at__androidx.compose.ui.graphics.drawscope.ContentDrawScope(){}-trampoline
+    <inlined-lambda>
+    kfun:androidx.compose.ui.node.NodeCoordinator#draw(androidx.compose.ui.graphics.Canvas;androidx.compose.ui.graphics.layer.GraphicsLayer?){}
+    kfun:androidx.compose.ui.node.LayoutModifierNodeCoordinator#performDraw(androidx.compose.ui.graphics.Canvas;androidx.compose.ui.graphics.layer.Graphic
+    kfun:androidx.compose.ui.node.NodeCoordinator#performDraw(androidx.compose.ui.graphics.Canvas;androidx.compose.ui.graphics.layer.GraphicsLayer?){}-tra
+    kfun:androidx.compose.ui.node.NodeCoordinator#draw(androidx.compose.ui.graphics.Canvas;androidx.compose.ui.graphics.layer.GraphicsLayer?){}
+
+#15 0.002 ms/frame
+    kfun:org.jetbrains.skia.Canvas#restore(){}org.jetbrains.skia.Canvas
+    kfun:androidx.compose.ui.graphics.SkiaBackedCanvas#restore(){}
+    kfun:androidx.compose.ui.graphics.Canvas#restore(){}-trampoline
+    <inlined-lambda>
+    kfun:androidx.compose.ui.node.NodeCoordinator#draw(androidx.compose.ui.graphics.Canvas;androidx.compose.ui.graphics.layer.GraphicsLayer?){}
+    kfun:androidx.compose.ui.node.LayoutModifierNodeCoordinator#performDraw(androidx.compose.ui.graphics.Canvas;androidx.compose.ui.graphics.layer.Graphic
+    kfun:androidx.compose.ui.node.NodeCoordinator#performDraw(androidx.compose.ui.graphics.Canvas;androidx.compose.ui.graphics.layer.GraphicsLayer?){}-tra
+    kfun:androidx.compose.ui.node.NodeCoordinator#draw(androidx.compose.ui.graphics.Canvas;androidx.compose.ui.graphics.layer.GraphicsLayer?){}
+    <inlined-lambda>
+    <inlined-lambda>
+    kfun:androidx.compose.ui.node.NodeCoordinator#performDraw(androidx.compose.ui.graphics.Canvas;androidx.compose.ui.graphics.layer.GraphicsLayer?){}-tra
+    kfun:androidx.compose.ui.node.NodeCoordinator#draw(androidx.compose.ui.graphics.Canvas;androidx.compose.ui.graphics.layer.GraphicsLayer?){}
+
+top-down inclusive outside render_frame, top 40 (ms/frame):
+     0.797  ReceiveNextEventCommon
+     0.797  start
+     0.797  -[NSApplication(NSEventRouting) _nextEventMatchingEventMask:untilDate:inMode:dequeue:]
+     0.797  -[NSApplication(NSEventRouting) nextEventMatchingMask:untilDate:inMode:dequeue:]
+     0.797  _DPSBlockUntilNextEventMatchingListInMode
+     0.797  kfun:#main(){}
+     0.797  Init_and_run_start
+     0.797  _DPSNextEvent
+     0.797  Konan_main
+     0.797  -[NSApplication run]
+     0.797  _BlockUntilNextEventMatchingListInMode
+     0.793  RunCurrentEventLoopInMode
+     0.791  _CFRunLoopRunSpecificWithOptions
+     0.789  __CFRunLoopRun
+     0.583  <inlined-lambda>
+     0.423  kfun:androidx.compose.ui.node.NodeCoordinator#performDraw(androidx.compose.ui.graphics.Canvas;androidx.compose.ui.graphics.layer.GraphicsLayer?){}-tra
+     0.423  kfun:androidx.compose.ui.node.NodeCoordinator#draw(androidx.compose.ui.graphics.Canvas;androidx.compose.ui.graphics.layer.GraphicsLayer?){}
+     0.422  kfun:androidx.compose.ui.node.LayoutModifierNodeCoordinator#performDraw(androidx.compose.ui.graphics.Canvas;androidx.compose.ui.graphics.layer.Graphic
+     0.393  __CFRunLoopDoTimers
+     0.393  __CFRunLoopDoTimer
+     0.392  __CFRUNLOOP_IS_CALLING_OUT_TO_A_TIMER_CALLBACK_FUNCTION__
+     0.391  __NSFireTimer
+     0.391  ___6170702f566f6c756d65732f6d61634d696e692f6461726b70796f6e69782f64696f7875732d636f6d706f73652f2e636c617564652f776f726b74726565732f6e6672392f657870657
+     0.390  kfun:org.thisisthepy.compose.window.macos.MacosWindow#pumpHost(kotlin.Long){}
+     0.384  UC::DriverCore::continueProcessing()
+     0.381  kfun:org.thisisthepy.compose.window.scene.ComposeWindowHost.turnOnce#internal
+     0.379  <inlined-out:observeReads>
+     0.378  kfun:kotlin.Function0#invoke(){}1:0-trampoline
+     0.376  stepTransactionFlush
+     0.374  CA::Transaction::flush_as_runloop_observer(bool)
+     0.374  CA::Transaction::commit()
+     0.363  kfun:org.thisisthepy.compose.window.WindowFrames#draw(){}kotlin.Boolean
+     0.360  kfun:androidx.compose.ui.node.OwnedLayer#updateDisplayList(){}-trampoline
+     0.360  kfun:androidx.compose.ui.platform.GraphicsLayerOwnerLayer#updateDisplayList(){}
+     0.356  __CFRunLoopDoSource1
+     0.356  __CFMachPortPerform
+     0.356  __CFRUNLOOP_IS_CALLING_OUT_TO_A_SOURCE1_PERFORM_FUNCTION__
+     0.349  CA::Context::commit_transaction(CA::Transaction*, double, double*)
+     0.346  <inlined-out:draw>
+     0.346  kfun:androidx.compose.ui.node.NodeCoordinator.NodeCoordinator$drawBlock$drawBlockCallToDrawModifiers$1.invoke#internal

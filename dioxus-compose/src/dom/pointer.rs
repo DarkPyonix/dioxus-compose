@@ -600,12 +600,22 @@ impl HtmlDom {
         let previous = std::mem::take(&mut self.pointer.hover);
         for id in previous.iter().copied().filter(|id| !next.contains(id)) {
             if self.doc.get_node(id).is_some() {
-                self.doc.snapshot_node_and(id, |node| node.unhover());
+                // The element state is snapshotted before it changes, so stylo can tell
+                // which `:hover` and `:active` rules stop or start matching.
+                self.doc.snapshot_node_state_only(id);
+                if let Some(node) = self.doc.get_node_mut(id) {
+                    node.unhover();
+                }
             }
         }
         for id in next.iter().copied().filter(|id| !previous.contains(id)) {
             if self.doc.get_node(id).is_some() {
-                self.doc.snapshot_node_and(id, |node| node.hover());
+                // The element state is snapshotted before it changes, so stylo can tell
+                // which `:hover` and `:active` rules stop or start matching.
+                self.doc.snapshot_node_state_only(id);
+                if let Some(node) = self.doc.get_node_mut(id) {
+                    node.hover();
+                }
             }
         }
         self.pointer.restyle |= next != previous;
@@ -617,12 +627,22 @@ impl HtmlDom {
         let previous = std::mem::take(&mut self.pointer.active);
         for id in previous.iter().copied().filter(|id| !next.contains(id)) {
             if self.doc.get_node(id).is_some() {
-                self.doc.snapshot_node_and(id, |node| node.unactive());
+                // The element state is snapshotted before it changes, so stylo can tell
+                // which `:hover` and `:active` rules stop or start matching.
+                self.doc.snapshot_node_state_only(id);
+                if let Some(node) = self.doc.get_node_mut(id) {
+                    node.unactive();
+                }
             }
         }
         for id in next.iter().copied().filter(|id| !previous.contains(id)) {
             if self.doc.get_node(id).is_some() {
-                self.doc.snapshot_node_and(id, |node| node.active());
+                // The element state is snapshotted before it changes, so stylo can tell
+                // which `:hover` and `:active` rules stop or start matching.
+                self.doc.snapshot_node_state_only(id);
+                if let Some(node) = self.doc.get_node_mut(id) {
+                    node.active();
+                }
             }
         }
         self.pointer.restyle |= next != previous;
@@ -637,7 +657,7 @@ impl HtmlDom {
             .get_node(node)
             .and_then(|node| node.primary_styles())
             .map_or(Cursor::Auto, |style| {
-                Cursor::from_style(style.clone_cursor().keyword)
+                Cursor::from_style(style.slow_clone_cursor().keyword)
             })
     }
 

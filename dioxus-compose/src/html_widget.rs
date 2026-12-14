@@ -153,6 +153,7 @@ struct IslandHandle {
 impl IslandHandle {
     /// `root` draws the tree's root component with the props the widget holds now.
     fn register(root: impl Fn() -> Element + Clone + 'static) -> Self {
+        let window = crate::dioxus_view::enclosing_tree_window();
         let token = REGISTRY.with_borrow_mut(|registry| {
             registry.next_token += 1;
             let token = registry.next_token;
@@ -166,6 +167,9 @@ impl IslandHandle {
                 let props_drawn =
                     dom.in_scope(ScopeId::ROOT, || Signal::new_in_scope(0, ScopeId::ROOT));
                 dom.provide_root_context(PropsDrawn(props_drawn));
+                if let Some(window) = window {
+                    dom.provide_root_context(window);
+                }
                 registry.islands.insert(
                     token,
                     Island {
@@ -517,7 +521,12 @@ pub(crate) fn refresh(owner: u32, width: f32) -> Vec<NodeId> {
             return Vec::new();
         };
         let mut results = Vec::new();
-        if asker.measure(&mut requests, &mut results).is_err() {
+        let asked = {
+            frame_measure_call!(tokens.len());
+            let _wait = frame_phase!(MeasureWait);
+            asker.measure(&mut requests, &mut results)
+        };
+        if asked.is_err() {
             return Vec::new();
         }
         let mut changed = Vec::new();

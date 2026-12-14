@@ -1,0 +1,18 @@
+{
+"app": "dioxus-compose",
+"mode": "css",
+"window_width": 400,
+"window_height": 800,
+"rows": 300,
+"warmup_frames": 120,
+"frames": 1800,
+"refresh_hz": 75,
+"mean_ms": 8.8732,
+"p50_ms": 8.4936,
+"p95_ms": 18.9108,
+"p99_ms": 19.3978,
+"max_ms": 19.7698,
+"dropped_frames": 0,
+"long_frames": 0,
+"measured_seconds": 15.972
+}

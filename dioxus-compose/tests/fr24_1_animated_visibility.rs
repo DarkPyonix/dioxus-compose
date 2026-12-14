@@ -189,9 +189,11 @@ fn fr24_1_interrupted_exit_resumes() {
     let resumed = animations(&back);
     assert_eq!(resumed.len(), 1, "{back:?}");
     assert_eq!(resumed[0].node_id, leaving[0].node_id, "on the same node");
+    // The value before the change is the exit's target. It is only where the transition
+    // starts with nothing playing; here the exit is, so it carries on from the screen.
     assert_eq!(
         resumed[0].keyframes[0].value,
-        dioxus_compose::KeyframeValue::Alpha(1.0)
+        dioxus_compose::KeyframeValue::Alpha(0.0)
     );
     assert!(
         resumed[0].keyframes[0].from_presented,

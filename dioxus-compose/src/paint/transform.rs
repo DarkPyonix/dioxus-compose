@@ -165,7 +165,7 @@ pub(crate) fn origin_depth(style: &ComputedValues) -> f32 {
 
 /// Whether `backface-visibility` is `hidden`.
 pub(crate) fn backface_hidden(style: &ComputedValues) -> bool {
-    style.clone_backface_visibility() == style::computed_values::backface_visibility::T::Hidden
+    style.slow_clone_backface_visibility() == style::computed_values::backface_visibility::T::Hidden
 }
 
 /// The functions of a box's `translate`, `rotate`, `scale` and `transform`, in the order a

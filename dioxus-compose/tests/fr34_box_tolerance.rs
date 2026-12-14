@@ -21,7 +21,7 @@ mod support;
 
 use std::collections::HashMap;
 
-use dioxus_compose::html::{BaseDocument, DisplayList, NodeEntry, Rect};
+use dioxus_compose::html::{BaseDocument, DisplayList, NodeEntry, NodeId, Rect};
 
 use support::{
     CapturedMeasurer, Region, SETI_ADVANCE_EM, Status, captured, lay_out, lay_out_html,
@@ -48,14 +48,14 @@ fn computed_rects(
     measurer: &CapturedMeasurer,
 ) -> HashMap<u32, Rect> {
     // An anonymous block is listed under one of the nodes it wraps, which has no box.
-    let boxes: HashMap<usize, &NodeEntry> = list
+    let boxes: HashMap<NodeId, &NodeEntry> = list
         .entries
         .iter()
         .filter(|entry| !entry.tag.is_empty())
         .map(|entry| (entry.node, entry))
         .collect();
 
-    let mut inline: HashMap<usize, Rect> = HashMap::new();
+    let mut inline: HashMap<NodeId, Rect> = HashMap::new();
     for entry in &list.entries {
         for run in &entry.texts {
             let area = measurer.content_area(run);
@@ -75,7 +75,8 @@ fn computed_rects(
     }
 
     let mut rects = HashMap::new();
-    for (id, node) in doc.tree().iter() {
+    for (_, node) in doc.tree().iter() {
+        let id = node.id;
         let Some(probe_id) = node
             .attrs()
             .and_then(|attrs| {

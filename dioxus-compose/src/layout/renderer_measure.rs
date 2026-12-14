@@ -29,6 +29,7 @@ use compose_rust::schema::{GenericFamily, TypeRole};
 use compose_rust::schema::{OverflowWrap as WireOverflowWrap, WordBreak as WireWordBreak};
 use compose_rust::spans::{TextSpan, TextSpans};
 
+use super::font_face::DeclaredFonts;
 use super::measure::{
     OverflowWrap, ParleyMeasurer, SpanRun, TextLineHeight, TextMeasureRequest, TextMeasurer,
     TextMetrics, TextStyle, TextWhiteSpace, WidthConstraint, WordBreak,
@@ -42,22 +43,39 @@ pub(crate) struct SpanBase {
     pub italic: bool,
     pub underline: bool,
     pub line_through: bool,
+    /// The text's numeric font weight, which picks the `@font-face` of a run that names a
+    /// family without a weight of its own. `0` reads as 400.
+    pub weight: f32,
 }
 
 /// The CSS font family list as compose-rust's font candidates, in the order CSS tries them.
 /// `cursive` and `fantasy` have no counterpart there and are left out, so the next
 /// candidate in the list is the one tried.
-pub(crate) fn font_refs(family: &[String]) -> FontRefs {
-    FontRefs::new(family.iter().filter_map(|name| {
-        Some(match name.as_str() {
-            "system-ui" => FontRef::Generic(GenericFamily::SystemUi),
-            "sans-serif" => FontRef::Generic(GenericFamily::SansSerif),
-            "serif" => FontRef::Generic(GenericFamily::Serif),
-            "monospace" => FontRef::Generic(GenericFamily::Monospace),
-            "cursive" | "fantasy" => return None,
-            other => FontRef::System(other.to_string()),
-        })
-    }))
+///
+/// A family the document declares with `@font-face` is the asset of the face CSS font
+/// matching picks for `weight` and `italic`, in the place the family holds, rather than a
+/// system family of that name.
+pub(crate) fn font_refs(
+    family: &[String],
+    weight: f32,
+    italic: bool,
+    fonts: &DeclaredFonts,
+) -> FontRefs {
+    let mut refs = Vec::with_capacity(family.len());
+    for name in family {
+        match name.as_str() {
+            "system-ui" => refs.push(FontRef::Generic(GenericFamily::SystemUi)),
+            "sans-serif" => refs.push(FontRef::Generic(GenericFamily::SansSerif)),
+            "serif" => refs.push(FontRef::Generic(GenericFamily::Serif)),
+            "monospace" => refs.push(FontRef::Generic(GenericFamily::Monospace)),
+            "cursive" | "fantasy" => {}
+            other => refs.push(match fonts.face(other, weight, italic) {
+                Some(id) => FontRef::Asset(id),
+                None => FontRef::System(other.to_string()),
+            }),
+        }
+    }
+    FontRefs::new(refs)
 }
 
 /// The spans compose-rust takes for `runs` laid over a text of `len` bytes.
@@ -72,6 +90,7 @@ pub(crate) fn wire_spans(
     len: usize,
     base: SpanBase,
     runs: &[SpanRun],
+    fonts: &DeclaredFonts,
     colour: &mut dyn FnMut(Rgba) -> Option<compose_rust::schema::Paint>,
     on_click: &mut dyn FnMut(&SpanRun) -> Option<u64>,
 ) -> TextSpans {
@@ -96,12 +115,15 @@ pub(crate) fn wire_spans(
         span.strikethrough = base.line_through || run.line_through;
         span.color = run.color.and_then(&mut *colour);
         span.on_click = on_click(run);
-        let fonts = run
+        let weight = run
+            .font_weight
+            .unwrap_or(if run.bold { 700.0 } else { base.weight });
+        let run_fonts = run
             .font_family
             .as_deref()
-            .map(font_refs)
+            .map(|family| font_refs(family, weight, span.italic, fonts))
             .unwrap_or_default();
-        spans.push((span, fonts));
+        spans.push((span, run_fonts));
         at = run.end;
     }
     gap(at, len, &mut spans);
@@ -137,7 +159,12 @@ struct Key {
 }
 
 impl Key {
-    fn of(request: &TextMeasureRequest<'_>, spans: &TextSpans, zoom: f32) -> Self {
+    fn of(
+        request: &TextMeasureRequest<'_>,
+        spans: &TextSpans,
+        zoom: f32,
+        fonts: &DeclaredFonts,
+    ) -> Self {
         let style = request.style;
         let (constraint, width) = match request.width {
             WidthConstraint::MinContent => (0, 0.0),
@@ -146,7 +173,9 @@ impl Key {
         };
         Self {
             text: request.text.to_owned(),
-            font: font_refs(&style.font_family).as_bytes().to_vec(),
+            font: font_refs(&style.font_family, style.font_weight, style.italic, fonts)
+                .as_bytes()
+                .to_vec(),
             font_size: style.font_size.to_bits(),
             font_weight: style.font_weight.to_bits(),
             italic: style.italic,
@@ -175,6 +204,8 @@ struct Question {
     style: TextStyle,
     width: WidthConstraint,
     white_space: TextWhiteSpace,
+    /// The faces the document being laid out declared when the question was asked.
+    fonts: DeclaredFonts,
 }
 
 /// A [`TextMeasurer`] that asks the renderer, with Parley standing in for what the
@@ -234,12 +265,12 @@ impl Default for RendererMeasurer {
 
 /// The style the renderer measures with: the properties the page sends when it draws the
 /// run, in the same units, so the measured size is the drawn size.
-fn wire_style(style: &TextStyle, white_space: TextWhiteSpace) -> WireStyle {
+fn wire_style(style: &TextStyle, white_space: TextWhiteSpace, fonts: &DeclaredFonts) -> WireStyle {
     WireStyle {
         // Text from a page has no rung of the type ladder, and only text with none is
         // measured in its own fonts rather than the theme's.
         type_role: TypeRole::None,
-        font: font_refs(&style.font_family),
+        font: font_refs(&style.font_family, style.font_weight, style.italic, fonts),
         font_size: Some(style.font_size),
         font_weight: Some(style.font_weight.round().clamp(1.0, 1000.0) as u16),
         // The page draws a slant as a span over the text, never in the text style, and the
@@ -254,16 +285,8 @@ fn wire_style(style: &TextStyle, white_space: TextWhiteSpace) -> WireStyle {
             TextLineHeight::Normal => style.font_size * 1.2,
         }),
         wrap: white_space.wrap,
-        word_break: Some(match style.word_break {
-            WordBreak::Normal => WireWordBreak::Normal,
-            WordBreak::BreakAll => WireWordBreak::BreakAll,
-            WordBreak::KeepAll => WireWordBreak::KeepAll,
-        }),
-        overflow_wrap: Some(match style.overflow_wrap {
-            OverflowWrap::Normal => WireOverflowWrap::Normal,
-            OverflowWrap::Anywhere => WireOverflowWrap::Anywhere,
-            OverflowWrap::BreakWord => WireOverflowWrap::BreakWord,
-        }),
+        word_break: Some(wire_word_break(style.word_break)),
+        overflow_wrap: Some(wire_overflow_wrap(style.overflow_wrap)),
         // The page's sizes are CSS pixels, which the system's font scale does not enlarge.
         // The page's zoom travels beside the style: `settle` sets it on the requests before
         // the questions are added, the cache key holds it, and a change of zoom clears the
@@ -282,16 +305,27 @@ impl TextMeasurer for RendererMeasurer {
         // Only what changes a size goes in the question: a colour does not.
         // A text with no runs that is slanted all through is drawn as one italic span over
         // every byte, and `wire_spans` gives exactly that span for no runs and a slanted base.
+        // The faces of the document whose layout pass is asking: each document lays out with
+        // its own, so two pages on one screen measure in their own faces.
+        let fonts = super::font_face::in_layout();
         let spans = if runs.is_empty() && !request.style.italic {
             TextSpans::default()
         } else {
             let base = SpanBase {
                 italic: request.style.italic,
+                weight: request.style.font_weight,
                 ..SpanBase::default()
             };
-            wire_spans(request.text.len(), base, runs, &mut |_| None, &mut |_| None)
+            wire_spans(
+                request.text.len(),
+                base,
+                runs,
+                &fonts,
+                &mut |_| None,
+                &mut |_| None,
+            )
         };
-        let key = Key::of(request, &spans, self.zoom);
+        let key = Key::of(request, &spans, self.zoom, &fonts);
         if let Some(metrics) = self.answers.get(&key) {
             return *metrics;
         }
@@ -303,6 +337,7 @@ impl TextMeasurer for RendererMeasurer {
                 style: request.style.clone(),
                 width: request.width,
                 white_space: request.white_space,
+                fonts,
             });
         }
         provisional
@@ -348,11 +383,16 @@ impl TextMeasurer for RendererMeasurer {
             self.requests.text(
                 &question.key.text,
                 &question.spans,
-                &wire_style(&question.style, question.white_space),
+                &wire_style(&question.style, question.white_space, &question.fonts),
                 constraint,
             );
         }
-        match asker.measure(&mut self.requests, &mut self.results) {
+        let asked = {
+            frame_measure_call!(questions.len());
+            let _wait = frame_phase!(MeasureWait);
+            asker.measure(&mut self.requests, &mut self.results)
+        };
+        match asked {
             Ok(()) => {}
             // The renderer has not composed its first frame, so it has nothing to measure
             // with yet. The questions are kept: the layout that used the stand-in answers
@@ -388,5 +428,23 @@ impl TextMeasurer for RendererMeasurer {
             learned = true;
         }
         learned
+    }
+}
+
+/// The wire value of a run's `word-break`.
+pub(crate) fn wire_word_break(word_break: WordBreak) -> WireWordBreak {
+    match word_break {
+        WordBreak::Normal => WireWordBreak::Normal,
+        WordBreak::BreakAll => WireWordBreak::BreakAll,
+        WordBreak::KeepAll => WireWordBreak::KeepAll,
+    }
+}
+
+/// The wire value of a run's `overflow-wrap`.
+pub(crate) fn wire_overflow_wrap(overflow_wrap: OverflowWrap) -> WireOverflowWrap {
+    match overflow_wrap {
+        OverflowWrap::Normal => WireOverflowWrap::Normal,
+        OverflowWrap::Anywhere => WireOverflowWrap::Anywhere,
+        OverflowWrap::BreakWord => WireOverflowWrap::BreakWord,
     }
 }

@@ -1,0 +1,3 @@
+app                      p50 ms   p95 ms   p99 ms   max ms  dropped  p99 over
+dioxus-css               8.4936  18.9108  19.3978  19.7698        0         -
+dioxus-driven            7.6075  19.4162  19.7976  23.9161        4         -

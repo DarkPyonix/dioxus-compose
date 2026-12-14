@@ -2,7 +2,7 @@
 
 [![Test](https://github.com/DarkPyonix/dioxus-compose/actions/workflows/test.yml/badge.svg)](https://github.com/DarkPyonix/dioxus-compose/actions/workflows/test.yml)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](https://github.com/DarkPyonix/dioxus-compose/blob/main/LICENSE)
-[![Rust 1.88+](https://img.shields.io/badge/rust-1.88%2B-orange.svg)](https://www.rust-lang.org)
+[![Rust 1.96+](https://img.shields.io/badge/rust-1.96%2B-orange.svg)](https://www.rust-lang.org)
 
 [English](https://github.com/DarkPyonix/dioxus-compose/blob/main/README.md) · **한국어**
 
@@ -256,7 +256,7 @@ fn main() {
 
 예제의 테스트는 체크아웃에서 cargo 로 돌립니다. 먼저 `./scripts/apply-patches.sh` 를 한 번 실행합니다. 워크스페이스가
 패치된 blitz-dom 사본을 빌드에 쓰기 때문에, 그 사본이 생기기 전에는 cargo 가
-`failed to load source for dependency `blitz-dom` ... .scratch/patched/blitz-dom-0.2.4` 로 멈춥니다.
+`failed to load source for dependency `blitz-dom` ... .scratch/patched/blitz-dom-0.3.0-beta.7` 로 멈춥니다.
 
 ```bash
 ./scripts/apply-patches.sh
@@ -326,7 +326,7 @@ Chromium 과 다르기 때문입니다.
 없습니다. 막히는 일은 워커 스레드에서 돌며 시그널을 고치고 프레임을 요청합니다.
 
 **JavaScript 는 실행하지 않고 아무것도 내려받지 않습니다.** `<script>` 는 아무 일도 하지 않고, 이미지
-URL 은 앱의 `ImageResolver` 가 정한 것을 그립니다.
+URL 은 앱의 `ResourceResolver` 가 정한 것을 그립니다.
 
 ---
 
@@ -354,7 +354,7 @@ Host 가 상호작용 하나에 쓸 수 있는 0.5 ms 를 넘으며, HTML 경로
 ```
 dioxus-compose/
 ├─ dioxus-compose/        # 크레이트: Dioxus 어댑터와 HTML 경로
-│  ├─ src/html.rs         #   dioxus_compose::html: HtmlDom, HtmlConfig, TextMeasurer, ImageResolver
+│  ├─ src/html.rs         #   dioxus_compose::html: HtmlDom, HtmlConfig, TextMeasurer, ResourceResolver
 │  ├─ src/dom, layout, paint  # blitz-dom 문서와 이벤트, 레이아웃 단계, 그리기 목록과 계획
 │  ├─ examples/           #   desktop_demo, 위젯 경로 데모
 │  └─ tests/              #   크레이트 테스트
