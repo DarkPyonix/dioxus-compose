@@ -61,7 +61,10 @@ cargo test -p dioxus-compose "${phases[@]}" --test nfr9_css_transition_scope --t
 # widget and properties only with it on.
 web=(--features mock-renderer,patched-blitz,webview)
 cargo clippy -p dioxus-compose --all-targets "${web[@]}" -- -D warnings
-cargo test -p dioxus-compose "${web[@]}" --test fr92_web_view --test rsx_surface --test property_support_parity
+cargo test -p dioxus-compose "${web[@]}" --test fr92_web_view --test fr92_web_view_in_html --test fr92_no_web_view --test rsx_surface --test property_support_parity
+# A build without debug assertions never opens a page's developer tools, which only a
+# release build can show.
+cargo test -p dioxus-compose "${web[@]}" --release --test fr92_web_view fr92_devtools_off_in_release_builds
 # A headless or documentation build, with neither renderer feature. It has to compile, and
 # the tests that assert it does not quietly pretend to have a renderer only exist in it.
 cargo test -p dioxus-compose --no-default-features
