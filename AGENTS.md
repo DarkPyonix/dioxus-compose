@@ -120,6 +120,11 @@ directly under `docs/`.
     release makes unneeded, in the same pull request. The owner's words, 2026-12-12: "계속
     패치로 유지하되, 외부 라이브러리 버전은 계속해서 최신 버전으로 업데이트 해서 패치가 필요
     엇ㅂ어지면 바로 제거해."
+11. **A branch is deleted the moment it is done** (owner, 2026-12-14, after finding 148
+    branches in the Ember repository: "합쳐지면 바로 바로 지우라고 했지?"). Merge with
+    `gh pr merge --delete-branch`. A closed (unmerged) PR's branch, and a CI, train or probe
+    branch whose run has ended, are deleted the same day. Only `main`, `develop` and
+    `release` stay on the remote; the leader's hourly check counts the remote branches.
 
 ## Where files go
 
