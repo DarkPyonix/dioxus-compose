@@ -4719,18 +4719,21 @@ impl Evaluation {
     }
 }
 
+/// A script whose answer is awaited: the handle that ran it, the number the handle gave
+/// it, and where the answer goes. A handle counts its own requests, so the number alone
+/// does not name one.
+#[cfg(feature = "webview")]
+type Awaited = (
+    compose_rust::web_view::WebViewHandle,
+    u32,
+    std::rc::Rc<std::cell::RefCell<Evaluation>>,
+);
+
 #[cfg(feature = "webview")]
 thread_local! {
-    /// The scripts whose answers are awaited, each under the handle that ran it and the
-    /// number the handle gave it. A handle counts its own requests, so the number alone
-    /// does not name one.
-    static EVALUATIONS: std::cell::RefCell<
-        Vec<(
-            compose_rust::web_view::WebViewHandle,
-            u32,
-            std::rc::Rc<std::cell::RefCell<Evaluation>>,
-        )>,
-    > = const { std::cell::RefCell::new(Vec::new()) };
+    /// The scripts whose answers are awaited.
+    static EVALUATIONS: std::cell::RefCell<Vec<Awaited>> =
+        const { std::cell::RefCell::new(Vec::new()) };
 }
 
 /// What a script run with [`WebViewEval::eval_js`] gives, once the page has answered.

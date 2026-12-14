@@ -2,7 +2,7 @@
 //! handlers hear. What a page does with any of it is the Renderer's, tested there.
 #![cfg(feature = "webview")]
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
 use dioxus_compose::Host;
 use dioxus_compose::prelude::*;
@@ -434,36 +434,47 @@ fn fr92_eval_js_resolves_with_its_result() {
 }
 
 thread_local! {
-    static CONTENT: RefCell<Option<Signal<u32>>> = const { RefCell::new(None) };
+    static NEXT_STEP: Cell<u32> = const { Cell::new(0) };
 }
 
-/// A view whose source and configuration follow a number the test sets.
+/// A view whose source and configuration follow a number the test sets, and a button that
+/// moves the screen to that number.
 fn changing() -> Element {
-    let step = use_signal(|| 0u32);
-    CONTENT.with_borrow_mut(|kept| *kept = Some(step));
+    let mut step = use_signal(|| 0u32);
+    let mut presses = use_signal(|| 0u32);
     let source = match step() {
         0 | 3 => WebSource::url("https://example.com/"),
         1 => WebSource::url("https://example.com/next"),
         _ => WebSource::html_with_base("<p>Hello</p>", "https://example.com/"),
     };
-    let schemes = if step() == 3 { vec!["app".to_owned()] } else { Vec::new() };
+    let schemes = if step() == 3 {
+        vec!["app".to_owned()]
+    } else {
+        Vec::new()
+    };
     rsx! {
         Column {
             WebView {
                 source,
                 config: WebViewConfig { schemes, ..WebViewConfig::default() },
             }
-            Text { text: "{step}" }
+            Button {
+                text: "{presses}",
+                on_click: move |_| {
+                    step.set(NEXT_STEP.with(Cell::get));
+                    presses += 1;
+                },
+            }
         }
     }
 }
 
-fn set_content(host: &mut Host, step: u32) -> Vec<u8> {
-    host.run_in_context(&mut || {
-        let mut signal = CONTENT.with_borrow(|kept| kept.expect("the screen was built"));
-        signal.set(step);
-    });
-    host.render_frame(0).expect("a frame").to_vec()
+fn set_content(host: &mut Host, button: (u32, u64), step: u32) -> Vec<u8> {
+    NEXT_STEP.with(|next| next.set(step));
+    let (batch, _) = host
+        .dispatch(HostEvent::new(button.0, button.1, EventPayload::Clicked))
+        .expect("the press is delivered");
+    batch.to_vec()
 }
 
 /// A new source is sent as the source alone, a document replaces the URL, a change of what
@@ -474,24 +485,25 @@ fn fr92_content_changes_reach_the_wire() {
     let mut host = Host::new(changing);
     let batch = host.rebuild().expect("the first frame builds").to_vec();
     let view = node_of(&decoded(&batch), WidgetKind::WebView);
+    let button = clicks(&decoded(&batch))[0];
 
-    let batch = set_content(&mut host, 1);
+    let batch = set_content(&mut host, button, 1);
     assert_eq!(props_of(&decoded(&batch), view), [PropertyKind::WebUrl]);
 
-    let batch = set_content(&mut host, 2);
+    let batch = set_content(&mut host, button, 2);
     let sent = props_of(&decoded(&batch), view);
     assert!(sent.contains(&PropertyKind::WebHtml), "{sent:?}");
     assert!(sent.contains(&PropertyKind::WebBaseUrl), "{sent:?}");
     assert!(!sent.contains(&PropertyKind::WebSchemes), "{sent:?}");
 
-    let batch = set_content(&mut host, 3);
+    let batch = set_content(&mut host, button, 3);
     let sent = props_of(&decoded(&batch), view);
     assert!(sent.contains(&PropertyKind::WebUrl), "{sent:?}");
     assert!(sent.contains(&PropertyKind::WebSchemes), "{sent:?}");
 
     // The number on screen changes and the view does not: step 3 shows what step 0 did,
     // with the schemes step 3 already sent.
-    let batch = set_content(&mut host, 3);
+    let batch = set_content(&mut host, button, 3);
     assert!(props_of(&decoded(&batch), view).is_empty());
 }
 
@@ -541,12 +553,22 @@ fn fr92_webview_events_reach_their_handlers() {
     let reports = [
         (
             PropertyKind::OnWebNewWindowRequested,
-            web_text(WebTextEvent::NewWindowRequested, 0, web_flags::USER_INITIATED, "https://example.org/"),
+            web_text(
+                WebTextEvent::NewWindowRequested,
+                0,
+                web_flags::USER_INITIATED,
+                "https://example.org/",
+            ),
             "window https://example.org/ true",
         ),
         (
             PropertyKind::OnWebLoadFinished,
-            web_text(WebTextEvent::LoadFinished, 0, web_flags::SUCCESS, "https://example.com/"),
+            web_text(
+                WebTextEvent::LoadFinished,
+                0,
+                web_flags::SUCCESS,
+                "https://example.com/",
+            ),
             "loaded https://example.com/ true",
         ),
         (
@@ -596,7 +618,12 @@ fn fr92_webview_events_reach_their_handlers() {
     host.dispatch(HostEvent::new(
         view,
         on_leaving,
-        web_text(WebTextEvent::FocusLeaving, 0, WebFocusDirection::Forward as u32, ""),
+        web_text(
+            WebTextEvent::FocusLeaving,
+            0,
+            WebFocusDirection::Forward as u32,
+            "",
+        ),
     ))
     .expect("the focus report is delivered");
     assert_eq!(take_heard(), ["leaving Forward"]);

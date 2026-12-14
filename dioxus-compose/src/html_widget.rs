@@ -645,20 +645,26 @@ pub(crate) fn owner_of_editor(token: u32) -> Option<u32> {
 /// The widget's box as the page's layout placed it, handed to the tree through its root
 /// context.
 #[derive(Clone, Copy)]
+#[cfg_attr(
+    not(feature = "webview"),
+    expect(dead_code, reason = "only a web view reads which sides are auto")
+)]
 struct WidgetBox(Signal<(f32, f32)>, Signal<(bool, bool)>);
 
-/// For the root component of a widget tree placed in a page: the box the page gave it, and
-/// which sides of that box the stylesheet left `auto` (width, then height). `None` anywhere
-/// else, a component below the root included, whose size its own parent decides.
+/// For the root of a widget tree placed in a page: the box the page gave it, and which
+/// sides of that box the stylesheet left `auto` (width, then height). The root is the
+/// tree's root component, or a component that one draws directly, so an application can
+/// give a web view its handlers in a root component of its own. `None` anywhere deeper,
+/// whose size its own parent decides.
 ///
 /// A root with no size of its own, such as a web view, reads it to take the page's size on
 /// a side the stylesheet set and to say its own on a side left `auto`, where the box
 /// follows the tree.
+#[cfg(feature = "webview")]
 pub(crate) fn root_box() -> Option<((f32, f32), (bool, bool))> {
-    let scope = dioxus_core::Runtime::try_current()
-        .as_ref()
-        .and_then(|runtime| runtime.try_current_scope_id())?;
-    if scope != ScopeId::APP {
+    let runtime = dioxus_core::Runtime::try_current()?;
+    let scope = runtime.try_current_scope_id()?;
+    if scope != ScopeId::APP && runtime.parent_scope(scope) != Some(ScopeId::APP) {
         return None;
     }
     let WidgetBox(size, auto_axes) = dioxus_core::try_consume_context::<WidgetBox>()?;

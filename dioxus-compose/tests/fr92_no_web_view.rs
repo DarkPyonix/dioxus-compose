@@ -21,7 +21,10 @@ fn hex(bytes: &[u8]) -> String {
 
 #[test]
 fn fr92_apps_without_a_webview_unchanged() {
-    let fixture = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/fr92_no_web_view.batch");
+    let fixture = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/fr92_no_web_view.batch"
+    );
     let mut host = Host::new(app);
     let batch = host.rebuild().expect("the first frame builds").to_vec();
     let expected = std::fs::read(fixture)

@@ -42,18 +42,25 @@ unsafe extern "C" fn measure_every_node(
 }
 
 mod pages {
+    use dioxus_compose::WebView;
     use dioxus_compose::html::prelude::*;
-    use dioxus_compose::{WebView, WebViewProps};
 
-    fn view() -> WebViewProps {
-        WebViewProps::builder().source("https://example.com/").build()
+    /// The tree's root component, drawing the view with a handler, as an application
+    /// would.
+    fn browser() -> Element {
+        rsx! {
+            WebView {
+                source: "https://example.com/",
+                on_load_finished: move |_: (String, bool)| {},
+            }
+        }
     }
 
     /// The stylesheet says nothing of the view's size.
     pub fn unsized_view() -> Element {
         rsx! {
             div { style: "width: 800px; height: 600px",
-                WidgetView { app: WebView, props: view(), style: "display: inline-block" }
+                WidgetView { app: browser, style: "display: inline-block" }
             }
         }
     }
@@ -62,7 +69,7 @@ mod pages {
     pub fn sized_view() -> Element {
         rsx! {
             div { style: "width: 800px; height: 600px",
-                WidgetView { app: WebView, props: view(), style: "display: block; width: 500px; height: 400px" }
+                WidgetView { app: browser, style: "display: block; width: 500px; height: 400px" }
             }
         }
     }
@@ -71,7 +78,7 @@ mod pages {
     pub fn wide_view() -> Element {
         rsx! {
             div { style: "width: 800px; height: 600px",
-                WidgetView { app: WebView, props: view(), style: "display: block; width: 100%" }
+                WidgetView { app: browser, style: "display: block; width: 100%" }
             }
         }
     }
@@ -86,7 +93,10 @@ fn settled_size(page: fn() -> dioxus_compose::Element) -> (f32, f32) {
     let mut read = |batch: &[u8]| {
         for mutation in decode_batch(batch).expect("the Host produced a batch it cannot decode") {
             match mutation {
-                Mutation::Create { node_id, widget } if widget == WidgetKind::WebView => {
+                Mutation::Create {
+                    node_id,
+                    widget: WidgetKind::WebView,
+                } => {
                     view = Some(node_id);
                 }
                 Mutation::SetModifier {
