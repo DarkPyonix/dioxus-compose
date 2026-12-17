@@ -13,6 +13,12 @@ readme = "README.md"
 [lib]
 bench = false
 
+[features]
+# Turns on the wall-clock test that holds the highlighter's web slice to the streaming
+# frame. Off by default because a time means something only in a release build: CI runs
+# it in its own step with `--release --features measure`.
+measure = []
+
 [dependencies]
 # Without the renderer feature: a library that draws markdown has no business deciding
 # whether the application downloads a renderer. The application's own dependency on

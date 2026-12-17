@@ -266,13 +266,26 @@ pub(crate) fn mark_owner_dirty(owner: u32) -> bool {
 /// fills the width it is offered; give it a `height`, a `weight` or `fill_max_height` to
 /// say how tall it is.
 ///
-/// ```ignore
-/// rsx! {
-///     Column {
-///         Text { text: "Notes" }
-///         HtmlView { app: article, height: 320.0 }
+/// ```
+/// use dioxus_compose::prelude::*;
+///
+/// mod page {
+///     use dioxus_compose::html::prelude::*;
+///
+///     pub fn article() -> Element {
+///         rsx! { article { h1 { "Notes" } p { "Written in HTML and CSS." } } }
 ///     }
 /// }
+///
+/// fn notes() -> Element {
+///     rsx! {
+///         Column {
+///             Text { text: "Notes" }
+///             HtmlView { app: page::article, height: 320.0 }
+///         }
+///     }
+/// }
+/// # dioxus_compose::Host::new(notes).rebuild().unwrap();
 /// ```
 #[component]
 pub fn HtmlView(
