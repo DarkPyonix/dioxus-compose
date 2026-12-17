@@ -8,7 +8,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use blitz_dom::{BaseDocument, DocumentMutator, LocalName, Namespace, QualName};
+use blitz_dom::{BaseDocument, DocumentMutator, LocalName, Namespace, NodeData, QualName};
 use dioxus_core::{
     AttributeValue, ElementId, Template, TemplateAttribute, TemplateNode, WriteMutations,
 };
@@ -64,6 +64,8 @@ pub(crate) struct WriterState {
     pub(crate) pending_mounts: Vec<NodeId>,
     /// The most recently added or updated element carrying an active `autofocus` attribute.
     pub(crate) pending_autofocus: Option<NodeId>,
+    /// Document node ids dropped from `blitz-dom`'s slab during the current render pass.
+    pub(crate) removed_nodes: Vec<NodeId>,
 }
 
 impl WriterState {
@@ -174,11 +176,12 @@ pub(crate) struct DomWriter<'a> {
 impl<'a> DomWriter<'a> {
     /// Takes nodes that Dioxus is moving out of wherever they sit now.
     ///
-    /// blitz-dom 0.2.4 inserts a node at its new place and then removes every occurrence of
-    /// it from its old parent's child list. When the old parent is the new parent, which is
-    /// what a keyed reorder is, that removes the node it has just inserted and the node
-    /// drops out of the tree. Detaching first makes every move an insertion of a node with
-    /// no parent. Returns `true` if any of the nodes were already attached in the document.
+    /// blitz-dom 0.2.4 inserted a node at its new place and then removed every occurrence of
+    /// it from its old parent's child list, so a keyed reorder (old parent is the new
+    /// parent) dropped the node it had just inserted. 0.3 detaches moved children before it
+    /// inserts them, but detaching here as well keeps every move an insertion of a node with
+    /// no parent, whatever the release does. Returns `true` if any of the nodes were already
+    /// attached in the document.
     fn detach_moved(&mut self, nodes: &[NodeId]) -> bool {
         let mut any_attached = false;
         for &node in nodes {
@@ -237,10 +240,46 @@ impl<'a> DomWriter<'a> {
         }
     }
 
+    /// Clears document focus if the currently focused node is `root` or any of its
+    /// descendants. Called before detaching or dropping `root` so `blitz-dom`'s
+    /// `clear_focus` snapshots a live node and clears `:focus-within` on surviving
+    /// ancestors while the parent chain is still intact.
+    fn clear_focus_in_subtree(&mut self, root: NodeId) {
+        let Some(focused) = self.mutator.doc.get_focussed_node_id() else {
+            return;
+        };
+        if !is_in_subtree(self.mutator.doc, root, focused) {
+            return;
+        }
+        let mut ancestor = self.mutator.doc.get_node(root).and_then(|n| n.parent);
+        if self.mutator.doc.get_node(focused).is_some() {
+            self.mutator.doc.clear_focus();
+        }
+        while let Some(id) = ancestor {
+            self.state.mark_style_dirty(id);
+            ancestor = self.mutator.doc.get_node(id).and_then(|n| n.parent);
+        }
+    }
+
+    /// Forgets and records every node in `node`'s subtree before `blitz-dom` drops it
+    /// directly (as `set_inner_html` does to an element's existing children).
+    fn record_removed_subtree(&mut self, node: NodeId) {
+        if self.mutator.doc.get_node(node).is_none() {
+            return;
+        }
+        let children = self.mutator.child_ids(node);
+        for child in children {
+            self.record_removed_subtree(child);
+        }
+        self.state.forget(node);
+        self.state.removed_nodes.push(node);
+        self.layout_state.forget(node);
+    }
+
     /// Recursively drops a detached node and its descendants from both `WriterState` and
     /// `blitz-dom`'s slab when the node is not waiting on the writer's stack.
     fn drop_detached_subtree(&mut self, node: NodeId) {
-        if self.state.stack.contains(&node) {
+        if self.state.stack.contains(&node) || self.mutator.doc.get_node(node).is_none() {
             return;
         }
         let children = self.mutator.child_ids(node);
@@ -248,7 +287,11 @@ impl<'a> DomWriter<'a> {
             self.mutator.remove_node(child);
             self.drop_detached_subtree(child);
         }
+        if self.mutator.doc.get_focussed_node_id() == Some(node) {
+            self.mutator.doc.clear_focus();
+        }
         self.state.forget(node);
+        self.state.removed_nodes.push(node);
         self.layout_state.forget(node);
         self.mutator.remove_node_if_unparented(node);
     }
@@ -279,6 +322,17 @@ impl<'a> DomWriter<'a> {
         let top = *self.state.stack.last()?;
         Some(self.mutator.node_at_path(top, path))
     }
+}
+
+fn is_in_subtree(doc: &BaseDocument, root: NodeId, target: NodeId) -> bool {
+    let mut current = Some(target);
+    while let Some(id) = current {
+        if id == root {
+            return true;
+        }
+        current = doc.get_node(id).and_then(|node| node.parent);
+    }
+    false
 }
 
 pub(crate) fn element_name(tag: &str, namespace: Option<&str>) -> QualName {
@@ -389,17 +443,28 @@ fn style_str_only_non_inherited(css: &str) -> bool {
     true
 }
 
+/// Whether the selector flags stylo left on `node` are set to anything. Text and comment
+/// nodes carry none.
+fn has_selector_flags(node: &blitz_dom::Node) -> bool {
+    match &node.data {
+        NodeData::Element(data) | NodeData::AnonymousBlock(data) => {
+            !data.selector_flags.get().is_empty()
+        }
+        NodeData::Document(data) => !data.selector_flags.get().is_empty(),
+        _ => false,
+    }
+}
+
 fn has_slow_selector_flags(mutator: &DocumentMutator<'_>, node: NodeId) -> bool {
     let Some(n) = mutator.doc.get_node(node) else {
         return false;
     };
-    let flags = *n.selector_flags.borrow();
-    if !(flags - flags.for_self()).is_empty() || !flags.is_empty() {
+    if has_selector_flags(n) {
         return true;
     }
     if let Some(parent_id) = n.parent
         && let Some(parent) = mutator.doc.get_node(parent_id)
-        && !parent.selector_flags.borrow().is_empty()
+        && has_selector_flags(parent)
     {
         return true;
     }
@@ -482,7 +547,7 @@ fn mark_inline_style_restyle(
         return;
     }
     if has_slow_selector_flags(mutator, node) {
-        mutator.doc.snapshot_node(node);
+        mutator.doc.snapshot_node(node, &local("style"));
         if let Some(target) = mutator.doc.get_node_mut(node) {
             target.set_restyle_hint(RestyleHint::restyle_subtree());
             target.insert_damage(RestyleDamage::all());
@@ -510,13 +575,12 @@ fn preserve_parent_hint_across_child_list_change(
 ) {
     let saved = parent.and_then(|pid| {
         let p = mutator.doc.get_node(pid)?;
-        if !p.selector_flags.borrow().is_empty() {
+        if has_selector_flags(p) {
             return None;
         }
         let hint = p
-            .stylo_element_data
-            .borrow()
-            .as_ref()
+            .try_stylo_element_data()
+            .and_then(|data| data.get())
             .map(|d| d.hint)
             .unwrap_or_else(RestyleHint::empty);
         Some((pid, hint))
@@ -524,7 +588,8 @@ fn preserve_parent_hint_across_child_list_change(
     op(mutator);
     if let Some((pid, prior_hint)) = saved
         && let Some(p) = mutator.doc.get_node_mut(pid)
-        && let Some(data) = p.stylo_element_data.borrow_mut().as_mut()
+        && let Some(stylo) = p.try_stylo_element_data_mut()
+        && let Some(mut data) = stylo.get_mut()
     {
         data.hint = prior_hint | RestyleHint::RESTYLE_SELF;
     }
@@ -599,14 +664,28 @@ fn set_attribute_value(
 /// the document and only for a value that reads as a boolean, and removing the attribute
 /// does not update it at all, so an app that unticks a box would see it stay ticked. The
 /// app's `checked` is what the box shows, so the state is written here on every change.
+///
+/// blitz-dom 0.3 matches `:checked` against the element state it keeps beside the
+/// checkedness, so both are written together, with the old state snapshotted first.
 fn set_checkedness(mutator: &mut DocumentMutator<'_>, node: NodeId, checked: bool) {
-    if let Some(state) = mutator
+    let current = mutator
+        .doc
+        .get_node(node)
+        .and_then(|node| node.element_data())
+        .and_then(|element| element.checkbox_input_checked());
+    let Some(current) = current else {
+        return;
+    };
+    if current == checked {
+        return;
+    }
+    mutator.doc.snapshot_node_state_only(node);
+    if let Some(element) = mutator
         .doc
         .get_node_mut(node)
         .and_then(|node| node.element_data_mut())
-        .and_then(|element| element.checkbox_input_checked_mut())
     {
-        *state = checked;
+        element.set_checkbox_input_checked(checked);
     }
 }
 
@@ -652,7 +731,7 @@ fn build_template_node(mutator: &mut DocumentMutator<'_>, node: &TemplateNode) -
             id
         }
         TemplateNode::Text { text } => mutator.create_text_node(text),
-        TemplateNode::Dynamic { .. } => mutator.create_comment_node(),
+        TemplateNode::Dynamic { .. } => mutator.create_comment_node(""),
     }
 }
 
@@ -692,7 +771,7 @@ impl WriteMutations for DomWriter<'_> {
     }
 
     fn create_placeholder(&mut self, id: ElementId) {
-        let node = self.mutator.create_comment_node();
+        let node = self.mutator.create_comment_node("");
         self.push_mapped(node, id);
         self.state.mark_tree_dirty(node);
     }
@@ -724,6 +803,7 @@ impl WriteMutations for DomWriter<'_> {
     fn replace_node_with(&mut self, id: ElementId, m: usize) {
         let replacements = self.state.take_stack(m);
         if let Some(anchor) = self.node(id) {
+            self.clear_focus_in_subtree(anchor);
             let parent = self.mutator.doc.get_node(anchor).and_then(|n| n.parent);
             if let Some(parent) = parent {
                 self.state.mark_children_dirty(parent);
@@ -742,6 +822,7 @@ impl WriteMutations for DomWriter<'_> {
         // Take the new nodes first: the path is relative to the node below them.
         let replacements = self.state.take_stack(m);
         if let Some(anchor) = self.node_at_path(path) {
+            self.clear_focus_in_subtree(anchor);
             let parent = self.mutator.doc.get_node(anchor).and_then(|n| n.parent);
             if let Some(parent) = parent {
                 self.state.mark_children_dirty(parent);
@@ -840,6 +921,13 @@ impl WriteMutations for DomWriter<'_> {
             // text form for the document.
             AttributeValue::Listener(_) | AttributeValue::Any(_) => return,
         };
+        if namespace.is_none() && name == "dangerous_inner_html" && text.is_some() {
+            let children = self.mutator.child_ids(node);
+            for child in children {
+                self.clear_focus_in_subtree(child);
+                self.record_removed_subtree(child);
+            }
+        }
         let non_inherited =
             set_attribute_value(&mut self.mutator, node, name, namespace, text.as_deref());
         if namespace.is_none() && name == "checked" {
@@ -911,6 +999,7 @@ impl WriteMutations for DomWriter<'_> {
 
     fn remove_node(&mut self, id: ElementId) {
         if let Some(node) = self.node(id) {
+            self.clear_focus_in_subtree(node);
             if self
                 .mutator
                 .doc

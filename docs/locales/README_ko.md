@@ -2,7 +2,7 @@
 
 [![Test](https://github.com/DarkPyonix/dioxus-compose/actions/workflows/test.yml/badge.svg)](https://github.com/DarkPyonix/dioxus-compose/actions/workflows/test.yml)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](https://github.com/DarkPyonix/dioxus-compose/blob/main/LICENSE)
-[![Rust 1.88+](https://img.shields.io/badge/rust-1.88%2B-orange.svg)](https://www.rust-lang.org)
+[![Rust 1.96+](https://img.shields.io/badge/rust-1.96%2B-orange.svg)](https://www.rust-lang.org)
 
 [English](https://github.com/DarkPyonix/dioxus-compose/blob/main/README.md) · **한국어**
 
@@ -132,7 +132,7 @@ compose-rust 0.0.1 에 의존합니다. HTML 화면은 배치와 그리기 계�
 | 부분 | HTML 화면에서 DOM 이벤트로서의 키와 포커스: compose-rust 가 실어 나르는 유일한 키인 Enter 의 `keydown` 과 `keypress`, 입력 칸의 `focus`, `blur`, `focusin`, `focusout`. Host 에서 테스트함. compose-rust 는 입력 칸이 포커스를 잃는 것은 알리지만 얻는 것은 알리지 않아서 `focus` 는 첫 입력과 함께 오고, 키를 뗀 것은 실어 나르지 않아서 `keyup` 은 보내지 않음([#43](https://github.com/DarkPyonix/dioxus-compose/issues/43)) |
 | 부분 | HTML 화면의 `prefers-color-scheme` 은 앱이 실행 중에 테마를 밝게나 어둡게 바꾸면 따라감. 시스템의 변화는 렌더러가 적용하고 Host 에 알리지 않아서, 시스템을 따르는 테마에서는 설정한 색 구성표를 유지함([#43](https://github.com/DarkPyonix/dioxus-compose/issues/43)) |
 | 구현 | Host 에서 CSS 2D 변환(`translate`, `rotate`, `scale`, `skew`, `matrix()`, `transform-origin`)과 CSS transition, animation: 변환된 상자는 레이아웃 자리를 지킨 채 행렬을 싣고, 포인터는 그려진 모양에 닿고, `opacity`, `transform`, `background-color` 의 움직임은 렌더러가 재생하도록 설명으로 넘기며, 레이아웃을 바꾸는 움직임은 Host 가 프레임마다 돌립니다([#46](https://github.com/DarkPyonix/dioxus-compose/issues/46), [#47](https://github.com/DarkPyonix/dioxus-compose/issues/47)) |
-| 부분 | 변환을 화면에 그리기: 2D 변환은 compose-rust 0.0.2 의 `Transform` 수정자로 갑니다. compose-rust 0.0.2 가 애니메이션 레코드를 싣지만 transition 과 animation 은 아직 렌더러에 쓰지 않고, 3D 변환은 경고와 함께 건너뜁니다([#46](https://github.com/DarkPyonix/dioxus-compose/issues/46), [#47](https://github.com/DarkPyonix/dioxus-compose/issues/47)) |
+| 부분 | 변환을 화면에 그리기: 2D 변환은 compose-rust 0.0.2 의 `Transform` 수정자로 갑니다. compose-rust 0.0.2 가 애니메이션 레코드를 싣지만 transition 과 animation 은 아직 렌더러에 쓰지 않습니다. 3D 변환은 compose-rust 의 `Transform3D` 수정자로 가고, `transform-style: preserve-3d` 는 경고와 함께 평면으로 그리며, 3D 변환을 지나는 transition 과 animation 은 4x4 행렬로 재생합니다([#46](https://github.com/DarkPyonix/dioxus-compose/issues/46), [#47](https://github.com/DarkPyonix/dioxus-compose/issues/47)) |
 | 계획 | VS Code 처럼 HTML 화면 확대 |
 | 계획 | 한 화면에 HTML 과 위젯 |
 | 계획 | 마크다운 크레이트 `dioxus-compose-markdown`([#24](https://github.com/DarkPyonix/dioxus-compose/issues/24). 초안 [#68](https://github.com/DarkPyonix/dioxus-compose/pull/68)) |
@@ -256,7 +256,7 @@ fn main() {
 
 예제의 테스트는 체크아웃에서 cargo 로 돌립니다. 먼저 `./scripts/apply-patches.sh` 를 한 번 실행합니다. 워크스페이스가
 패치된 blitz-dom 사본을 빌드에 쓰기 때문에, 그 사본이 생기기 전에는 cargo 가
-`failed to load source for dependency `blitz-dom` ... .scratch/patched/blitz-dom-0.2.4` 로 멈춥니다.
+`failed to load source for dependency `blitz-dom` ... .scratch/patched/blitz-dom-0.3.0-beta.7` 로 멈춥니다.
 
 ```bash
 ./scripts/apply-patches.sh
@@ -326,7 +326,7 @@ Chromium 과 다르기 때문입니다.
 없습니다. 막히는 일은 워커 스레드에서 돌며 시그널을 고치고 프레임을 요청합니다.
 
 **JavaScript 는 실행하지 않고 아무것도 내려받지 않습니다.** `<script>` 는 아무 일도 하지 않고, 이미지
-URL 은 앱의 `ImageResolver` 가 정한 것을 그립니다.
+URL 은 앱의 `ResourceResolver` 가 정한 것을 그립니다.
 
 ---
 
@@ -354,7 +354,7 @@ Host 가 상호작용 하나에 쓸 수 있는 0.5 ms 를 넘으며, HTML 경로
 ```
 dioxus-compose/
 ├─ dioxus-compose/        # 크레이트: Dioxus 어댑터와 HTML 경로
-│  ├─ src/html.rs         #   dioxus_compose::html: HtmlDom, HtmlConfig, TextMeasurer, ImageResolver
+│  ├─ src/html.rs         #   dioxus_compose::html: HtmlDom, HtmlConfig, TextMeasurer, ResourceResolver
 │  ├─ src/dom, layout, paint  # blitz-dom 문서와 이벤트, 레이아웃 단계, 그리기 목록과 계획
 │  ├─ examples/           #   desktop_demo, 위젯 경로 데모
 │  └─ tests/              #   크레이트 테스트

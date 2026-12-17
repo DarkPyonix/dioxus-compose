@@ -6,12 +6,10 @@
 
 use blitz_dom::Node;
 use style::properties::ComputedValues;
-use style::properties::generated::longhands::background_clip::single_value::computed_value::T as BackgroundClip;
-use style::properties::generated::longhands::background_origin::single_value::computed_value::T as BackgroundOrigin;
-use style::properties::generated::longhands::object_fit::computed_value::T as StyloObjectFit;
 use style::values::computed::{
-    BackgroundSize, Color, Gradient, Image, Length, LengthPercentage, LineDirection,
-    NonNegativeLength, NonNegativeLengthPercentage,
+    BackgroundClip, BackgroundOrigin, BackgroundSize, Color, Gradient, Image, Length,
+    LengthPercentage, LineDirection, NonNegativeLength, NonNegativeLengthPercentage,
+    ObjectFit as StyloObjectFit,
 };
 use style::values::generics::background::GenericBackgroundSize;
 use style::values::generics::image::{
@@ -76,7 +74,7 @@ pub(crate) fn canvas_layers(
 /// it decides where the canvas background comes from.
 pub(crate) fn has_background_image(style: &ComputedValues) -> bool {
     style
-        .clone_background_image()
+        .slow_clone_background_image()
         .0
         .iter()
         .any(|image| !matches!(image, Image::None))
@@ -88,13 +86,13 @@ fn resolve_layers(
     painting: Option<Rect>,
     lookup: &mut ImageLookup<'_>,
 ) -> Vec<BackgroundLayer> {
-    let images = style.clone_background_image();
-    let clips = style.clone_background_clip();
-    let origins = style.clone_background_origin();
-    let sizes = style.clone_background_size();
-    let repeats = style.clone_background_repeat();
-    let xs = style.clone_background_position_x();
-    let ys = style.clone_background_position_y();
+    let images = style.slow_clone_background_image();
+    let clips = style.slow_clone_background_clip();
+    let origins = style.slow_clone_background_origin();
+    let sizes = style.slow_clone_background_size();
+    let repeats = style.slow_clone_background_repeat();
+    let xs = style.slow_clone_background_position_x();
+    let ys = style.slow_clone_background_position_y();
 
     // CSS repeats the shorter lists to match the number of images.
     fn nth<T>(list: &[T], index: usize) -> Option<&T> {
@@ -112,7 +110,11 @@ fn resolve_layers(
                 .copied()
                 .unwrap_or(BackgroundClip::BorderBox)
             {
-                BackgroundClip::BorderBox => boxes.border,
+                // `border-area` is the border box; `text` (clipping to the glyphs) is not
+                // drawn, so the layer covers the border box as it did before stylo parsed it.
+                BackgroundClip::BorderBox | BackgroundClip::BorderArea | BackgroundClip::Text => {
+                    boxes.border
+                }
                 BackgroundClip::PaddingBox => boxes.padding,
                 BackgroundClip::ContentBox => boxes.content,
             },
@@ -660,24 +662,47 @@ fn mix(a: Rgba, b: Rgba, weight: f32) -> Rgba {
     }
 }
 
-/// The image of an `<img>` element: its source and where it is drawn in the content box.
-/// `None` without a `src`.
+/// The markup of the inline `<svg>` element `node` and everything inside it, as an SVG
+/// reader takes it: with the SVG namespace on the root, which HTML leaves implicit and SVG
+/// readers require. blitz-dom writes every `currentColor` as the colour of the element that
+/// uses it while it serializes.
+fn inline_svg_markup(node: &Node) -> String {
+    let mut markup = node.outer_html();
+    let open_tag = markup.find('>').unwrap_or(markup.len());
+    if markup.starts_with("<svg") && !markup[..open_tag].contains("xmlns=") {
+        markup.insert_str("<svg".len(), " xmlns=\"http://www.w3.org/2000/svg\"");
+    }
+    markup
+}
+
+/// The image of an `<img>` element or an inline `<svg>`: its source and where it is drawn
+/// in the content box. `None` for an `<img>` without a `src`, and for any other element.
 pub(crate) fn replaced_image(
     node: &Node,
     style: &ComputedValues,
     content: Rect,
     lookup: &ImageLookup<'_>,
 ) -> Option<ReplacedImage> {
-    let source = lookup.source(img_src(node)?)?;
     let element = node.element_data()?;
+    let inline_svg = (&*element.name.local == "svg").then(|| inline_svg_markup(node));
+    let source = match inline_svg {
+        Some(_) => String::new(),
+        None => lookup.source(img_src(node)?)?,
+    };
     let alt = element.attr(local("alt")).map(str::to_string);
-    // The size layout used: what the resolver answered, written onto the element before
-    // layout. Reading it back keeps the drawn image and the laid-out box in agreement.
+    // The size layout used: for an `<img>`, what the resolver answered, written onto the
+    // element before layout; for an inline `<svg>`, the size blitz-dom read from its
+    // markup. Reading it back keeps the drawn image and the laid-out box in agreement.
     let natural = element
         .raster_image_data()
         .map(|image| (image.width as f32, image.height as f32))
+        .or_else(|| {
+            element
+                .svg_data()
+                .map(|tree| (tree.size().width(), tree.size().height()))
+        })
         .filter(|(width, height)| *width > 0.0 && *height > 0.0);
-    let fit = match style.clone_object_fit() {
+    let fit = match style.slow_clone_object_fit() {
         StyloObjectFit::Fill => ObjectFit::Fill,
         StyloObjectFit::Contain => ObjectFit::Contain,
         StyloObjectFit::Cover => ObjectFit::Cover,
@@ -705,7 +730,7 @@ pub(crate) fn replaced_image(
                     (natural_width * scale, natural_height * scale)
                 }
             };
-            let position = style.clone_object_position();
+            let position = style.slow_clone_object_position();
             Rect::new(
                 content.x
                     + position
@@ -724,11 +749,13 @@ pub(crate) fn replaced_image(
     };
     Some(ReplacedImage {
         source,
+        inline_svg,
         alt,
         content_rect: content,
         image_rect,
         fit,
         natural_size: natural,
+        color: convert::text_color(style),
         // Filled in by the display list builder, which holds the alt text layout measured.
         fallback: None,
     })

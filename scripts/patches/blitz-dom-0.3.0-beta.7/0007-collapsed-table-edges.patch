@@ -1,0 +1,41 @@
+diff -ruN a/src/layout/table.rs b/src/layout/table.rs
+--- a/src/layout/table.rs	2026-12-11 11:31:28
++++ b/src/layout/table.rs	2026-12-11 11:31:28
+@@ -491,11 +491,33 @@
+     };
+ 
+     if border_collapse == BorderCollapse::Collapse {
++        // The table's own edges are the outer sides of its outermost cells, not the gutter
++        // between cells: a cell with only a bottom border gives the table a bottom edge and
++        // no top edge, as in Chromium.
++        let last_row = cells.iter().map(|cell| cell.row).max().unwrap_or(0);
++        let last_column = cells.iter().map(|cell| cell.column).max().unwrap_or(0);
++        let edge = |keep: &dyn Fn(&TableCell) -> bool, side: &dyn Fn(&Border) -> f32| {
++            let width = cells
++                .iter()
++                .filter(|cell| keep(cell))
++                .filter_map(|cell| doc.nodes[cell.node_id].primary_styles())
++                .map(|styles| side(&styles.get_border()))
++                .fold(0.0_f32, f32::max);
++            style_helpers::length(width)
++        };
+         style.border = taffy::Rect {
+-            left: style.gap.width,
+-            right: style.gap.width,
+-            top: style.gap.height,
+-            bottom: style.gap.height,
++            left: edge(&|cell| cell.column == 0, &|border| {
++                side_width(border.border_left_width.0, border.border_left_style)
++            }),
++            right: edge(&|cell| cell.column == last_column, &|border| {
++                side_width(border.border_right_width.0, border.border_right_style)
++            }),
++            top: edge(&|cell| cell.row == 0, &|border| {
++                side_width(border.border_top_width.0, border.border_top_style)
++            }),
++            bottom: edge(&|cell| cell.row == last_row, &|border| {
++                side_width(border.border_bottom_width.0, border.border_bottom_style)
++            }),
+         };
+     }
+ 

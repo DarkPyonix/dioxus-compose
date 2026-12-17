@@ -18,7 +18,7 @@ use dioxus_compose::Host;
 use dioxus_compose::prelude::*;
 use dioxus_compose::protocol::{HostEvent, Mutation, PropertyValue, decode_batch};
 use dioxus_compose::schema::{
-    EventPayload, MODIFIER_SCHEMA, Modifier, PROPERTY_SCHEMA, PointerKind, PointerType,
+    EventPayload, MODIFIER_SCHEMA, MediaOp, Modifier, PROPERTY_SCHEMA, PointerKind, PointerType,
     PropertyKind, WIDGET_SCHEMA, WheelDeltaMode, WidgetKind,
 };
 use dioxus_compose::spans::{TextSpan, TextSpans};
@@ -31,6 +31,15 @@ fn css_font() -> FontRefs {
         FontRef::Generic(GenericFamily::Monospace),
     ])
 }
+
+/// Runs that each name OpenType features of their own.
+fn featured_spans() -> TextSpans {
+    TextSpans::new_with_features([(TextSpan::new(0, 3), vec![FontFeature::new(b"tnum", 1)])])
+        .with_metrics([dioxus_compose::spans::SpanMetric::new(0, 18.0, 0.5)])
+}
+
+/// The platform view the `NativeView` in `surface()` is handed.
+const VIEW: NativeHandle = NativeHandle(0x5eed);
 
 /// Its runs: one names a font of its own.
 fn css_spans() -> TextSpans {
@@ -133,8 +142,78 @@ const TWO_SELECTIONS: [u8; 32] = [
 ];
 
 /// Every element the prelude exports, once, with its main properties and handlers.
+/// The web view of `surface()`. Without the `webview` feature the crate has no `WebView`
+/// to write, and the checks below leave the web view's widget and properties out.
+#[cfg(feature = "webview")]
+fn web_part() -> Element {
+    let web = use_web_view();
+    rsx! {
+        WebView {
+            source: WebSource::html_with_base("<p>hello</p>", "https://example.com/"),
+            width: 320.0,
+            height: 200.0,
+            visible: false,
+            handle: web,
+            config: WebViewConfig {
+                dev_tools: true,
+                profile: Some("mail".to_owned()),
+                document_start_scripts: vec!["window.a = 1".to_owned()],
+                user_agent_suffix: Some("Inbox/1".to_owned()),
+                schemes: vec!["app".to_owned()],
+                allowed_origins: vec!["https://example.com".to_owned()],
+                file_root: Some(std::path::PathBuf::from("/srv/pages")),
+            },
+            on_navigation_starting: move |navigation: WebNavigation| {
+                navigation.consume();
+                fired(format!("WebView.on_navigation_starting({},{})", navigation.url(), navigation.user_initiated()))
+            },
+            on_new_window_requested: move |(url, asked): (String, bool)| {
+                fired(format!("WebView.on_new_window_requested({url},{asked})"))
+            },
+            on_load_finished: move |(url, loaded): (String, bool)| {
+                fired(format!("WebView.on_load_finished({url},{loaded})"))
+            },
+            on_title_changed: move |title: String| fired(format!("WebView.on_title_changed({title})")),
+            on_message: move |json: String| fired(format!("WebView.on_message({json})")),
+            on_resource_requested: move |request: WebResourceRequest| {
+                fired(format!("WebView.on_resource_requested({} {})", request.method, request.url));
+                request.responder.answer(200, "text/plain", &[], b"ok".to_vec());
+            },
+            on_resource_cancelled: move |request: u32| {
+                fired(format!("WebView.on_resource_cancelled({request})"))
+            },
+            on_script_result: move |(request, result): (u32, Result<String, String>)| {
+                fired(format!("WebView.on_script_result({request},{result:?})"))
+            },
+            on_focus_leaving: move |direction: WebFocusDirection| {
+                fired(format!("WebView.on_focus_leaving({direction:?})"))
+            },
+            on_focus_change: move |focused: bool| fired(format!("WebView.on_focus_change({focused})")),
+            on_process_gone: move |reason: String| fired(format!("WebView.on_process_gone({reason})")),
+            on_unavailable: move |unavailable: WebViewUnavailable| {
+                fired(format!("WebView.on_unavailable({})", unavailable.reason()))
+            },
+            Text { text: "No web view here" }
+        }
+        // A page by address: the other way a web view is given its content.
+        WebView { source: WebSource::url("https://example.com/"), width: 320.0, height: 200.0 }
+    }
+}
+
+#[cfg(not(feature = "webview"))]
+fn web_part() -> Element {
+    rsx! {}
+}
+
+/// Whether a widget or a property of the schema belongs to the web view, which only a
+/// build with the `webview` feature can write.
+fn web_only(name: &str) -> bool {
+    !cfg!(feature = "webview") && (name.starts_with("Web") || name.starts_with("OnWeb"))
+}
+
 fn surface() -> Element {
     let (text, spans) = spans();
+    let rich = use_rich_text();
     rsx! {
         window {
             title: "Inbox",
@@ -169,12 +248,15 @@ fn surface() -> Element {
             },
             onunavailable: move |_| fired("window.onunavailable"),
             onclosed: move |_| fired("window.onclosed"),
+            onbackrequested: move |request: Event<BackRequest>| {
+                fired(format!("window.onbackrequested({:?})", request.data().source()))
+            },
             report_size: true,
             Scaffold {
                 background: Paint::Role(ColorRole::Background),
                 material: MaterialRole::Chrome,
                 top_bar: rsx! {
-                    TopAppBar { title: "Inbox", fill_max_width: true }
+                    TopAppBar { title: "Inbox", fill_max_width: true, separator: true }
                 },
                 bottom_bar: rsx! {
                     Navigation {
@@ -212,6 +294,7 @@ fn surface() -> Element {
                     corner_curve: 0.6,
                     semantics: column_semantics(),
                     accessible_name: "Mail",
+                    active_descendant: "surface-spacer",
                     on_window_drag_over: move |over: WindowDragOver| {
                         fired(format!("Column.on_window_drag_over({:?},{})", over.kind, over.window))
                     },
@@ -222,6 +305,12 @@ fn surface() -> Element {
                         size.width_dp, size.height_dp
                     )),
                     material: MaterialRole::Thin,
+                    backdrop: Backdrop::new(24.0, 1.8, SURFACE),
+                    mask: Mask::new(1).size(24.0, -1.0),
+                    size_motion: SizeMotion::new(MotionRole::Quick).height_only(),
+                    on_back_requested: move |request: BackRequest| {
+                        fired(format!("Column.on_back_requested({:?})", request.source()))
+                    },
                     weight: 1.0,
                     fill_max_width: true,
                     fill_max_height: true,
@@ -242,6 +331,15 @@ fn surface() -> Element {
                     on_pointer: move |event: PointerEvent| {
                         fired(format!("Column.on_pointer({:?})", event.kind()))
                     },
+                    nested_scroll_kinds: NestedScrollKinds::PRE_SCROLL.union(NestedScrollKinds::POST_SCROLL),
+                    on_nested_scroll: move |step: NestedScroll| {
+                        step.consume(0.0, 5.0);
+                        fired(format!("Column.on_nested_scroll({:?})", step.phase()))
+                    },
+                    on_text_input: move |input: TextInput| {
+                        fired(format!("Column.on_text_input({:?},{})", input.phase(), input.text()))
+                    },
+                    text_input_caret: [1.0, 2.0, 3.0, 4.0],
                     Row {
                         width: 320.0,
                         height: 48.0,
@@ -252,7 +350,7 @@ fn surface() -> Element {
                         space_role: SpaceRole::Xs,
                         alignment: Alignment::CenterStart,
                         radio_group: true,
-                        Spacer { width: 16.0, height: 16.0 }
+                        Spacer { width: 16.0, height: 16.0, descendant_key: "surface-spacer" }
                         Separator {}
                         Divider { vertical: true }
                     }
@@ -289,11 +387,15 @@ fn surface() -> Element {
                             soft_wrap: false,
                             font_feature_settings: [(b"tnum", 1), (b"liga", 0)],
                         }
+                        Text { text: "123", spans: featured_spans() }
                     }
                     TextField {
                         placeholder: "Search",
+                        placeholder_color: SECONDARY,
+                        caret_color: PRIMARY,
                         enabled: true,
                         multiline: true,
+                        read_only: true,
                         type_role: TypeRole::Mono,
                         font: css_font(),
                         on_value_change: move |value: String| fired(format!("TextField.on_value_change({value})")),
@@ -301,6 +403,12 @@ fn surface() -> Element {
                         on_focus_lost: move |_| fired("TextField.on_focus_lost"),
                         on_key_down: move |event: KeyEvent| fired(format!("TextField.on_key_down({:?})", event.key())),
                         bare: true,
+                        on_paste: move |request: dioxus_compose::PasteRequest| fired(format!(
+                            "TextField.on_paste({:?})", request.text()
+                        )),
+                        line_height_em: 1.25,
+                        obscured: true,
+                        input_kind: dioxus_compose::schema::TextInputKind::Number,
                         font_feature_settings: vec![FontFeature::SLASHED_ZERO],
                         on_motion_finished: move |size: MotionFinished| fired(format!(
                             "TextField.on_motion_finished({},{})",
@@ -315,10 +423,21 @@ fn surface() -> Element {
                             event.code(),
                             event.text()
                         )),
+                        rich_text: rich,
+                        on_text_format: move |format: TextFormat| fired(format!(
+                            "TextField.on_text_format({:?})",
+                            format.bold
+                        )),
+                        on_rich_text_change: move |document: RichDocument| fired(format!(
+                            "TextField.on_rich_text_change({})",
+                            document.text
+                        )),
                     }
+                    Spacer { weight: 2.0, weight_fill: false }
                     ScrollColumn {
                         fill_max_width: true,
                         snap: Snap::ItemStart,
+                        scrollbar_width: dioxus_compose::schema::ScrollbarWidth::Thin,
                         on_scroll_changed: move |change: ScrollChange| fired(format!(
                             "ScrollColumn.on_scroll_changed({},{},{},{},{},{},{},{},{},{})",
                             change.item,
@@ -332,8 +451,45 @@ fn surface() -> Element {
                             change.viewport_width_px,
                             change.viewport_height_px
                         )),
-                        Image { asset_id: 7, width: 64.0, height: 64.0, content_scale: ContentScale::Crop }
+                        Image { asset_id: 7, width: 64.0, height: 64.0, content_scale: ContentScale::Crop, playback: dioxus_compose::schema::ImagePlayback::Once }
+                        {web_part()}
+                        VideoPlayer {
+                            source: "https://example.com/film.mp4",
+                            playing: true,
+                            volume: 0.5,
+                            rate: 1.5,
+                            position_interval: std::time::Duration::from_millis(250),
+                            poster: 9_u32,
+                            content_scale: ContentScale::Crop,
+                            description: "The trailer",
+                            plays_in_background: true,
+                            on_state_changed: move |report: MediaEvent| {
+                                fired(format!(
+                                    "VideoPlayer.on_state_changed({:?},{},{})",
+                                    report.state(),
+                                    report.position().as_millis(),
+                                    report.is_position_report()
+                                ))
+                            },
+                            on_error: move |failure: MediaFailure| {
+                                fired(format!(
+                                    "VideoPlayer.on_error({:?},{})",
+                                    failure.code(),
+                                    failure.message()
+                                ))
+                            },
+                        }
+                        AudioPlayer {
+                            source: MediaSource::Asset(12),
+                            muted: true,
+                            looping: true,
+                            controls: false,
+                            on_state_changed: move |report: MediaEvent| {
+                                fired(format!("AudioPlayer.on_state_changed({:?})", report.state()))
+                            },
+                        }
                         Icon { asset_id: 8, color: TERTIARY }
+                        Icon { icon_asset: 11_u32, color: PRIMARY }
                     }
                     SplitPane {
                         value: 320.0,
@@ -372,10 +528,13 @@ fn surface() -> Element {
                         folds: compose_rust::code::Folds::new([compose_rust::code::Fold::new(0, 0, 1)]),
                         gutter_decorations: compose_rust::code::GutterDecorations::new([compose_rust::code::GutterDecoration::dot(0, 0, 1)]),
                         tab_width: 4_u32,
+                        font_feature_settings: [(b"liga", 0), (b"calt", 0)],
                         line_numbers: false,
                         gutter_min_width: 40.0,
                         gutter_padding: 6.0,
                         text_inset: 8.0,
+                        fold_column_width: 14.0,
+                        insert_spaces: false,
                         colors: editor_colors(),
                         on_code_metrics: move |metrics: CodeMetrics| fired(format!("CodeEditor.on_code_metrics({})", metrics.line_height_px)),
                         on_code_scrolled: move |scroll: CodeScroll| fired(format!("CodeEditor.on_code_scrolled({})", scroll.offset_px)),
@@ -402,6 +561,8 @@ fn surface() -> Element {
                         minimap: MinimapSide::Left,
                         view_zones: editor_zones(),
                         word_wrap: WordWrap::Column(80),
+                        content_padding_dp: (12.0, 24.0),
+                        fixed_gutter_columns: true,
                         on_edit_group_result: move |result: EditGroupResult| fired(format!(
                             "CodeEditor.on_edit_group_result({},{:?})",
                             result.request_id, result.status
@@ -431,6 +592,7 @@ fn surface() -> Element {
                     }
                     ScrollRow {
                         fill_max_width: true,
+                        sticky: true,
                         snap: Snap::ItemStart,
                         Chip {
                             text: "Unread",
@@ -450,8 +612,13 @@ fn surface() -> Element {
                         Checkbox {
                             checked: true,
                             enabled: true,
+                            indeterminate: true,
                             container_color: PRIMARY,
                             check_color: SURFACE,
+                            outline_color: OUTLINE,
+                            outline_width: 1.5,
+                            mixed_fill: false,
+                            mixed_bar: (2.0, 3.0, 1.0),
                             size: 18.0,
                             on_change: move |value: bool| fired(format!("Checkbox.on_change({value})")),
                         }
@@ -468,6 +635,8 @@ fn surface() -> Element {
                             enabled: true,
                             track_color: SECONDARY,
                             thumb_color: SURFACE,
+                            thumb_elevation: 2.0,
+                            track_border: (1.5, OUTLINE),
                             size: (52.0, 32.0),
                             on_change: move |value: bool| fired(format!("Switch.on_change({value})")),
                         }
@@ -543,6 +712,7 @@ fn surface() -> Element {
                     FileDropTarget {
                         alignment: Alignment::Center,
                         on_files_entered: move |_| fired("FileDropTarget.on_files_entered"),
+                        on_files_left: move |_| fired("FileDropTarget.on_files_left"),
                         on_files_dropped: move |drop: FileDrop| {
                             fired(format!("FileDropTarget.on_files_dropped({:?})", drop.paths()))
                         },
@@ -560,11 +730,39 @@ fn surface() -> Element {
                         on_dismiss: move |_| fired("Menu.on_dismiss"),
                         anchor: rsx! { Text { text: "menu anchor" } },
                         Text { text: "menu entry" }
+                        // A menu item with the text of the key that does the same thing. Its
+                        // press is heard under the floating action's label, so whichever
+                        // button the handler table finds first, the expected call is made.
+                        Button {
+                            text: "Save",
+                            shortcut_label: "Ctrl+S",
+                            menu_entry: true,
+                            on_click: move |_| fired("Button.on_click"),
+                        }
+                        // A submenu, named by its anchor. Its dismissal is heard under the
+                        // same label, so whichever menu the handler table finds first, the
+                        // label it expects is the one called.
+                        Menu {
+                            expanded: true,
+                            menu_entry: true,
+                            on_dismiss: move |_| fired("Menu.on_dismiss"),
+                            anchor: rsx! { Text { text: "Export" } },
+                            Button {
+                                text: "PDF",
+                                menu_entry: true,
+                                on_click: move |_| fired("Button.on_click"),
+                            }
+                        }
                     }
                     Sheet {
                         open: true,
                         scrim: SCRIM,
                         max_height_fraction: 0.6,
+                        sheet_handle: Some(false),
+                        presentation: SheetPresentation::Centered,
+                        max_width: 480_u32,
+                        detents: SheetDetents::MEDIUM | SheetDetents::LARGE,
+                        drag_to_dismiss: false,
                         on_dismiss: move |_| fired("Sheet.on_dismiss"),
                         Text { text: "sheet body" }
                     }
@@ -583,9 +781,24 @@ fn surface() -> Element {
                         align: PopoverAlign::End,
                         offset: 6.0,
                         scrim: true,
+                        side_box: "surface-spacer",
                         on_dismiss: move |_| fired("Popover.on_dismiss"),
                         anchor: rsx! { Text { text: "popover anchor" } },
                         Text { text: "popover body" }
+                    }
+                    NativeView {
+                        handle: VIEW,
+                        visible: false,
+                        width: 200.0,
+                        size_in: SizeIn::new().min_height(80.0).max_height(240.0),
+                        aspect_ratio: 1.5,
+                        match_height_constraints_first: true,
+                        min_touch_target: 48.0,
+                        overlay: SCRIM,
+                        unbounded_width: true,
+                        on_focus_change: move |focused: bool| {
+                            fired(format!("NativeView.on_focus_change({focused})"))
+                        },
                     }
                 }
             }
@@ -710,11 +923,11 @@ fn build() -> (Host, Wire) {
     ] {
         let (node_id, handler_id) = wire.handler(kind, PropertyKind::OnRangeRequested);
         let batch = host
-            .dispatch(HostEvent {
+            .dispatch(HostEvent::new(
                 node_id,
                 handler_id,
-                payload: EventPayload::RangeRequested { start: 0, count: 2 },
-            })
+                EventPayload::RangeRequested { start: 0, count: 2 },
+            ))
             .unwrap_or_else(|error| panic!("asking {kind:?} for its first items failed: {error:?}"))
             .0
             .to_vec();
@@ -760,6 +973,15 @@ fn pair_bytes(a: f32, b: f32) -> Expect {
     let mut out = Vec::with_capacity(8);
     out.extend_from_slice(&a.to_le_bytes());
     out.extend_from_slice(&b.to_le_bytes());
+    is(Value::Bytes(out))
+}
+
+/// A width and a paint as the `Border` modifier orders them: an `f32`, then the paint's
+/// `u64` bits, little-endian.
+fn border_bytes(width: f32, paint: Paint) -> Expect {
+    let mut out = Vec::with_capacity(12);
+    out.extend_from_slice(&width.to_le_bytes());
+    out.extend_from_slice(&paint.to_bits().to_le_bytes());
     is(Value::Bytes(out))
 }
 
@@ -812,6 +1034,18 @@ fn expectations() -> Vec<(WidgetKind, Vec<(PropertyKind, Expect)>)> {
                 (P::UserSelect, role(UserSelect::None)),
                 (P::PointerKinds, int(1 | 64)),
                 (P::OnPointer, Handler),
+                (P::NestedScrollKinds, int(1 | 2)),
+                (P::OnNestedScroll, Handler),
+                (P::OnTextInput, Handler),
+                (
+                    P::TextInputCaret,
+                    is(Value::Bytes(
+                        [1.0_f32, 2.0, 3.0, 4.0]
+                            .iter()
+                            .flat_map(|value| value.to_le_bytes())
+                            .collect(),
+                    )),
+                ),
                 (P::TearOffKey, text("tab:inbox")),
                 (P::OnWindowDragOver, Handler),
                 (P::AccessibleName, text("Mail")),
@@ -882,6 +1116,9 @@ fn expectations() -> Vec<(WidgetKind, Vec<(PropertyKind, Expect)>)> {
                     P::FontFeatureSettings,
                     is(Value::Bytes(b"zero\x01\0\0\0".to_vec())),
                 ),
+                (P::RichText, flag(true)),
+                (P::OnTextFormat, Handler),
+                (P::OnRichTextChanged, Handler),
                 (P::OnMotionFinished, Handler),
                 (P::Enabled, flag(true)),
                 (P::Multiline, flag(true)),
@@ -920,6 +1157,7 @@ fn expectations() -> Vec<(WidgetKind, Vec<(PropertyKind, Expect)>)> {
             vec![
                 (P::OnScrollChanged, Handler),
                 (P::Snap, role(Snap::ItemStart)),
+                (P::ScrollbarWidth, int(1)),
             ],
         ),
         (W::AbsoluteBox, vec![(P::IslandZoom, float(1.5))]),
@@ -942,6 +1180,8 @@ fn expectations() -> Vec<(WidgetKind, Vec<(PropertyKind, Expect)>)> {
                 (P::GutterMinWidthDp, float(40.0)),
                 (P::GutterPaddingDp, float(6.0)),
                 (P::TextInsetDp, float(8.0)),
+                (P::FoldColumnWidthDp, float(14.0)),
+                (P::InsertSpaces, flag(false)),
                 (
                     P::CodeEditorColors,
                     is(Value::Bytes(editor_colors().to_bytes().to_vec())),
@@ -959,6 +1199,10 @@ fn expectations() -> Vec<(WidgetKind, Vec<(PropertyKind, Expect)>)> {
                 (P::FontSize, float(13.0)),
                 (P::LineHeight, float(20.0)),
                 (P::Font, is(Value::Bytes(css_font().as_bytes().to_vec()))),
+                (
+                    P::FontFeatureSettings,
+                    is(Value::Bytes(b"liga\0\0\0\0calt\0\0\0\0".to_vec())),
+                ),
                 (P::Minimap, role(MinimapSide::Left)),
                 (
                     P::ViewZones,
@@ -1014,10 +1258,41 @@ fn expectations() -> Vec<(WidgetKind, Vec<(PropertyKind, Expect)>)> {
             ],
         ),
         (
+            W::VideoPlayer,
+            vec![
+                (P::MediaUrl, text("https://example.com/film.mp4")),
+                (P::MediaPlaying, flag(true)),
+                (P::MediaMuted, flag(false)),
+                (P::MediaVolume, float(0.5)),
+                (P::MediaLooping, flag(false)),
+                (P::MediaRate, float(1.5)),
+                (P::MediaControls, flag(true)),
+                (P::MediaPositionIntervalMs, int(250)),
+                (P::VideoPoster, int(9)),
+                (P::ContentScale, role(ContentScale::Crop)),
+                (P::MediaDescription, text("The trailer")),
+                (P::MediaBackground, flag(true)),
+                (P::OnMediaStateChanged, Handler),
+                (P::OnMediaError, Handler),
+            ],
+        ),
+        (
+            W::AudioPlayer,
+            vec![
+                (P::MediaAsset, int(12)),
+                (P::MediaPlaying, flag(false)),
+                (P::MediaMuted, flag(true)),
+                (P::MediaLooping, flag(true)),
+                (P::MediaControls, flag(false)),
+                (P::OnMediaStateChanged, Handler),
+            ],
+        ),
+        (
             W::Image,
             vec![
                 (P::Asset, int(7)),
                 (P::ContentScale, role(ContentScale::Crop)),
+                (P::ImagePlayback, int(2)),
             ],
         ),
         (
@@ -1030,8 +1305,12 @@ fn expectations() -> Vec<(WidgetKind, Vec<(PropertyKind, Expect)>)> {
                 (P::Checked, flag(true)),
                 (P::Enabled, flag(true)),
                 (P::OnValueChange, Handler),
+                (P::Indeterminate, flag(true)),
                 (P::ContainerColor, int(paint_bits(PRIMARY))),
                 (P::CheckColor, int(paint_bits(SURFACE))),
+                (P::OutlineColor, int(paint_bits(OUTLINE))),
+                (P::OutlineWidth, float(1.5)),
+                (P::MixedFill, flag(false)),
                 (P::ControlSize, pair_bytes(18.0, 18.0)),
             ],
         ),
@@ -1054,6 +1333,8 @@ fn expectations() -> Vec<(WidgetKind, Vec<(PropertyKind, Expect)>)> {
                 (P::OnValueChange, Handler),
                 (P::TrackColor, int(paint_bits(SECONDARY))),
                 (P::ThumbColor, int(paint_bits(SURFACE))),
+                (P::ThumbElevation, float(2.0)),
+                (P::TrackBorder, border_bytes(1.5, OUTLINE)),
                 (P::ControlSize, pair_bytes(52.0, 32.0)),
             ],
         ),
@@ -1107,7 +1388,10 @@ fn expectations() -> Vec<(WidgetKind, Vec<(PropertyKind, Expect)>)> {
                 (P::Color, int(paint_bits(ON_SURFACE))),
             ],
         ),
-        (W::TopAppBar, vec![(P::Text, text("Inbox"))]),
+        (
+            W::TopAppBar,
+            vec![(P::Text, text("Inbox")), (P::Separator, flag(true))],
+        ),
         (
             W::LazyRow,
             vec![(P::ItemCount, int(4)), (P::OnRangeRequested, Handler)],
@@ -1195,6 +1479,7 @@ fn expectations() -> Vec<(WidgetKind, Vec<(PropertyKind, Expect)>)> {
             vec![
                 (P::Alignment, role(Alignment::Center)),
                 (P::OnFilesEntered, Handler),
+                (P::OnFilesLeft, Handler),
                 (P::OnFilesDropped, Handler),
             ],
         ),
@@ -1217,9 +1502,72 @@ fn expectations() -> Vec<(WidgetKind, Vec<(PropertyKind, Expect)>)> {
                 (P::Align, role(PopoverAlign::End)),
                 (P::OffsetDp, float(6.0)),
                 (P::Scrim, flag(true)),
+                // The node the key names: a number the Host chose, like a handler's.
+                (P::PopoverSideBox, Handler),
                 (P::OnDismiss, Handler),
             ],
         ),
+        // What compose-rust 0.0.11 added, each on the widget that takes it.
+        (
+            W::Text,
+            vec![
+                (
+                    P::SpanFontFeatures,
+                    is(Value::Bytes(featured_spans().feature_table().to_vec())),
+                ),
+                (
+                    P::SpanMetrics,
+                    is(Value::Bytes(featured_spans().metrics_table().to_vec())),
+                ),
+            ],
+        ),
+        (
+            W::TextField,
+            vec![
+                (P::PlaceholderColor, int(paint_bits(SECONDARY))),
+                (P::CaretColor, int(paint_bits(PRIMARY))),
+            ],
+        ),
+        (W::Icon, vec![(P::IconAsset, int(11))]),
+        (
+            W::Sheet,
+            vec![
+                (P::Presentation, role(SheetPresentation::Centered)),
+                (P::MaxWidth, int(480)),
+            ],
+        ),
+        (
+            W::CodeEditor,
+            vec![
+                (P::ContentPaddingDp, pair_bytes(12.0, 24.0)),
+                (P::FixedGutterColumns, flag(true)),
+            ],
+        ),
+        (
+            W::NativeView,
+            vec![
+                (P::NativeVisible, flag(false)),
+                (P::OnNativeViewFocus, Handler),
+            ],
+        ),
+        (
+            W::Sheet,
+            vec![
+                (P::SheetDetents, int(3)),
+                (P::SheetDragToDismiss, flag(false)),
+            ],
+        ),
+        (
+            W::Button,
+            vec![
+                (P::Text, text("Save")),
+                (P::ShortcutLabel, text("Ctrl+S")),
+                (P::MenuEntry, flag(true)),
+            ],
+        ),
+        (W::Menu, vec![(P::MenuEntry, flag(true))]),
+        (W::Column, vec![(P::OnBackRequested, Handler)]),
+        (W::Window, vec![(P::OnBackRequested, Handler)]),
     ]
 }
 
@@ -1239,7 +1587,7 @@ fn fr15_every_widget_in_the_schema_has_an_rsx_element() {
     let created: BTreeSet<u16> = wire.nodes.values().map(|node| node.kind as u16).collect();
     let missing: Vec<String> = WIDGET_SCHEMA
         .iter()
-        .filter(|widget| !created.contains(&widget.tag))
+        .filter(|widget| !created.contains(&widget.tag) && !web_only(widget.name))
         .map(|widget| format!("{} (tag {})", widget.name, widget.tag))
         .collect();
     assert!(
@@ -1299,7 +1647,7 @@ fn fr15_every_property_in_the_schema_is_reachable_from_rsx() {
         .collect();
     let missing: Vec<String> = PROPERTY_SCHEMA
         .iter()
-        .filter(|property| !sent.contains(&property.tag))
+        .filter(|property| !sent.contains(&property.tag) && !web_only(property.name))
         .map(|property| format!("{} (tag {})", property.name, property.tag))
         .collect();
     assert!(
@@ -1316,7 +1664,14 @@ fn fr15_every_property_in_the_schema_is_reachable_from_rsx() {
 ///
 /// - `Size`: there is no `size` attribute; `width` and `height` are written separately.
 /// - `PaddingEach`: there is no attribute for four different paddings.
-const MODIFIERS_WITHOUT_AN_RSX_ATTRIBUTE: &[&str] = &["Size", "PaddingEach"];
+const MODIFIERS_WITHOUT_AN_RSX_ATTRIBUTE: &[&str] = &[
+    "Size",
+    "PaddingEach",
+    "BorderDash",
+    "HoverStyle",
+    "FocusRing",
+    "PressStyle",
+];
 
 #[test]
 fn fr15_every_modifier_in_the_schema_is_reachable_from_rsx() {
@@ -1389,6 +1744,58 @@ fn fr15_every_event_handler_written_in_rsx_is_called() {
                 timestamp_nanos: 0,
             },
             "Column.on_pointer(Move)",
+        ),
+        (
+            W::Column,
+            P::OnNestedScroll,
+            EventPayload::NestedScroll {
+                phase: NestedScrollPhase::PreScroll,
+                source: NestedScrollSource::Drag,
+                pointer_type: NestedScrollPointer::Touch,
+                available_x: 0.0,
+                available_y: 12.0,
+                consumed_x: 0.0,
+                consumed_y: 0.0,
+            },
+            "Column.on_nested_scroll(PreScroll)",
+        ),
+        (
+            W::Column,
+            P::OnTextInput,
+            EventPayload::TextInput {
+                phase: 3,
+                text: "가",
+            },
+            "Column.on_text_input(Commit,가)",
+        ),
+        (
+            W::VideoPlayer,
+            P::OnMediaStateChanged,
+            EventPayload::MediaPosition {
+                state: MediaState::Playing,
+                duration_ms: Some(90_000),
+                position_ms: 1_500,
+            },
+            "VideoPlayer.on_state_changed(Playing,1500,true)",
+        ),
+        (
+            W::VideoPlayer,
+            P::OnMediaError,
+            EventPayload::MediaError {
+                code: MediaErrorCode::Decode,
+                message: "no decoder",
+            },
+            "VideoPlayer.on_error(Decode,no decoder)",
+        ),
+        (
+            W::AudioPlayer,
+            P::OnMediaStateChanged,
+            EventPayload::MediaStateChanged {
+                state: MediaState::Ended,
+                duration_ms: None,
+                position_ms: 0,
+            },
+            "AudioPlayer.on_state_changed(Ended)",
         ),
         (
             W::TextField,
@@ -1518,6 +1925,7 @@ fn fr15_every_event_handler_written_in_rsx_is_called() {
                 delta_mode: WheelDeltaMode::Pixel,
                 timestamp_nanos: 0,
                 position: Some(Position::new(1, 13)),
+                gutter_line: None,
             },
             "CodeEditor.on_code_pointer(Down,Some((1, 13)))",
         ),
@@ -1604,6 +2012,12 @@ fn fr15_every_event_handler_written_in_rsx_is_called() {
             P::OnFilesEntered,
             EventPayload::FilesEntered,
             "FileDropTarget.on_files_entered",
+        ),
+        (
+            W::FileDropTarget,
+            P::OnFilesLeft,
+            EventPayload::FilesLeft,
+            "FileDropTarget.on_files_left",
         ),
         (
             W::FileDropTarget,
@@ -1707,15 +2121,62 @@ fn fr15_every_event_handler_written_in_rsx_is_called() {
             },
             "CodeEditor.on_selections_change(4,2)",
         ),
+        (
+            W::NativeView,
+            P::OnNativeViewFocus,
+            EventPayload::NativeViewFocus { focused: true },
+            "NativeView.on_focus_change(true)",
+        ),
+        (
+            W::TextField,
+            P::OnTextFormat,
+            EventPayload::TextFormatAtSelection(TextFormat {
+                bold: Tri::All,
+                ..TextFormat::default()
+            }),
+            "TextField.on_text_format(All)",
+        ),
+        (
+            W::TextField,
+            P::OnRichTextChanged,
+            EventPayload::RichTextChanged {
+                text: "note",
+                characters: &[],
+                paragraphs: &[],
+            },
+            "TextField.on_rich_text_change(note)",
+        ),
+        (
+            W::Column,
+            P::OnBackRequested,
+            EventPayload::BackRequested {
+                source: BackSource::Escape,
+            },
+            "Column.on_back_requested(Escape)",
+        ),
+        (
+            W::Window,
+            P::OnBackRequested,
+            EventPayload::BackRequested {
+                source: BackSource::Escape,
+            },
+            "window.onbackrequested(Escape)",
+        ),
+        (
+            W::TextField,
+            P::OnPaste,
+            EventPayload::PasteRequested {
+                status: 1,
+                len: 5,
+                text: "paste",
+            },
+            "TextField.on_paste(Ok(\"paste\"))",
+        ),
     ];
     let mut failures = Vec::new();
     for (kind, property, payload, label) in events.iter().cloned() {
         let (node_id, handler_id) = wire.handler(kind, property);
-        if let Err(error) = host.dispatch(HostEvent {
-            node_id,
-            handler_id,
-            payload,
-        }) {
+        if let Err(error) = host.dispatch(HostEvent::new(node_id, handler_id, payload)) {
             failures.push(format!(
                 "{kind:?} {property:?}: the Host refused the event: {error:?}"
             ));
@@ -1829,17 +2290,144 @@ fn fr15_on_key_up_delivers_the_key_event_on_key_down_does() {
         }
     };
     for ((node_id, handler_id), payload) in [(down[0], fields(true)), (up[0], fields(false))] {
-        host.dispatch(HostEvent {
-            node_id,
-            handler_id,
-            payload,
-        })
-        .expect("the key event is delivered");
+        host.dispatch(HostEvent::new(node_id, handler_id, payload))
+            .expect("the key event is delivered");
     }
     let calls = take_fired();
     assert_eq!(
         calls, ["ArrowDown,false,true,true,false,false,81,ArrowDown"; 2],
         "the key going down and the key going up should read the same"
+    );
+}
+
+fn half_taker() -> Element {
+    rsx! {
+        ScrollColumn {
+            nested_scroll_kinds: NestedScrollKinds::POST_SCROLL,
+            on_nested_scroll: move |step: NestedScroll| {
+                let (x, y) = step.available();
+                step.consume(x / 2.0, y / 2.0);
+            },
+            Text { text: "rows" }
+        }
+    }
+}
+
+/// A nested scroll step is answered with how much the handler took of it, the two amounts
+/// in the one number the Renderer reads: x in its low half and y in its high half.
+#[test]
+fn fr15_a_nested_scroll_handler_answers_with_what_it_took() {
+    let (mut host, batch) = first_frame(half_taker);
+    let mutations = decoded(&batch);
+    let heard = announced(&mutations, PropertyKind::OnNestedScroll);
+    assert_eq!(heard.len(), 1, "{mutations:?}");
+    let (node_id, handler_id) = heard[0];
+    let step = |available_x: f32, available_y: f32| EventPayload::NestedScroll {
+        phase: NestedScrollPhase::PostScroll,
+        source: NestedScrollSource::Drag,
+        pointer_type: NestedScrollPointer::Touch,
+        available_x,
+        available_y,
+        consumed_x: 0.0,
+        consumed_y: 0.0,
+    };
+    let (_, answer) = host
+        .dispatch(HostEvent::new(node_id, handler_id, step(6.0, -40.0)))
+        .expect("the step is delivered");
+    let packed = (u64::from((-20.0_f32).to_bits()) << 32) | u64::from(3.0_f32.to_bits());
+    assert_eq!(answer, packed as i64);
+    let (_, nothing) = host
+        .dispatch(HostEvent::new(node_id, handler_id, step(0.0, 0.0)))
+        .expect("the step is delivered");
+    assert_eq!(
+        nothing, 0,
+        "a step with nothing to take is answered with nothing taken"
+    );
+}
+
+fn player_with_a_handle() -> Element {
+    let media = use_media();
+    let stray = use_media();
+    dioxus_core::use_hook(|| {
+        media.seek(std::time::Duration::from_secs(5));
+        media.play();
+        stray.pause();
+    });
+    rsx! {
+        Column {
+            AudioPlayer { source: "https://example.com/talk.mp3", handle: media }
+            Text { text: format!("{:?} {} {:?}", media.state(), media.position().as_millis(), media.duration()) }
+            Button { text: "Back", on_click: move |_| media.seek_back(std::time::Duration::from_secs(10)) }
+        }
+    }
+}
+
+/// What a media handle is asked goes to the player that carries it, in the order asked and
+/// in the batch that drew the player; a handle no player carries sends nothing. What the
+/// player reports is kept in the handle, so what reads it is drawn again.
+#[test]
+fn fr96_a_media_handle_moves_its_player_and_keeps_what_it_reports() {
+    let (mut host, batch) = first_frame(player_with_a_handle);
+    let mutations = decoded(&batch);
+    let asked: Vec<_> = mutations
+        .iter()
+        .filter_map(|mutation| match mutation {
+            Mutation::MediaAction {
+                node_id,
+                op,
+                position_ms,
+            } => Some((*node_id, *op, *position_ms)),
+            _ => None,
+        })
+        .collect();
+    let heard = announced(&mutations, PropertyKind::OnMediaStateChanged);
+    assert_eq!(
+        heard.len(),
+        1,
+        "the handle listens for the player: {mutations:?}"
+    );
+    let (player, on_state) = heard[0];
+    assert_eq!(
+        asked,
+        [(player, MediaOp::Seek, 5_000), (player, MediaOp::Play, 0)],
+        "{mutations:?}"
+    );
+
+    let (batch, _) = host
+        .dispatch(HostEvent::new(
+            player,
+            on_state,
+            EventPayload::MediaStateChanged {
+                state: MediaState::Playing,
+                duration_ms: Some(60_000),
+                position_ms: 5_000,
+            },
+        ))
+        .expect("the report is delivered");
+    let batch = batch.to_vec();
+    assert!(
+        decoded(&batch).iter().any(|mutation| matches!(
+            mutation,
+            Mutation::SetProp { property: PropertyKind::Text, value: PropertyValue::String(text), .. }
+                if *text == "Playing 5000 Some(60s)"
+        )),
+        "{:?}",
+        decoded(&batch)
+    );
+
+    let (_, on_click) = announced(&mutations, PropertyKind::OnClick)[0];
+    let (button, _) = announced(&mutations, PropertyKind::OnClick)[0];
+    let (batch, _) = host
+        .dispatch(HostEvent::new(button, on_click, EventPayload::Clicked))
+        .expect("the press is delivered");
+    let batch = batch.to_vec();
+    assert!(
+        decoded(&batch).iter().any(|mutation| matches!(
+            mutation,
+            Mutation::MediaAction { node_id, op: MediaOp::SeekBy, position_ms: -10_000 } if *node_id == player
+        )),
+        "{:?}",
+        decoded(&batch)
     );
 }
 
@@ -1866,9 +2454,16 @@ fn nothing_asked() -> Element {
             Sheet { max_height_fraction: 0.0, Text { text: "k" } }
             Popover { anchor: rsx! { Text { text: "e" } }, Text { text: "f" } }
             Image { asset_id: 1 }
+            Icon { asset_id: 2 }
+            TopAppBar { title: "o" }
+            NativeView { width: 10.0, height: 10.0 }
             Card { Text { text: "l" } }
             Surface { Text { text: "m" } }
             dioxus_compose::Box { background_brush: Vec::new(), Text { text: "n" } }
+            Sheet { detents: SheetDetents::NONE, Text { text: "p" } }
+            Button { text: "q" }
+            Menu { anchor: rsx! { Text { text: "r" } }, Text { text: "s" } }
+            LazyRow { item_count: 1, item: move |_| rsx! { Text { text: "t" } } }
         }
     }
 }
@@ -1890,6 +2485,10 @@ fn fr15_what_a_screen_leaves_out_is_never_sent() {
         P::ActiveTrackColor,
         P::ContainerColor,
         P::CheckColor,
+        P::OutlineColor,
+        P::Indeterminate,
+        P::ThumbElevation,
+        P::TrackBorder,
         P::ControlSize,
         P::Scrim,
         P::Bare,
@@ -1925,6 +2524,31 @@ fn fr15_what_a_screen_leaves_out_is_never_sent() {
         P::ViewZones,
         P::WordWrap,
         P::OnEditGroupResult,
+        P::PlaceholderColor,
+        P::CaretColor,
+        P::IconAsset,
+        P::Presentation,
+        P::MaxWidth,
+        P::Separator,
+        P::SpanFontFeatures,
+        P::ContentPaddingDp,
+        P::FixedGutterColumns,
+        P::NativeVisible,
+        P::OnNativeViewFocus,
+        P::OnBackRequested,
+        P::SheetDetents,
+        P::SheetDragToDismiss,
+        P::ShortcutLabel,
+        P::MenuEntry,
+        P::SpanMetrics,
+        P::LineHeightEm,
+        P::TextFieldObscured,
+        P::TextFieldInputKind,
+        P::ScrollbarWidth,
+        P::ImagePlayback,
+        P::OutlineWidth,
+        P::MixedFill,
+        P::MixedBar,
     ];
     let sent: Vec<String> = mutations
         .iter()
@@ -1937,9 +2561,18 @@ fn fr15_what_a_screen_leaves_out_is_never_sent() {
                     Modifier::Semantics { .. }
                     | Modifier::CornerCurve { .. }
                     | Modifier::Transform3D { .. }
-                    | Modifier::BackgroundBrush { .. },
+                    | Modifier::BackgroundBrush { .. }
+                    | Modifier::SizeIn { .. }
+                    | Modifier::AspectRatio { .. }
+                    | Modifier::MinTouchTarget { .. }
+                    | Modifier::Overlay(_)
+                    | Modifier::Sticky
+                    | Modifier::UnboundedWidth
+                    | Modifier::Backdrop { .. },
                 ..
             } => Some(format!("{mutation:?}")),
+            // A native view with no view is not handed one.
+            Mutation::AttachNativeView { .. } => Some(format!("{mutation:?}")),
             _ => None,
         })
         .collect();
@@ -1984,13 +2617,12 @@ fn fr15_a_popover_scrim_colour_travels_as_a_paint() {
 fn described() -> Element {
     rsx! {
         Column {
-            semantics: Semantics::new(SemanticsRole::Button).with_state(SemanticsState {
-                checked: Some(true),
-                selected: Some(false),
-                hidden: true,
-                click_action: true,
-                ..SemanticsState::default()
-            }),
+            semantics: Semantics::new(SemanticsRole::Button).with_state(
+                SemanticsState::checked(true)
+                    .with_selected(false)
+                    .with_hidden(true)
+                    .with_click_action(true)
+            ),
             corner_radius: 12.0,
             corner_curve: 1.5,
             AbsoluteBox {
@@ -2066,11 +2698,7 @@ fn fr15_a_handler_taken_away_is_withdrawn() {
     assert_eq!(up.len(), 1, "{mutations:?}");
     let (node_id, handler_id) = announced(&mutations, PropertyKind::OnClick)[0];
     let batch = host
-        .dispatch(HostEvent {
-            node_id,
-            handler_id,
-            payload: EventPayload::Clicked,
-        })
+        .dispatch(HostEvent::new(node_id, handler_id, EventPayload::Clicked))
         .expect("the press is dispatched")
         .0
         .to_vec();
@@ -2108,14 +2736,14 @@ fn fr15_on_motion_finished_delivers_the_settled_size_in_dp() {
     let finished = announced(&mutations, PropertyKind::OnMotionFinished);
     assert_eq!(finished.len(), 1, "{mutations:?}");
     let (node_id, handler_id) = finished[0];
-    host.dispatch(HostEvent {
+    host.dispatch(HostEvent::new(
         node_id,
         handler_id,
-        payload: EventPayload::MotionFinished {
+        EventPayload::MotionFinished {
             width_dp: 312.25,
             height_dp: 0.5,
         },
-    })
+    ))
     .expect("the motion report is delivered");
     assert_eq!(take_fired(), ["(312.25, 0.5)"]);
 }
@@ -2314,11 +2942,391 @@ fn fr15_use_system_color_scheme_follows_the_reported_appearance() {
     };
     assert_eq!(shown(&decoded(&batch)).as_deref(), Some("None"));
     let (after, _) = host
-        .dispatch(HostEvent {
-            node_id: 0,
-            handler_id: 0,
-            payload: EventPayload::ColorSchemeChanged(SystemColorScheme::Dark),
-        })
+        .dispatch(HostEvent::new(
+            0,
+            0,
+            EventPayload::ColorSchemeChanged(SystemColorScheme::Dark),
+        ))
         .expect("the report is dispatched");
     assert_eq!(shown(&decoded(after)).as_deref(), Some("Some(Dark)"));
+}
+
+/// The properties the first node of `widget` was sent, in the order they arrived.
+fn props_of(mutations: &[Mutation<'_>], widget: WidgetKind) -> Vec<(PropertyKind, Value)> {
+    let node = mutations
+        .iter()
+        .find_map(|mutation| match mutation {
+            Mutation::Create {
+                node_id,
+                widget: created,
+            } if *created == widget => Some(*node_id),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("no {widget:?} was created: {mutations:?}"));
+    mutations
+        .iter()
+        .filter_map(|mutation| match mutation {
+            Mutation::SetProp {
+                node_id,
+                property,
+                value,
+            } if *node_id == node => Some((*property, Value::from(value))),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Every modifier the first node of `widget` was sent.
+fn modifiers_of(mutations: &[Mutation<'_>], widget: WidgetKind) -> Vec<Modifier> {
+    let node = mutations
+        .iter()
+        .find_map(|mutation| match mutation {
+            Mutation::Create {
+                node_id,
+                widget: created,
+            } if *created == widget => Some(*node_id),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("no {widget:?} was created: {mutations:?}"));
+    mutations
+        .iter()
+        .filter_map(|mutation| match mutation {
+            Mutation::SetModifier {
+                node_id, modifier, ..
+            } if *node_id == node => Some(modifier.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn constrained() -> Element {
+    rsx! {
+        ScrollRow {
+            Row {
+                size_in: SizeIn::new().min_width(40.0).max_height(120.0),
+                aspect_ratio: 2.0,
+                match_height_constraints_first: true,
+                min_touch_target: 48.0,
+                overlay: SCRIM,
+                sticky: true,
+                unbounded_width: true,
+                Text { text: "pinned" }
+            }
+        }
+    }
+}
+
+/// The size bounds, the aspect ratio, the press area, the overlay, the pin to a scroll
+/// container's start and the unbounded measure each go out as their own modifier, with the
+/// numbers written in rsx. A bound left out of `SizeIn` crosses as NaN, unconstrained.
+#[test]
+fn fr15_layout_modifiers_arrive_as_written() {
+    let (_host, batch) = first_frame(constrained);
+    let mutations = decoded(&batch);
+    let modifiers = modifiers_of(&mutations, WidgetKind::Row);
+    assert!(
+        modifiers.iter().any(|modifier| matches!(
+            modifier,
+            Modifier::SizeIn { min_width, max_width, min_height, max_height }
+                if *min_width == 40.0
+                    && max_width.is_nan()
+                    && min_height.is_nan()
+                    && *max_height == 120.0
+        )),
+        "{modifiers:?}"
+    );
+    for expected in [
+        Modifier::AspectRatio {
+            ratio: 2.0,
+            match_height_constraints_first: true,
+        },
+        Modifier::MinTouchTarget { size: 48.0 },
+        Modifier::Overlay(SCRIM),
+        Modifier::Sticky,
+        Modifier::UnboundedWidth,
+    ] {
+        assert!(
+            modifiers.contains(&expected),
+            "{expected:?} was not sent; the Row carried {modifiers:?}"
+        );
+    }
+}
+
+fn coloured_field() -> Element {
+    rsx! {
+        TextField {
+            placeholder: "Search",
+            placeholder_color: SECONDARY,
+            caret_color: ERROR,
+        }
+    }
+}
+
+/// A text field's placeholder and caret colours travel as the bits of a Paint.
+#[test]
+fn fr15_text_field_placeholder_and_caret_colours_travel_as_paints() {
+    let (_host, batch) = first_frame(coloured_field);
+    let props = props_of(&decoded(&batch), WidgetKind::TextField);
+    assert!(
+        props.contains(&(
+            PropertyKind::PlaceholderColor,
+            Value::Integer(paint_bits(SECONDARY))
+        )),
+        "{props:?}"
+    );
+    assert!(
+        props.contains(&(PropertyKind::CaretColor, Value::Integer(paint_bits(ERROR)))),
+        "{props:?}"
+    );
+}
+
+fn svg_icon() -> Element {
+    rsx! {
+        Icon { icon_asset: 21_u32, color: PRIMARY }
+    }
+}
+
+/// An icon drawn from an SVG sends its asset as `IconAsset` and sends no `Asset` at all, so
+/// the Renderer tints the picture rather than drawing it as it is.
+#[test]
+fn fr15_an_svg_icon_sends_icon_asset_in_place_of_asset() {
+    let (_host, batch) = first_frame(svg_icon);
+    let props = props_of(&decoded(&batch), WidgetKind::Icon);
+    assert!(
+        props.contains(&(PropertyKind::IconAsset, Value::Integer(21))),
+        "{props:?}"
+    );
+    assert!(
+        !props
+            .iter()
+            .any(|(property, _)| *property == PropertyKind::Asset),
+        "{props:?}"
+    );
+}
+
+fn centred_sheet() -> Element {
+    rsx! {
+        Column {
+            Sheet {
+                open: true,
+                presentation: SheetPresentation::Centered,
+                max_width: 420_u32,
+                Text { text: "centred" }
+            }
+            Sheet {
+                open: true,
+                presentation: SheetPresentation::Edge,
+                max_width: 0_u32,
+                Text { text: "edge" }
+            }
+        }
+    }
+}
+
+/// A centred sheet sends its presentation and its widest width in dp. An edge sheet, and a
+/// width of 0, send nothing: absent is the edge and the design system's width.
+#[test]
+fn fr15_a_centred_sheet_sends_its_presentation_and_max_width() {
+    let (_host, batch) = first_frame(centred_sheet);
+    let mutations = decoded(&batch);
+    let sent: Vec<(PropertyKind, Value)> = mutations
+        .iter()
+        .filter_map(|mutation| match mutation {
+            Mutation::SetProp {
+                property: property @ (PropertyKind::Presentation | PropertyKind::MaxWidth),
+                value,
+                ..
+            } => Some((*property, Value::from(value))),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        sent,
+        [
+            (
+                PropertyKind::Presentation,
+                Value::Integer(i64::from(u16::from(SheetPresentation::Centered)))
+            ),
+            (PropertyKind::MaxWidth, Value::Integer(420)),
+        ],
+        "{mutations:?}"
+    );
+}
+
+fn bars() -> Element {
+    rsx! {
+        Column {
+            TopAppBar { title: "with", separator: true }
+            TopAppBar { title: "without", separator: false }
+            TopAppBar { title: "default" }
+        }
+    }
+}
+
+/// A bar says whether the design system's hairline is drawn under it, either way, and a
+/// bar that says nothing sends nothing and leaves it to the design system.
+#[test]
+fn fr15_a_top_app_bar_separator_is_sent_only_when_said() {
+    let (_host, batch) = first_frame(bars);
+    let mutations = decoded(&batch);
+    let sent: Vec<Value> = mutations
+        .iter()
+        .filter_map(|mutation| match mutation {
+            Mutation::SetProp {
+                property: PropertyKind::Separator,
+                value,
+                ..
+            } => Some(Value::from(value)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        sent,
+        [Value::Bool(true), Value::Bool(false)],
+        "{mutations:?}"
+    );
+}
+
+fn featured_runs() -> Element {
+    rsx! {
+        Column {
+            Text { text: "123 abc", spans: featured_spans() }
+            Text { text: "plain", spans: css_spans() }
+        }
+    }
+}
+
+/// The OpenType features each run names travel as their own table beside the runs, and a
+/// text whose runs name none sends no table.
+#[test]
+fn fr15_span_font_features_travel_beside_the_runs() {
+    let (_host, batch) = first_frame(featured_runs);
+    let mutations = decoded(&batch);
+    let tables = text_props(&mutations, PropertyKind::SpanFontFeatures);
+    let expected = featured_spans().feature_table().to_vec();
+    assert!(!expected.is_empty());
+    assert_eq!(
+        tables,
+        [("123 abc".to_owned(), Value::Bytes(expected))],
+        "{mutations:?}"
+    );
+}
+
+fn padded_editors() -> Element {
+    rsx! {
+        Column {
+            CodeEditor { text: "a", content_padding_dp: (8.0, 32.0), fixed_gutter_columns: true }
+            CodeEditor { text: "b", content_padding_top_dp: 16.0 }
+            CodeEditor { text: "c", content_padding_dp: (0.0, 0.0) }
+        }
+    }
+}
+
+/// An editor's room above and below its text crosses as two `f32` in dp, top then bottom,
+/// and room above alone as a bottom of 0. No room sends nothing, and an editor that keeps
+/// its gutter columns says so.
+#[test]
+fn fr15_code_editor_content_padding_and_fixed_gutter_columns_arrive_as_written() {
+    let (_host, batch) = first_frame(padded_editors);
+    let mutations = decoded(&batch);
+    let padding = |top: f32, bottom: f32| {
+        let mut bytes = top.to_le_bytes().to_vec();
+        bytes.extend_from_slice(&bottom.to_le_bytes());
+        Value::Bytes(bytes)
+    };
+    let sent: Vec<Value> = mutations
+        .iter()
+        .filter_map(|mutation| match mutation {
+            Mutation::SetProp {
+                property: PropertyKind::ContentPaddingDp,
+                value,
+                ..
+            } => Some(Value::from(value)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        sent,
+        [padding(8.0, 32.0), padding(16.0, 0.0)],
+        "{mutations:?}"
+    );
+    let gutters: Vec<Value> = mutations
+        .iter()
+        .filter_map(|mutation| match mutation {
+            Mutation::SetProp {
+                property: PropertyKind::FixedGutterColumns,
+                value,
+                ..
+            } => Some(Value::from(value)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(gutters, [Value::Bool(true)], "{mutations:?}");
+}
+
+fn embedded() -> Element {
+    let mut focused = use_signal(|| false);
+    rsx! {
+        Column {
+            NativeView {
+                handle: VIEW,
+                visible: false,
+                width: 320.0,
+                height: 240.0,
+                on_focus_change: move |now: bool| focused.set(now),
+            }
+            Text { text: "focused: {focused}" }
+        }
+    }
+}
+
+/// A native view is handed its platform view once, as a command, and is not handed it
+/// again on a frame that did not change it. Hiding it sends `NativeVisible` false, and the
+/// view taking the focus reaches the handler written in rsx.
+#[test]
+fn fr15_a_native_view_is_handed_its_view_once_and_reports_its_focus() {
+    let (mut host, batch) = first_frame(embedded);
+    let mutations = decoded(&batch);
+    let attached: Vec<(u32, NativeHandle)> = mutations
+        .iter()
+        .filter_map(|mutation| match mutation {
+            Mutation::AttachNativeView { node_id, handle } => Some((*node_id, *handle)),
+            _ => None,
+        })
+        .collect();
+    let node = props_of(&mutations, WidgetKind::NativeView);
+    assert!(
+        node.contains(&(PropertyKind::NativeVisible, Value::Bool(false))),
+        "{node:?}"
+    );
+    let [(node_id, handle)] = attached[..] else {
+        panic!("the view should be handed over once: {mutations:?}");
+    };
+    assert_eq!(handle, VIEW);
+    let [(focus_node, handler_id)] = announced(&mutations, PropertyKind::OnNativeViewFocus)[..]
+    else {
+        panic!("the focus handler should be announced once: {mutations:?}");
+    };
+    assert_eq!(focus_node, node_id);
+    let (after, _) = host
+        .dispatch(HostEvent::new(
+            node_id,
+            handler_id,
+            EventPayload::NativeViewFocus { focused: true },
+        ))
+        .expect("the focus report is dispatched");
+    let after = decoded(after);
+    assert!(
+        after.iter().any(|mutation| matches!(
+            mutation,
+            Mutation::SetProp { value: PropertyValue::String(text), .. } if *text == "focused: true"
+        ) || matches!(mutation, Mutation::SetText { text, .. } if *text == "focused: true")),
+        "the handler should have re-rendered the label: {after:?}"
+    );
+    assert!(
+        !after
+            .iter()
+            .any(|mutation| matches!(mutation, Mutation::AttachNativeView { .. })),
+        "an unchanged view was handed over again: {after:?}"
+    );
 }

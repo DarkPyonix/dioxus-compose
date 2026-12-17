@@ -16,7 +16,8 @@ use compose_rust::schema::{
 };
 use compose_rust::ui::SemanticsState;
 use compose_rust::{
-    FileDrop, FontFeature, KeyEvent, MotionFinished, PointerEvent, PointerKinds, RangeRequest,
+    FileDrop, FontFeature, KeyEvent, MotionFinished, NestedScroll, NestedScrollKinds, PointerEvent,
+    PointerKinds, RangeRequest, TextInput,
 };
 
 /// What a node is to assistive technology: the role it plays and the state a screen reader
@@ -36,16 +37,10 @@ impl Semantics {
     pub const fn new(role: SemanticsRole) -> Self {
         Self {
             role: Some(role),
-            state: SemanticsState {
-                checked: None,
-                selected: None,
-                expanded: None,
-                disabled: None,
-                focused: None,
-                hidden: false,
-                click_action: false,
-                focus_action: false,
-            },
+            // The state that says nothing. compose-rust's `SemanticsState` cannot be written
+            // as a literal, and `Default` is not `const`; `hidden(false)` sets only the one
+            // field that is already false.
+            state: SemanticsState::hidden(false),
         }
     }
 
@@ -61,7 +56,7 @@ impl Semantics {
         use compose_rust::schema::{
             SEMANTICS_CHECKED_SHIFT, SEMANTICS_CLICK_ACTION_BIT, SEMANTICS_DISABLED_SHIFT,
             SEMANTICS_EXPANDED_SHIFT, SEMANTICS_FOCUS_ACTION_BIT, SEMANTICS_FOCUSED_SHIFT,
-            SEMANTICS_HIDDEN_BIT, SEMANTICS_SELECTED_SHIFT,
+            SEMANTICS_HIDDEN_BIT, SEMANTICS_MODAL_BIT, SEMANTICS_SELECTED_SHIFT,
         };
         let tri = |value: Option<bool>| value.map_or(0_u32, |on| if on { 2 } else { 1 });
         let flag = |on: bool, bit: u32| if on { bit } else { 0 };
@@ -74,6 +69,7 @@ impl Semantics {
             | flag(state.hidden, SEMANTICS_HIDDEN_BIT)
             | flag(state.click_action, SEMANTICS_CLICK_ACTION_BIT)
             | flag(state.focus_action, SEMANTICS_FOCUS_ACTION_BIT)
+            | flag(state.modal, SEMANTICS_MODAL_BIT)
     }
 
     /// The modifier this travels as.
@@ -112,6 +108,83 @@ pub struct ScrollChange {
     pub max_y_px: f64,
     pub viewport_width_px: f64,
     pub viewport_height_px: f64,
+}
+
+/// A request to go back that nothing the Renderer owns took, as `on_back_requested` hears
+/// it: Android's back gesture or button, Escape when no control and no open overlay used
+/// it, a mouse's back button, or a swipe in from the leading edge on iOS.
+///
+/// The innermost container with a handler hears it first. A handler that acted on it calls
+/// [`consume`](Self::consume), and the request stops there. One that leaves it alone lets
+/// the Renderer offer it to the next container out that has a handler, then to the window,
+/// and after the last of them to the platform, which on Android does what it does with a
+/// back nobody claimed.
+#[derive(Clone, Debug)]
+pub struct BackRequest(compose_rust::BackRequested);
+
+impl BackRequest {
+    pub(crate) fn new(source: compose_rust::BackSource) -> Self {
+        Self(compose_rust::BackRequested::new(source))
+    }
+
+    /// Which gesture, button or key asked. Most screens treat them alike; the source is
+    /// there for the one that wants Escape to mean something else.
+    pub fn source(&self) -> compose_rust::BackSource {
+        self.0.source()
+    }
+
+    /// Says the request was acted on, so no outer handler and no platform default sees it.
+    pub fn consume(&self) {
+        self.0.consume();
+    }
+
+    /// Whether a handler consumed it.
+    pub fn consumed(&self) -> bool {
+        self.0.consumed()
+    }
+}
+
+/// What the application drew behind a node, seen through it: blurred by `blur_dp`, its
+/// saturation multiplied by `saturation` (1 leaves it as it is) and `tint` laid over it,
+/// all inside the node's outline.
+///
+/// The values are the application's and look the same on every design system, where a
+/// `material` leaves the look to the design system; on a node with both, this is what is
+/// drawn. Only what this application drew is blurred, never the desktop behind the window.
+/// Where the Renderer cannot blur, or the reader asked for reduced transparency, the node is
+/// painted with `tint` at full opacity, so pick a tint that reads on its own. A `blur_dp` or
+/// a `saturation` that is negative or not a number is reported by the Renderer as a
+/// protocol error, and the node is painted the same way.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Backdrop {
+    pub blur_dp: f32,
+    pub saturation: f32,
+    pub tint: Paint,
+}
+
+impl Backdrop {
+    pub const fn new(blur_dp: f32, saturation: f32, tint: Paint) -> Self {
+        Self {
+            blur_dp,
+            saturation,
+            tint,
+        }
+    }
+
+    /// The modifier this travels as.
+    pub const fn to_modifier(self) -> compose_rust::Modifier {
+        compose_rust::Modifier::Backdrop {
+            blur_dp: self.blur_dp,
+            saturation: self.saturation,
+            tint: self.tint,
+        }
+    }
+
+    /// The value of the `backdrop` attribute. An unchanged backdrop compares equal, so it
+    /// costs no record after the first frame.
+    pub(crate) fn attribute(self) -> AttributeValue {
+        AttributeValue::any_value(self)
+    }
 }
 
 /// The OpenType features a text asks its font for, in order: tabular figures, a ligature
@@ -386,6 +459,182 @@ fn opt_press_feedback(value: Option<(f32, f32)>) -> Option<AttributeValue> {
     value.map(AttributeValue::any_value)
 }
 
+/// The bounds a node's size is kept within, in dp, as Compose's `sizeIn` takes them. A
+/// bound left out does not constrain, so `SizeIn::default()` changes nothing.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SizeIn {
+    pub min_width: Option<f32>,
+    pub max_width: Option<f32>,
+    pub min_height: Option<f32>,
+    pub max_height: Option<f32>,
+}
+
+impl SizeIn {
+    /// No bounds at all.
+    pub const fn new() -> Self {
+        Self {
+            min_width: None,
+            max_width: None,
+            min_height: None,
+            max_height: None,
+        }
+    }
+
+    pub const fn min_width(mut self, dp: f32) -> Self {
+        self.min_width = Some(dp);
+        self
+    }
+
+    pub const fn max_width(mut self, dp: f32) -> Self {
+        self.max_width = Some(dp);
+        self
+    }
+
+    pub const fn min_height(mut self, dp: f32) -> Self {
+        self.min_height = Some(dp);
+        self
+    }
+
+    pub const fn max_height(mut self, dp: f32) -> Self {
+        self.max_height = Some(dp);
+        self
+    }
+
+    /// The modifier this travels as. A bound left out crosses as NaN, which the Renderer
+    /// reads as unconstrained.
+    pub fn to_modifier(&self) -> compose_rust::Modifier {
+        let bound = |value: Option<f32>| value.unwrap_or(f32::NAN);
+        compose_rust::Modifier::SizeIn {
+            min_width: bound(self.min_width),
+            max_width: bound(self.max_width),
+            min_height: bound(self.min_height),
+            max_height: bound(self.max_height),
+        }
+    }
+
+    /// The value of the `size_in` attribute. The bounds travel as themselves rather than
+    /// as the modifier, so an unchanged set compares equal: a bound left out is NaN in the
+    /// modifier, and NaN never equals itself.
+    pub(crate) fn attribute(self) -> AttributeValue {
+        AttributeValue::any_value(self)
+    }
+}
+
+/// The `aspect_ratio` attribute: the width over the height, and whether the height's
+/// constraints are tried before the width's. Nothing when no ratio is given.
+fn aspect_ratio_attr(
+    ratio: Option<f32>,
+    match_height_constraints_first: bool,
+) -> Option<AttributeValue> {
+    ratio.map(|ratio| {
+        AttributeValue::any_value(compose_rust::Modifier::AspectRatio {
+            ratio,
+            match_height_constraints_first,
+        })
+    })
+}
+
+/// Discrete pointer gesture handlers on a widget, merged into the node's single
+/// `pointer_kinds` mask and `on_pointer` callback so no extra wire properties are needed.
+#[derive(Clone, Copy, Default)]
+struct PointerGestures {
+    on_pointer_enter: Option<EventHandler<PointerEvent>>,
+    on_pointer_leave: Option<EventHandler<PointerEvent>>,
+    on_pointer_move: Option<EventHandler<PointerEvent>>,
+    on_long_press: Option<EventHandler<PointerEvent>>,
+    on_context_menu: Option<EventHandler<PointerEvent>>,
+    on_drag_start: Option<EventHandler<PointerEvent>>,
+    on_drag_move: Option<EventHandler<PointerEvent>>,
+    on_drag_end: Option<EventHandler<PointerEvent>>,
+    on_scroll: Option<EventHandler<PointerEvent>>,
+}
+
+impl PointerGestures {
+    /// Combined `pointer_kinds` bitmask from an explicit `pointer_kinds` prop and every
+    /// discrete gesture handler that is set. Returns `None` when nothing is subscribed.
+    fn kinds(&self, explicit: Option<PointerKinds>) -> Option<i64> {
+        let mut mask = explicit.unwrap_or(PointerKinds::NONE);
+        if self.on_pointer_enter.is_some() {
+            mask = mask.union(PointerKinds::ENTER);
+        }
+        if self.on_pointer_leave.is_some() {
+            mask = mask.union(PointerKinds::LEAVE);
+        }
+        if self.on_pointer_move.is_some() {
+            mask = mask.union(PointerKinds::MOVE);
+        }
+        if self.on_long_press.is_some() {
+            mask = mask.union(PointerKinds::DOWN);
+        }
+        if self.on_context_menu.is_some() {
+            mask = mask.union(PointerKinds::CONTEXT_MENU);
+        }
+        if self.on_drag_start.is_some() {
+            mask = mask.union(PointerKinds::DOWN);
+        }
+        if self.on_drag_move.is_some() {
+            mask = mask.union(PointerKinds::MOVE);
+        }
+        if self.on_drag_end.is_some() {
+            mask = mask.union(PointerKinds::UP).union(PointerKinds::CANCEL);
+        }
+        if self.on_scroll.is_some() {
+            mask = mask.union(PointerKinds::WHEEL);
+        }
+        (mask != PointerKinds::NONE).then(|| i64::from(mask.bits()))
+    }
+
+    /// Routes an incoming pointer event to matching discrete gesture handlers and then to
+    /// the widget's general `on_pointer` handler.
+    fn dispatch(&self, on_pointer: EventHandler<PointerEvent>, event: PointerEvent) {
+        use compose_rust::schema::PointerKind;
+        match event.kind() {
+            PointerKind::Enter => {
+                if let Some(handler) = self.on_pointer_enter {
+                    handler.call(event.clone());
+                }
+            }
+            PointerKind::Leave => {
+                if let Some(handler) = self.on_pointer_leave {
+                    handler.call(event.clone());
+                }
+            }
+            PointerKind::Move => {
+                if let Some(handler) = self.on_pointer_move {
+                    handler.call(event.clone());
+                }
+                if let Some(handler) = self.on_drag_move {
+                    handler.call(event.clone());
+                }
+            }
+            PointerKind::Down => {
+                if let Some(handler) = self.on_long_press {
+                    handler.call(event.clone());
+                }
+                if let Some(handler) = self.on_drag_start {
+                    handler.call(event.clone());
+                }
+            }
+            PointerKind::Up | PointerKind::Cancel => {
+                if let Some(handler) = self.on_drag_end {
+                    handler.call(event.clone());
+                }
+            }
+            PointerKind::Wheel => {
+                if let Some(handler) = self.on_scroll {
+                    handler.call(event.clone());
+                }
+            }
+            PointerKind::ContextMenu => {
+                if let Some(handler) = self.on_context_menu {
+                    handler.call(event.clone());
+                }
+            }
+        }
+        on_pointer.call(event);
+    }
+}
+
 /// A box that places each child where the Host already put it, for a screen whose layout
 /// was computed before it got here, such as an HTML page laid out by a CSS engine.
 ///
@@ -428,12 +677,38 @@ pub fn AbsoluteBox(
     /// How the rounded corners curve, from 0 (a circular arc) to 1 (the smoothest curve).
     #[props(default)]
     corner_curve: Option<f32>,
+    #[props(default)] size_in: Option<SizeIn>,
+    /// What the application drew behind the node, blurred, desaturated and tinted
+    /// inside its outline. Left out, nothing is sent.
+    #[props(default)]
+    backdrop: Option<Backdrop>,
+    /// A registered brush the node and its children are seen through, as CSS
+    /// `mask-image`: where the brush is clear, so is the node. Left out, nothing is sent.
+    #[props(default)]
+    mask: Option<compose_rust::ui::Mask>,
+    /// Moves the node's size to the size it is laid out at, while its children keep
+    /// theirs and are cut by the moving bounds. Left out, a change of size is at once.
+    #[props(default)]
+    size_motion: Option<compose_rust::ui::SizeMotion>,
+    #[props(default)] aspect_ratio: Option<f32>,
+    #[props(default)] match_height_constraints_first: bool,
+    #[props(default)] min_touch_target: Option<f32>,
+    #[props(default)] overlay: Option<Paint>,
+    #[props(default)] sticky: bool,
+    #[props(default)] unbounded_width: bool,
     /// What the box is to assistive technology.
     #[props(default)]
     semantics: Option<Semantics>,
     /// The name assistive technology reads for the box.
     #[props(into, default)]
     accessible_name: Option<String>,
+    /// The name an `active_descendant` elsewhere uses for this node.
+    #[props(into, default)]
+    descendant_key: Option<String>,
+    /// The `descendant_key` of the option this node's keys point at while the
+    /// focus stays here, as `aria-activedescendant` does on a page.
+    #[props(into, default)]
+    active_descendant: Option<String>,
     /// Compose's `graphicsLayer`: a rotation, a scale, a translation and an opacity, drawn
     /// as a `Transform` and an `Alpha`. It takes the place of `transform` and `alpha`.
     #[props(default)]
@@ -466,6 +741,33 @@ pub fn AbsoluteBox(
     /// own handling.
     #[props(default)]
     on_pointer: EventHandler<PointerEvent>,
+    /// Called when a pointer enters this node. Subscribes to `PointerKinds::ENTER`.
+    #[props(default)]
+    on_pointer_enter: Option<EventHandler<PointerEvent>>,
+    /// Called when a pointer leaves this node. Subscribes to `PointerKinds::LEAVE`.
+    #[props(default)]
+    on_pointer_leave: Option<EventHandler<PointerEvent>>,
+    /// Called when a pointer moves within this node. Subscribes to `PointerKinds::MOVE`.
+    #[props(default)]
+    on_pointer_move: Option<EventHandler<PointerEvent>>,
+    /// Called on a long-press pointer down on this node. Subscribes to `PointerKinds::DOWN`.
+    #[props(default)]
+    on_long_press: Option<EventHandler<PointerEvent>>,
+    /// Called on a secondary click or context menu gesture. Subscribes to `PointerKinds::CONTEXT_MENU`.
+    #[props(default)]
+    on_context_menu: Option<EventHandler<PointerEvent>>,
+    /// Called when a pointer drag begins on this node. Subscribes to `PointerKinds::DOWN`.
+    #[props(default)]
+    on_drag_start: Option<EventHandler<PointerEvent>>,
+    /// Called as a pointer moves during a drag on this node. Subscribes to `PointerKinds::MOVE`.
+    #[props(default)]
+    on_drag_move: Option<EventHandler<PointerEvent>>,
+    /// Called when a pointer drag ends or cancels on this node. Subscribes to `PointerKinds::UP | PointerKinds::CANCEL`.
+    #[props(default)]
+    on_drag_end: Option<EventHandler<PointerEvent>>,
+    /// Called on wheel or trackpad scroll over this node. Subscribes to `PointerKinds::WHEEL`.
+    #[props(default)]
+    on_scroll: Option<EventHandler<PointerEvent>>,
     /// Makes the node respond to a press. Left out, nothing is written for it and it takes
     /// no press. What a press looks like is the design system's, and press feedback for
     /// these nodes is not drawn yet (tracked as compose-rust #305).
@@ -478,6 +780,17 @@ pub fn AbsoluteBox(
     island_zoom: Option<f32>,
 ) -> Element {
     use compose_rust::Modifier;
+    let pointer_gestures = PointerGestures {
+        on_pointer_enter,
+        on_pointer_leave,
+        on_pointer_move,
+        on_long_press,
+        on_context_menu,
+        on_drag_start,
+        on_drag_move,
+        on_drag_end,
+        on_scroll,
+    };
     let (origin_x, origin_y) = transform_origin.unwrap_or((0.5, 0.5));
     // An animated value takes the place of the plain one in the same slot, and a graphics
     // layer takes the place of a bare transform and opacity.
@@ -525,9 +838,9 @@ pub fn AbsoluteBox(
             island_zoom: island_zoom.map(f64::from),
             cursor: opt_role(cursor),
             user_select: opt_role(user_select),
-            pointer_kinds: pointer_kinds.filter(|kinds| *kinds != PointerKinds::NONE).map(|kinds| i64::from(kinds.bits())),
+            pointer_kinds: pointer_gestures.kinds(pointer_kinds),
             onclickable: on_click.map(|handler| dioxus_core::ListenerCallback::new(move |_: dioxus_core::Event<()>| handler.call(()))),
-            onpointer: move |event: dioxus_core::Event<PointerEvent>| on_pointer.call((*event.data()).clone()),
+            onpointer: move |event: dioxus_core::Event<PointerEvent>| pointer_gestures.dispatch(on_pointer, (*event.data()).clone()),
             offset: offset.map(|(x, y)| AttributeValue::any_value(Modifier::Offset { x, y })),
             required_size: required_size.map(|(width, height)| {
                 AttributeValue::any_value(Modifier::RequiredSize { width, height })
@@ -545,8 +858,19 @@ pub fn AbsoluteBox(
             transform,
             transform_3d,
             corner_curve: opt_dp(corner_curve),
+            size_in: size_in.map(SizeIn::attribute),
+            backdrop: backdrop.map(Backdrop::attribute),
+            mask: mask.map(AttributeValue::any_value),
+            size_motion: size_motion.map(AttributeValue::any_value),
+            aspect_ratio: aspect_ratio_attr(aspect_ratio, match_height_constraints_first),
+            min_touch_target: opt_dp(min_touch_target),
+            overlay: opt_paint(overlay),
+            sticky: sticky.then_some(true),
+            unbounded_width: unbounded_width.then_some(true),
             semantics: semantics.map(Semantics::attribute),
             accessible_name,
+            descendant_key,
+            active_descendant,
             animated_alpha: animated_alpha.map(AttributeValue::any_value),
             animated_background: animated_background.map(AttributeValue::any_value),
             animated_offset: animated_offset.map(AttributeValue::any_value),
@@ -577,7 +901,17 @@ pub fn Column(
     /// attaches nothing to the motion.
     #[props(default)]
     on_motion_finished: Option<EventHandler<MotionFinished>>,
+    /// Called with a request to go back that no open overlay and no focused control
+    /// took. The innermost container with a handler hears it first; calling `consume`
+    /// on it stops it there, and leaving it lets the next container out hear it. Left
+    /// out, nothing is announced and the request passes this container by.
+    #[props(default)]
+    on_back_requested: Option<EventHandler<BackRequest>>,
     #[props(default)] weight: Option<f32>,
+    /// With `false`, `weight` takes up to its share of the room left without stretching a
+    /// shorter child to fill it, as Compose's `weight(w, fill = false)`.
+    #[props(default = true)]
+    weight_fill: bool,
     #[props(default)] width: Option<f32>,
     #[props(default)] height: Option<f32>,
     #[props(default)] padding: Option<f32>,
@@ -586,8 +920,29 @@ pub fn Column(
     #[props(default)] shape_role: Option<ShapeRole>,
     #[props(default)] corner_radius: Option<f32>,
     #[props(default)] corner_curve: Option<f32>,
+    #[props(default)] size_in: Option<SizeIn>,
+    /// What the application drew behind the node, blurred, desaturated and tinted
+    /// inside its outline. Left out, nothing is sent.
+    #[props(default)]
+    backdrop: Option<Backdrop>,
+    /// A registered brush the node and its children are seen through, as CSS
+    /// `mask-image`: where the brush is clear, so is the node. Left out, nothing is sent.
+    #[props(default)]
+    mask: Option<compose_rust::ui::Mask>,
+    /// Moves the node's size to the size it is laid out at, while its children keep
+    /// theirs and are cut by the moving bounds. Left out, a change of size is at once.
+    #[props(default)]
+    size_motion: Option<compose_rust::ui::SizeMotion>,
+    #[props(default)] aspect_ratio: Option<f32>,
+    #[props(default)] match_height_constraints_first: bool,
+    #[props(default)] min_touch_target: Option<f32>,
+    #[props(default)] overlay: Option<Paint>,
+    #[props(default)] sticky: bool,
+    #[props(default)] unbounded_width: bool,
     #[props(default)] semantics: Option<Semantics>,
     #[props(into, default)] accessible_name: Option<String>,
+    #[props(into, default)] descendant_key: Option<String>,
+    #[props(into, default)] active_descendant: Option<String>,
     #[props(default)] border_width: Option<f32>,
     #[props(default)] border_color: Option<Paint>,
     #[props(default)] elevation: Option<f32>,
@@ -630,6 +985,33 @@ pub fn Column(
     /// own handling.
     #[props(default)]
     on_pointer: EventHandler<PointerEvent>,
+    /// Called when a pointer enters this node. Subscribes to `PointerKinds::ENTER`.
+    #[props(default)]
+    on_pointer_enter: Option<EventHandler<PointerEvent>>,
+    /// Called when a pointer leaves this node. Subscribes to `PointerKinds::LEAVE`.
+    #[props(default)]
+    on_pointer_leave: Option<EventHandler<PointerEvent>>,
+    /// Called when a pointer moves within this node. Subscribes to `PointerKinds::MOVE`.
+    #[props(default)]
+    on_pointer_move: Option<EventHandler<PointerEvent>>,
+    /// Called on a long-press pointer down on this node. Subscribes to `PointerKinds::DOWN`.
+    #[props(default)]
+    on_long_press: Option<EventHandler<PointerEvent>>,
+    /// Called on a secondary click or context menu gesture. Subscribes to `PointerKinds::CONTEXT_MENU`.
+    #[props(default)]
+    on_context_menu: Option<EventHandler<PointerEvent>>,
+    /// Called when a pointer drag begins on this node. Subscribes to `PointerKinds::DOWN`.
+    #[props(default)]
+    on_drag_start: Option<EventHandler<PointerEvent>>,
+    /// Called as a pointer moves during a drag on this node. Subscribes to `PointerKinds::MOVE`.
+    #[props(default)]
+    on_drag_move: Option<EventHandler<PointerEvent>>,
+    /// Called when a pointer drag ends or cancels on this node. Subscribes to `PointerKinds::UP | PointerKinds::CANCEL`.
+    #[props(default)]
+    on_drag_end: Option<EventHandler<PointerEvent>>,
+    /// Called on wheel or trackpad scroll over this node. Subscribes to `PointerKinds::WHEEL`.
+    #[props(default)]
+    on_scroll: Option<EventHandler<PointerEvent>>,
     /// Makes the node respond to a press. Left out, nothing is written for it and it takes
     /// no press. What a press looks like is the design system's, and press feedback for
     /// these nodes is not drawn yet (tracked as compose-rust #305).
@@ -641,18 +1023,57 @@ pub fn Column(
     /// Called when a torn-off window is dragged over or dropped onto this node.
     #[props(default)]
     on_window_drag_over: Option<EventHandler<compose_rust::WindowDragOver>>,
+    /// The phases of the scrolls inside this node that `on_nested_scroll` hears. Left out,
+    /// or empty, the node hears none.
+    #[props(default)]
+    nested_scroll_kinds: Option<NestedScrollKinds>,
+    /// Called for each step, in the phases `nested_scroll_kinds` names, of this node's own
+    /// scroll and of every scroll inside it. Calling `consume` on the step takes that much
+    /// of it before it is applied.
+    #[props(default)]
+    on_nested_scroll: Option<EventHandler<NestedScroll>>,
+    /// Called with what the input method gives this node while it is focused:
+    /// compositions starting, changing and ending, and text committed without one. Giving
+    /// a handler is what makes the node take platform text input, for a container that
+    /// draws its own text.
+    #[props(default)]
+    on_text_input: Option<EventHandler<TextInput>>,
+    /// Where the node draws its caret, `[x, y, width, height]` in dp from its top left,
+    /// so the input method puts its candidate window there. Left out, the node's own
+    /// rectangle is used.
+    #[props(default)]
+    text_input_caret: Option<[f32; 4]>,
 ) -> Element {
+    let pointer_gestures = PointerGestures {
+        on_pointer_enter,
+        on_pointer_leave,
+        on_pointer_move,
+        on_long_press,
+        on_context_menu,
+        on_drag_start,
+        on_drag_move,
+        on_drag_end,
+        on_scroll,
+    };
     rsx! {
         column {
+            ontextinput: optional_listener(on_text_input, TextInput::clone),
+            text_input_caret: text_input_caret.map(|caret| {
+                let bytes = caret.iter().flat_map(|value| value.to_le_bytes()).collect();
+                AttributeValue::any_value(crate::renderer::PropertyBytes(bytes))
+            }),
+            nested_scroll_kinds: nested_scroll_kinds.map(|kinds| i64::from(kinds.bits())),
+            onnestedscroll: optional_listener(on_nested_scroll, NestedScroll::clone),
+            onbackrequested: optional_listener(on_back_requested, BackRequest::clone),
             onmotionfinished: optional_listener(on_motion_finished, |size: &MotionFinished| *size),
             match_parent_size: match_parent_size.then_some(true),
             window_drag,
             press_feedback: opt_press_feedback(press_feedback),
             cursor: opt_role(cursor),
             user_select: opt_role(user_select),
-            pointer_kinds: pointer_kinds.filter(|kinds| *kinds != PointerKinds::NONE).map(|kinds| i64::from(kinds.bits())),
+            pointer_kinds: pointer_gestures.kinds(pointer_kinds),
             onclickable: on_click.map(|handler| dioxus_core::ListenerCallback::new(move |_: dioxus_core::Event<()>| handler.call(()))),
-            onpointer: move |event: dioxus_core::Event<PointerEvent>| on_pointer.call((*event.data()).clone()),
+            onpointer: move |event: dioxus_core::Event<PointerEvent>| pointer_gestures.dispatch(on_pointer, (*event.data()).clone()),
             tear_off_key,
             onwindowdragover: on_window_drag_over.map(|handler| {
                 dioxus_core::ListenerCallback::new(
@@ -664,7 +1085,8 @@ pub fn Column(
             observe_size,
             motion: opt_role(motion),
             material: opt_role(material),
-            weight: opt_dp(weight),
+            weight: opt_dp(weight.filter(|_| weight_fill)),
+            weight_unfilled: opt_dp(weight.filter(|_| !weight_fill)),
             width: opt_dp(width),
             height: opt_dp(height),
             padding: opt_dp(padding),
@@ -673,8 +1095,19 @@ pub fn Column(
             shape_role: opt_role(shape_role),
             corner_radius: opt_dp(corner_radius),
             corner_curve: opt_dp(corner_curve),
+            size_in: size_in.map(SizeIn::attribute),
+            backdrop: backdrop.map(Backdrop::attribute),
+            mask: mask.map(AttributeValue::any_value),
+            size_motion: size_motion.map(AttributeValue::any_value),
+            aspect_ratio: aspect_ratio_attr(aspect_ratio, match_height_constraints_first),
+            min_touch_target: opt_dp(min_touch_target),
+            overlay: opt_paint(overlay),
+            sticky: sticky.then_some(true),
+            unbounded_width: unbounded_width.then_some(true),
             semantics: semantics.map(Semantics::attribute),
             accessible_name,
+            descendant_key,
+            active_descendant,
             border_width: opt_dp(border_width),
             border_color: opt_paint(border_color),
             elevation: opt_dp(elevation),
@@ -714,7 +1147,17 @@ pub fn Row(
     /// attaches nothing to the motion.
     #[props(default)]
     on_motion_finished: Option<EventHandler<MotionFinished>>,
+    /// Called with a request to go back that no open overlay and no focused control
+    /// took. The innermost container with a handler hears it first; calling `consume`
+    /// on it stops it there, and leaving it lets the next container out hear it. Left
+    /// out, nothing is announced and the request passes this container by.
+    #[props(default)]
+    on_back_requested: Option<EventHandler<BackRequest>>,
     #[props(default)] weight: Option<f32>,
+    /// With `false`, `weight` takes up to its share of the room left without stretching a
+    /// shorter child to fill it, as Compose's `weight(w, fill = false)`.
+    #[props(default = true)]
+    weight_fill: bool,
     #[props(default)] width: Option<f32>,
     #[props(default)] height: Option<f32>,
     #[props(default)] padding: Option<f32>,
@@ -723,8 +1166,29 @@ pub fn Row(
     #[props(default)] shape_role: Option<ShapeRole>,
     #[props(default)] corner_radius: Option<f32>,
     #[props(default)] corner_curve: Option<f32>,
+    #[props(default)] size_in: Option<SizeIn>,
+    /// What the application drew behind the node, blurred, desaturated and tinted
+    /// inside its outline. Left out, nothing is sent.
+    #[props(default)]
+    backdrop: Option<Backdrop>,
+    /// A registered brush the node and its children are seen through, as CSS
+    /// `mask-image`: where the brush is clear, so is the node. Left out, nothing is sent.
+    #[props(default)]
+    mask: Option<compose_rust::ui::Mask>,
+    /// Moves the node's size to the size it is laid out at, while its children keep
+    /// theirs and are cut by the moving bounds. Left out, a change of size is at once.
+    #[props(default)]
+    size_motion: Option<compose_rust::ui::SizeMotion>,
+    #[props(default)] aspect_ratio: Option<f32>,
+    #[props(default)] match_height_constraints_first: bool,
+    #[props(default)] min_touch_target: Option<f32>,
+    #[props(default)] overlay: Option<Paint>,
+    #[props(default)] sticky: bool,
+    #[props(default)] unbounded_width: bool,
     #[props(default)] semantics: Option<Semantics>,
     #[props(into, default)] accessible_name: Option<String>,
+    #[props(into, default)] descendant_key: Option<String>,
+    #[props(into, default)] active_descendant: Option<String>,
     #[props(default)] border_width: Option<f32>,
     #[props(default)] border_color: Option<Paint>,
     #[props(default)] elevation: Option<f32>,
@@ -767,6 +1231,33 @@ pub fn Row(
     /// own handling.
     #[props(default)]
     on_pointer: EventHandler<PointerEvent>,
+    /// Called when a pointer enters this node. Subscribes to `PointerKinds::ENTER`.
+    #[props(default)]
+    on_pointer_enter: Option<EventHandler<PointerEvent>>,
+    /// Called when a pointer leaves this node. Subscribes to `PointerKinds::LEAVE`.
+    #[props(default)]
+    on_pointer_leave: Option<EventHandler<PointerEvent>>,
+    /// Called when a pointer moves within this node. Subscribes to `PointerKinds::MOVE`.
+    #[props(default)]
+    on_pointer_move: Option<EventHandler<PointerEvent>>,
+    /// Called on a long-press pointer down on this node. Subscribes to `PointerKinds::DOWN`.
+    #[props(default)]
+    on_long_press: Option<EventHandler<PointerEvent>>,
+    /// Called on a secondary click or context menu gesture. Subscribes to `PointerKinds::CONTEXT_MENU`.
+    #[props(default)]
+    on_context_menu: Option<EventHandler<PointerEvent>>,
+    /// Called when a pointer drag begins on this node. Subscribes to `PointerKinds::DOWN`.
+    #[props(default)]
+    on_drag_start: Option<EventHandler<PointerEvent>>,
+    /// Called as a pointer moves during a drag on this node. Subscribes to `PointerKinds::MOVE`.
+    #[props(default)]
+    on_drag_move: Option<EventHandler<PointerEvent>>,
+    /// Called when a pointer drag ends or cancels on this node. Subscribes to `PointerKinds::UP | PointerKinds::CANCEL`.
+    #[props(default)]
+    on_drag_end: Option<EventHandler<PointerEvent>>,
+    /// Called on wheel or trackpad scroll over this node. Subscribes to `PointerKinds::WHEEL`.
+    #[props(default)]
+    on_scroll: Option<EventHandler<PointerEvent>>,
     /// Makes the node respond to a press. Left out, nothing is written for it and it takes
     /// no press. What a press looks like is the design system's, and press feedback for
     /// these nodes is not drawn yet (tracked as compose-rust #305).
@@ -778,18 +1269,57 @@ pub fn Row(
     /// Called when a torn-off window is dragged over or dropped onto this node.
     #[props(default)]
     on_window_drag_over: Option<EventHandler<compose_rust::WindowDragOver>>,
+    /// The phases of the scrolls inside this node that `on_nested_scroll` hears. Left out,
+    /// or empty, the node hears none.
+    #[props(default)]
+    nested_scroll_kinds: Option<NestedScrollKinds>,
+    /// Called for each step, in the phases `nested_scroll_kinds` names, of this node's own
+    /// scroll and of every scroll inside it. Calling `consume` on the step takes that much
+    /// of it before it is applied.
+    #[props(default)]
+    on_nested_scroll: Option<EventHandler<NestedScroll>>,
+    /// Called with what the input method gives this node while it is focused:
+    /// compositions starting, changing and ending, and text committed without one. Giving
+    /// a handler is what makes the node take platform text input, for a container that
+    /// draws its own text.
+    #[props(default)]
+    on_text_input: Option<EventHandler<TextInput>>,
+    /// Where the node draws its caret, `[x, y, width, height]` in dp from its top left,
+    /// so the input method puts its candidate window there. Left out, the node's own
+    /// rectangle is used.
+    #[props(default)]
+    text_input_caret: Option<[f32; 4]>,
 ) -> Element {
+    let pointer_gestures = PointerGestures {
+        on_pointer_enter,
+        on_pointer_leave,
+        on_pointer_move,
+        on_long_press,
+        on_context_menu,
+        on_drag_start,
+        on_drag_move,
+        on_drag_end,
+        on_scroll,
+    };
     rsx! {
         row {
+            ontextinput: optional_listener(on_text_input, TextInput::clone),
+            text_input_caret: text_input_caret.map(|caret| {
+                let bytes = caret.iter().flat_map(|value| value.to_le_bytes()).collect();
+                AttributeValue::any_value(crate::renderer::PropertyBytes(bytes))
+            }),
+            nested_scroll_kinds: nested_scroll_kinds.map(|kinds| i64::from(kinds.bits())),
+            onnestedscroll: optional_listener(on_nested_scroll, NestedScroll::clone),
+            onbackrequested: optional_listener(on_back_requested, BackRequest::clone),
             onmotionfinished: optional_listener(on_motion_finished, |size: &MotionFinished| *size),
             match_parent_size: match_parent_size.then_some(true),
             window_drag,
             press_feedback: opt_press_feedback(press_feedback),
             cursor: opt_role(cursor),
             user_select: opt_role(user_select),
-            pointer_kinds: pointer_kinds.filter(|kinds| *kinds != PointerKinds::NONE).map(|kinds| i64::from(kinds.bits())),
+            pointer_kinds: pointer_gestures.kinds(pointer_kinds),
             onclickable: on_click.map(|handler| dioxus_core::ListenerCallback::new(move |_: dioxus_core::Event<()>| handler.call(()))),
-            onpointer: move |event: dioxus_core::Event<PointerEvent>| on_pointer.call((*event.data()).clone()),
+            onpointer: move |event: dioxus_core::Event<PointerEvent>| pointer_gestures.dispatch(on_pointer, (*event.data()).clone()),
             tear_off_key,
             onwindowdragover: on_window_drag_over.map(|handler| {
                 dioxus_core::ListenerCallback::new(
@@ -801,7 +1331,8 @@ pub fn Row(
             observe_size,
             motion: opt_role(motion),
             material: opt_role(material),
-            weight: opt_dp(weight),
+            weight: opt_dp(weight.filter(|_| weight_fill)),
+            weight_unfilled: opt_dp(weight.filter(|_| !weight_fill)),
             width: opt_dp(width),
             height: opt_dp(height),
             padding: opt_dp(padding),
@@ -810,8 +1341,19 @@ pub fn Row(
             shape_role: opt_role(shape_role),
             corner_radius: opt_dp(corner_radius),
             corner_curve: opt_dp(corner_curve),
+            size_in: size_in.map(SizeIn::attribute),
+            backdrop: backdrop.map(Backdrop::attribute),
+            mask: mask.map(AttributeValue::any_value),
+            size_motion: size_motion.map(AttributeValue::any_value),
+            aspect_ratio: aspect_ratio_attr(aspect_ratio, match_height_constraints_first),
+            min_touch_target: opt_dp(min_touch_target),
+            overlay: opt_paint(overlay),
+            sticky: sticky.then_some(true),
+            unbounded_width: unbounded_width.then_some(true),
             semantics: semantics.map(Semantics::attribute),
             accessible_name,
+            descendant_key,
+            active_descendant,
             border_width: opt_dp(border_width),
             border_color: opt_paint(border_color),
             elevation: opt_dp(elevation),
@@ -839,6 +1381,10 @@ pub fn Row(
 #[component]
 pub fn FlowRow(
     #[props(default)] weight: Option<f32>,
+    /// With `false`, `weight` takes up to its share of the room left without stretching a
+    /// shorter child to fill it, as Compose's `weight(w, fill = false)`.
+    #[props(default = true)]
+    weight_fill: bool,
     #[props(default)] width: Option<f32>,
     #[props(default)] height: Option<f32>,
     #[props(default)] padding: Option<f32>,
@@ -847,8 +1393,29 @@ pub fn FlowRow(
     #[props(default)] shape_role: Option<ShapeRole>,
     #[props(default)] corner_radius: Option<f32>,
     #[props(default)] corner_curve: Option<f32>,
+    #[props(default)] size_in: Option<SizeIn>,
+    /// What the application drew behind the node, blurred, desaturated and tinted
+    /// inside its outline. Left out, nothing is sent.
+    #[props(default)]
+    backdrop: Option<Backdrop>,
+    /// A registered brush the node and its children are seen through, as CSS
+    /// `mask-image`: where the brush is clear, so is the node. Left out, nothing is sent.
+    #[props(default)]
+    mask: Option<compose_rust::ui::Mask>,
+    /// Moves the node's size to the size it is laid out at, while its children keep
+    /// theirs and are cut by the moving bounds. Left out, a change of size is at once.
+    #[props(default)]
+    size_motion: Option<compose_rust::ui::SizeMotion>,
+    #[props(default)] aspect_ratio: Option<f32>,
+    #[props(default)] match_height_constraints_first: bool,
+    #[props(default)] min_touch_target: Option<f32>,
+    #[props(default)] overlay: Option<Paint>,
+    #[props(default)] sticky: bool,
+    #[props(default)] unbounded_width: bool,
     #[props(default)] semantics: Option<Semantics>,
     #[props(into, default)] accessible_name: Option<String>,
+    #[props(into, default)] descendant_key: Option<String>,
+    #[props(into, default)] active_descendant: Option<String>,
     #[props(default)] border_width: Option<f32>,
     #[props(default)] border_color: Option<Paint>,
     #[props(default)] elevation: Option<f32>,
@@ -873,7 +1440,8 @@ pub fn FlowRow(
 ) -> Element {
     rsx! {
         flowrow {
-            weight: opt_dp(weight),
+            weight: opt_dp(weight.filter(|_| weight_fill)),
+            weight_unfilled: opt_dp(weight.filter(|_| !weight_fill)),
             width: opt_dp(width),
             height: opt_dp(height),
             padding: opt_dp(padding),
@@ -882,8 +1450,19 @@ pub fn FlowRow(
             shape_role: opt_role(shape_role),
             corner_radius: opt_dp(corner_radius),
             corner_curve: opt_dp(corner_curve),
+            size_in: size_in.map(SizeIn::attribute),
+            backdrop: backdrop.map(Backdrop::attribute),
+            mask: mask.map(AttributeValue::any_value),
+            size_motion: size_motion.map(AttributeValue::any_value),
+            aspect_ratio: aspect_ratio_attr(aspect_ratio, match_height_constraints_first),
+            min_touch_target: opt_dp(min_touch_target),
+            overlay: opt_paint(overlay),
+            sticky: sticky.then_some(true),
+            unbounded_width: unbounded_width.then_some(true),
             semantics: semantics.map(Semantics::attribute),
             accessible_name,
+            descendant_key,
+            active_descendant,
             border_width: opt_dp(border_width),
             border_color: opt_paint(border_color),
             elevation: opt_dp(elevation),
@@ -921,7 +1500,17 @@ pub fn ComposeBox(
     /// attaches nothing to the motion.
     #[props(default)]
     on_motion_finished: Option<EventHandler<MotionFinished>>,
+    /// Called with a request to go back that no open overlay and no focused control
+    /// took. The innermost container with a handler hears it first; calling `consume`
+    /// on it stops it there, and leaving it lets the next container out hear it. Left
+    /// out, nothing is announced and the request passes this container by.
+    #[props(default)]
+    on_back_requested: Option<EventHandler<BackRequest>>,
     #[props(default)] weight: Option<f32>,
+    /// With `false`, `weight` takes up to its share of the room left without stretching a
+    /// shorter child to fill it, as Compose's `weight(w, fill = false)`.
+    #[props(default = true)]
+    weight_fill: bool,
     #[props(default)] width: Option<f32>,
     #[props(default)] height: Option<f32>,
     #[props(default)] padding: Option<f32>,
@@ -930,8 +1519,29 @@ pub fn ComposeBox(
     #[props(default)] shape_role: Option<ShapeRole>,
     #[props(default)] corner_radius: Option<f32>,
     #[props(default)] corner_curve: Option<f32>,
+    #[props(default)] size_in: Option<SizeIn>,
+    /// What the application drew behind the node, blurred, desaturated and tinted
+    /// inside its outline. Left out, nothing is sent.
+    #[props(default)]
+    backdrop: Option<Backdrop>,
+    /// A registered brush the node and its children are seen through, as CSS
+    /// `mask-image`: where the brush is clear, so is the node. Left out, nothing is sent.
+    #[props(default)]
+    mask: Option<compose_rust::ui::Mask>,
+    /// Moves the node's size to the size it is laid out at, while its children keep
+    /// theirs and are cut by the moving bounds. Left out, a change of size is at once.
+    #[props(default)]
+    size_motion: Option<compose_rust::ui::SizeMotion>,
+    #[props(default)] aspect_ratio: Option<f32>,
+    #[props(default)] match_height_constraints_first: bool,
+    #[props(default)] min_touch_target: Option<f32>,
+    #[props(default)] overlay: Option<Paint>,
+    #[props(default)] sticky: bool,
+    #[props(default)] unbounded_width: bool,
     #[props(default)] semantics: Option<Semantics>,
     #[props(into, default)] accessible_name: Option<String>,
+    #[props(into, default)] descendant_key: Option<String>,
+    #[props(into, default)] active_descendant: Option<String>,
     #[props(default)] border_width: Option<f32>,
     #[props(default)] border_color: Option<Paint>,
     #[props(default)] elevation: Option<f32>,
@@ -963,6 +1573,33 @@ pub fn ComposeBox(
     /// own handling.
     #[props(default)]
     on_pointer: EventHandler<PointerEvent>,
+    /// Called when a pointer enters this node. Subscribes to `PointerKinds::ENTER`.
+    #[props(default)]
+    on_pointer_enter: Option<EventHandler<PointerEvent>>,
+    /// Called when a pointer leaves this node. Subscribes to `PointerKinds::LEAVE`.
+    #[props(default)]
+    on_pointer_leave: Option<EventHandler<PointerEvent>>,
+    /// Called when a pointer moves within this node. Subscribes to `PointerKinds::MOVE`.
+    #[props(default)]
+    on_pointer_move: Option<EventHandler<PointerEvent>>,
+    /// Called on a long-press pointer down on this node. Subscribes to `PointerKinds::DOWN`.
+    #[props(default)]
+    on_long_press: Option<EventHandler<PointerEvent>>,
+    /// Called on a secondary click or context menu gesture. Subscribes to `PointerKinds::CONTEXT_MENU`.
+    #[props(default)]
+    on_context_menu: Option<EventHandler<PointerEvent>>,
+    /// Called when a pointer drag begins on this node. Subscribes to `PointerKinds::DOWN`.
+    #[props(default)]
+    on_drag_start: Option<EventHandler<PointerEvent>>,
+    /// Called as a pointer moves during a drag on this node. Subscribes to `PointerKinds::MOVE`.
+    #[props(default)]
+    on_drag_move: Option<EventHandler<PointerEvent>>,
+    /// Called when a pointer drag ends or cancels on this node. Subscribes to `PointerKinds::UP | PointerKinds::CANCEL`.
+    #[props(default)]
+    on_drag_end: Option<EventHandler<PointerEvent>>,
+    /// Called on wheel or trackpad scroll over this node. Subscribes to `PointerKinds::WHEEL`.
+    #[props(default)]
+    on_scroll: Option<EventHandler<PointerEvent>>,
     /// Makes the node respond to a press. Left out, nothing is written for it and it takes
     /// no press. What a press looks like is the design system's, and press feedback for
     /// these nodes is not drawn yet (tracked as compose-rust #305).
@@ -974,18 +1611,57 @@ pub fn ComposeBox(
     /// Called when a torn-off window is dragged over or dropped onto this node.
     #[props(default)]
     on_window_drag_over: Option<EventHandler<compose_rust::WindowDragOver>>,
+    /// The phases of the scrolls inside this node that `on_nested_scroll` hears. Left out,
+    /// or empty, the node hears none.
+    #[props(default)]
+    nested_scroll_kinds: Option<NestedScrollKinds>,
+    /// Called for each step, in the phases `nested_scroll_kinds` names, of this node's own
+    /// scroll and of every scroll inside it. Calling `consume` on the step takes that much
+    /// of it before it is applied.
+    #[props(default)]
+    on_nested_scroll: Option<EventHandler<NestedScroll>>,
+    /// Called with what the input method gives this node while it is focused:
+    /// compositions starting, changing and ending, and text committed without one. Giving
+    /// a handler is what makes the node take platform text input, for a container that
+    /// draws its own text.
+    #[props(default)]
+    on_text_input: Option<EventHandler<TextInput>>,
+    /// Where the node draws its caret, `[x, y, width, height]` in dp from its top left,
+    /// so the input method puts its candidate window there. Left out, the node's own
+    /// rectangle is used.
+    #[props(default)]
+    text_input_caret: Option<[f32; 4]>,
 ) -> Element {
+    let pointer_gestures = PointerGestures {
+        on_pointer_enter,
+        on_pointer_leave,
+        on_pointer_move,
+        on_long_press,
+        on_context_menu,
+        on_drag_start,
+        on_drag_move,
+        on_drag_end,
+        on_scroll,
+    };
     rsx! {
         composebox {
+            ontextinput: optional_listener(on_text_input, TextInput::clone),
+            text_input_caret: text_input_caret.map(|caret| {
+                let bytes = caret.iter().flat_map(|value| value.to_le_bytes()).collect();
+                AttributeValue::any_value(crate::renderer::PropertyBytes(bytes))
+            }),
+            nested_scroll_kinds: nested_scroll_kinds.map(|kinds| i64::from(kinds.bits())),
+            onnestedscroll: optional_listener(on_nested_scroll, NestedScroll::clone),
+            onbackrequested: optional_listener(on_back_requested, BackRequest::clone),
             onmotionfinished: optional_listener(on_motion_finished, |size: &MotionFinished| *size),
             match_parent_size: match_parent_size.then_some(true),
             window_drag,
             press_feedback: opt_press_feedback(press_feedback),
             cursor: opt_role(cursor),
             user_select: opt_role(user_select),
-            pointer_kinds: pointer_kinds.filter(|kinds| *kinds != PointerKinds::NONE).map(|kinds| i64::from(kinds.bits())),
+            pointer_kinds: pointer_gestures.kinds(pointer_kinds),
             onclickable: on_click.map(|handler| dioxus_core::ListenerCallback::new(move |_: dioxus_core::Event<()>| handler.call(()))),
-            onpointer: move |event: dioxus_core::Event<PointerEvent>| on_pointer.call((*event.data()).clone()),
+            onpointer: move |event: dioxus_core::Event<PointerEvent>| pointer_gestures.dispatch(on_pointer, (*event.data()).clone()),
             tear_off_key,
             onwindowdragover: on_window_drag_over.map(|handler| {
                 dioxus_core::ListenerCallback::new(
@@ -997,7 +1673,8 @@ pub fn ComposeBox(
             observe_size,
             motion: opt_role(motion),
             material: opt_role(material),
-            weight: opt_dp(weight),
+            weight: opt_dp(weight.filter(|_| weight_fill)),
+            weight_unfilled: opt_dp(weight.filter(|_| !weight_fill)),
             width: opt_dp(width),
             height: opt_dp(height),
             padding: opt_dp(padding),
@@ -1006,8 +1683,19 @@ pub fn ComposeBox(
             shape_role: opt_role(shape_role),
             corner_radius: opt_dp(corner_radius),
             corner_curve: opt_dp(corner_curve),
+            size_in: size_in.map(SizeIn::attribute),
+            backdrop: backdrop.map(Backdrop::attribute),
+            mask: mask.map(AttributeValue::any_value),
+            size_motion: size_motion.map(AttributeValue::any_value),
+            aspect_ratio: aspect_ratio_attr(aspect_ratio, match_height_constraints_first),
+            min_touch_target: opt_dp(min_touch_target),
+            overlay: opt_paint(overlay),
+            sticky: sticky.then_some(true),
+            unbounded_width: unbounded_width.then_some(true),
             semantics: semantics.map(Semantics::attribute),
             accessible_name,
+            descendant_key,
+            active_descendant,
             border_width: opt_dp(border_width),
             border_color: opt_paint(border_color),
             elevation: opt_dp(elevation),
@@ -1036,7 +1724,21 @@ pub fn ScrollColumn(
     /// the visible area, like CSS `scroll-snap-align: start`. Left out, it scrolls freely.
     #[props(default)]
     snap: Option<Snap>,
+    /// How the scrollbar is drawn: `Thin`, or `None` for no bar at all, with scrolling
+    /// as it was. Left out, the design system's bar.
+    #[props(default)]
+    scrollbar_width: Option<compose_rust::schema::ScrollbarWidth>,
+    /// Called with a request to go back that no open overlay and no focused control
+    /// took. The innermost container with a handler hears it first; calling `consume`
+    /// on it stops it there, and leaving it lets the next container out hear it. Left
+    /// out, nothing is announced and the request passes this container by.
+    #[props(default)]
+    on_back_requested: Option<EventHandler<BackRequest>>,
     #[props(default)] weight: Option<f32>,
+    /// With `false`, `weight` takes up to its share of the room left without stretching a
+    /// shorter child to fill it, as Compose's `weight(w, fill = false)`.
+    #[props(default = true)]
+    weight_fill: bool,
     #[props(default)] width: Option<f32>,
     #[props(default)] height: Option<f32>,
     #[props(default)] padding: Option<f32>,
@@ -1045,8 +1747,29 @@ pub fn ScrollColumn(
     #[props(default)] shape_role: Option<ShapeRole>,
     #[props(default)] corner_radius: Option<f32>,
     #[props(default)] corner_curve: Option<f32>,
+    #[props(default)] size_in: Option<SizeIn>,
+    /// What the application drew behind the node, blurred, desaturated and tinted
+    /// inside its outline. Left out, nothing is sent.
+    #[props(default)]
+    backdrop: Option<Backdrop>,
+    /// A registered brush the node and its children are seen through, as CSS
+    /// `mask-image`: where the brush is clear, so is the node. Left out, nothing is sent.
+    #[props(default)]
+    mask: Option<compose_rust::ui::Mask>,
+    /// Moves the node's size to the size it is laid out at, while its children keep
+    /// theirs and are cut by the moving bounds. Left out, a change of size is at once.
+    #[props(default)]
+    size_motion: Option<compose_rust::ui::SizeMotion>,
+    #[props(default)] aspect_ratio: Option<f32>,
+    #[props(default)] match_height_constraints_first: bool,
+    #[props(default)] min_touch_target: Option<f32>,
+    #[props(default)] overlay: Option<Paint>,
+    #[props(default)] sticky: bool,
+    #[props(default)] unbounded_width: bool,
     #[props(default)] semantics: Option<Semantics>,
     #[props(into, default)] accessible_name: Option<String>,
+    #[props(into, default)] descendant_key: Option<String>,
+    #[props(into, default)] active_descendant: Option<String>,
     #[props(default)] border_width: Option<f32>,
     #[props(default)] border_color: Option<Paint>,
     #[props(default)] elevation: Option<f32>,
@@ -1068,19 +1791,73 @@ pub fn ScrollColumn(
     /// own handling.
     #[props(default)]
     on_pointer: EventHandler<PointerEvent>,
+    /// Called when a pointer enters this node. Subscribes to `PointerKinds::ENTER`.
+    #[props(default)]
+    on_pointer_enter: Option<EventHandler<PointerEvent>>,
+    /// Called when a pointer leaves this node. Subscribes to `PointerKinds::LEAVE`.
+    #[props(default)]
+    on_pointer_leave: Option<EventHandler<PointerEvent>>,
+    /// Called when a pointer moves within this node. Subscribes to `PointerKinds::MOVE`.
+    #[props(default)]
+    on_pointer_move: Option<EventHandler<PointerEvent>>,
+    /// Called on a long-press pointer down on this node. Subscribes to `PointerKinds::DOWN`.
+    #[props(default)]
+    on_long_press: Option<EventHandler<PointerEvent>>,
+    /// Called on a secondary click or context menu gesture. Subscribes to `PointerKinds::CONTEXT_MENU`.
+    #[props(default)]
+    on_context_menu: Option<EventHandler<PointerEvent>>,
+    /// Called when a pointer drag begins on this node. Subscribes to `PointerKinds::DOWN`.
+    #[props(default)]
+    on_drag_start: Option<EventHandler<PointerEvent>>,
+    /// Called as a pointer moves during a drag on this node. Subscribes to `PointerKinds::MOVE`.
+    #[props(default)]
+    on_drag_move: Option<EventHandler<PointerEvent>>,
+    /// Called when a pointer drag ends or cancels on this node. Subscribes to `PointerKinds::UP | PointerKinds::CANCEL`.
+    #[props(default)]
+    on_drag_end: Option<EventHandler<PointerEvent>>,
+    /// Called on wheel or trackpad scroll over this node. Subscribes to `PointerKinds::WHEEL`.
+    #[props(default)]
+    on_scroll: Option<EventHandler<PointerEvent>>,
+    /// The phases of the scrolls inside this node that `on_nested_scroll` hears. Left out,
+    /// or empty, the node hears none.
+    #[props(default)]
+    nested_scroll_kinds: Option<NestedScrollKinds>,
+    /// Called for each step, in the phases `nested_scroll_kinds` names, of this node's own
+    /// scroll and of every scroll inside it. Calling `consume` on the step takes that much
+    /// of it before it is applied.
+    #[props(default)]
+    on_nested_scroll: Option<EventHandler<NestedScroll>>,
 ) -> Element {
+    let pointer_gestures = PointerGestures {
+        on_pointer_enter,
+        on_pointer_leave,
+        on_pointer_move,
+        on_long_press,
+        on_context_menu,
+        on_drag_start,
+        on_drag_move,
+        on_drag_end,
+        on_scroll,
+    };
     rsx! {
         scrollcolumn {
+            nested_scroll_kinds: nested_scroll_kinds.map(|kinds| i64::from(kinds.bits())),
+            onnestedscroll: optional_listener(on_nested_scroll, NestedScroll::clone),
+            onbackrequested: optional_listener(on_back_requested, BackRequest::clone),
             snap: opt_role(snap.filter(|snap| *snap != Snap::None)),
+            scrollbar_width: opt_role(
+                scrollbar_width.filter(|width| *width != compose_rust::schema::ScrollbarWidth::Auto),
+            ),
             onscrollchanged: optional_listener(on_scroll_changed, |change: &ScrollChange| *change),
             match_parent_size: match_parent_size.then_some(true),
             window_drag,
             press_feedback: opt_press_feedback(press_feedback),
             cursor: opt_role(cursor),
             user_select: opt_role(user_select),
-            pointer_kinds: pointer_kinds.filter(|kinds| *kinds != PointerKinds::NONE).map(|kinds| i64::from(kinds.bits())),
-            onpointer: move |event: dioxus_core::Event<PointerEvent>| on_pointer.call((*event.data()).clone()),
-            weight: opt_dp(weight),
+            pointer_kinds: pointer_gestures.kinds(pointer_kinds),
+            onpointer: move |event: dioxus_core::Event<PointerEvent>| pointer_gestures.dispatch(on_pointer, (*event.data()).clone()),
+            weight: opt_dp(weight.filter(|_| weight_fill)),
+            weight_unfilled: opt_dp(weight.filter(|_| !weight_fill)),
             width: opt_dp(width),
             height: opt_dp(height),
             padding: opt_dp(padding),
@@ -1089,8 +1866,19 @@ pub fn ScrollColumn(
             shape_role: opt_role(shape_role),
             corner_radius: opt_dp(corner_radius),
             corner_curve: opt_dp(corner_curve),
+            size_in: size_in.map(SizeIn::attribute),
+            backdrop: backdrop.map(Backdrop::attribute),
+            mask: mask.map(AttributeValue::any_value),
+            size_motion: size_motion.map(AttributeValue::any_value),
+            aspect_ratio: aspect_ratio_attr(aspect_ratio, match_height_constraints_first),
+            min_touch_target: opt_dp(min_touch_target),
+            overlay: opt_paint(overlay),
+            sticky: sticky.then_some(true),
+            unbounded_width: unbounded_width.then_some(true),
             semantics: semantics.map(Semantics::attribute),
             accessible_name,
+            descendant_key,
+            active_descendant,
             border_width: opt_dp(border_width),
             border_color: opt_paint(border_color),
             elevation: opt_dp(elevation),
@@ -1117,7 +1905,21 @@ pub fn ScrollRow(
     /// the visible area, like CSS `scroll-snap-align: start`. Left out, it scrolls freely.
     #[props(default)]
     snap: Option<Snap>,
+    /// How the scrollbar is drawn: `Thin`, or `None` for no bar at all, with scrolling
+    /// as it was. Left out, the design system's bar.
+    #[props(default)]
+    scrollbar_width: Option<compose_rust::schema::ScrollbarWidth>,
+    /// Called with a request to go back that no open overlay and no focused control
+    /// took. The innermost container with a handler hears it first; calling `consume`
+    /// on it stops it there, and leaving it lets the next container out hear it. Left
+    /// out, nothing is announced and the request passes this container by.
+    #[props(default)]
+    on_back_requested: Option<EventHandler<BackRequest>>,
     #[props(default)] weight: Option<f32>,
+    /// With `false`, `weight` takes up to its share of the room left without stretching a
+    /// shorter child to fill it, as Compose's `weight(w, fill = false)`.
+    #[props(default = true)]
+    weight_fill: bool,
     #[props(default)] width: Option<f32>,
     #[props(default)] height: Option<f32>,
     #[props(default)] padding: Option<f32>,
@@ -1126,8 +1928,29 @@ pub fn ScrollRow(
     #[props(default)] shape_role: Option<ShapeRole>,
     #[props(default)] corner_radius: Option<f32>,
     #[props(default)] corner_curve: Option<f32>,
+    #[props(default)] size_in: Option<SizeIn>,
+    /// What the application drew behind the node, blurred, desaturated and tinted
+    /// inside its outline. Left out, nothing is sent.
+    #[props(default)]
+    backdrop: Option<Backdrop>,
+    /// A registered brush the node and its children are seen through, as CSS
+    /// `mask-image`: where the brush is clear, so is the node. Left out, nothing is sent.
+    #[props(default)]
+    mask: Option<compose_rust::ui::Mask>,
+    /// Moves the node's size to the size it is laid out at, while its children keep
+    /// theirs and are cut by the moving bounds. Left out, a change of size is at once.
+    #[props(default)]
+    size_motion: Option<compose_rust::ui::SizeMotion>,
+    #[props(default)] aspect_ratio: Option<f32>,
+    #[props(default)] match_height_constraints_first: bool,
+    #[props(default)] min_touch_target: Option<f32>,
+    #[props(default)] overlay: Option<Paint>,
+    #[props(default)] sticky: bool,
+    #[props(default)] unbounded_width: bool,
     #[props(default)] semantics: Option<Semantics>,
     #[props(into, default)] accessible_name: Option<String>,
+    #[props(into, default)] descendant_key: Option<String>,
+    #[props(into, default)] active_descendant: Option<String>,
     #[props(default)] border_width: Option<f32>,
     #[props(default)] border_color: Option<Paint>,
     #[props(default)] elevation: Option<f32>,
@@ -1149,19 +1972,73 @@ pub fn ScrollRow(
     /// own handling.
     #[props(default)]
     on_pointer: EventHandler<PointerEvent>,
+    /// Called when a pointer enters this node. Subscribes to `PointerKinds::ENTER`.
+    #[props(default)]
+    on_pointer_enter: Option<EventHandler<PointerEvent>>,
+    /// Called when a pointer leaves this node. Subscribes to `PointerKinds::LEAVE`.
+    #[props(default)]
+    on_pointer_leave: Option<EventHandler<PointerEvent>>,
+    /// Called when a pointer moves within this node. Subscribes to `PointerKinds::MOVE`.
+    #[props(default)]
+    on_pointer_move: Option<EventHandler<PointerEvent>>,
+    /// Called on a long-press pointer down on this node. Subscribes to `PointerKinds::DOWN`.
+    #[props(default)]
+    on_long_press: Option<EventHandler<PointerEvent>>,
+    /// Called on a secondary click or context menu gesture. Subscribes to `PointerKinds::CONTEXT_MENU`.
+    #[props(default)]
+    on_context_menu: Option<EventHandler<PointerEvent>>,
+    /// Called when a pointer drag begins on this node. Subscribes to `PointerKinds::DOWN`.
+    #[props(default)]
+    on_drag_start: Option<EventHandler<PointerEvent>>,
+    /// Called as a pointer moves during a drag on this node. Subscribes to `PointerKinds::MOVE`.
+    #[props(default)]
+    on_drag_move: Option<EventHandler<PointerEvent>>,
+    /// Called when a pointer drag ends or cancels on this node. Subscribes to `PointerKinds::UP | PointerKinds::CANCEL`.
+    #[props(default)]
+    on_drag_end: Option<EventHandler<PointerEvent>>,
+    /// Called on wheel or trackpad scroll over this node. Subscribes to `PointerKinds::WHEEL`.
+    #[props(default)]
+    on_scroll: Option<EventHandler<PointerEvent>>,
+    /// The phases of the scrolls inside this node that `on_nested_scroll` hears. Left out,
+    /// or empty, the node hears none.
+    #[props(default)]
+    nested_scroll_kinds: Option<NestedScrollKinds>,
+    /// Called for each step, in the phases `nested_scroll_kinds` names, of this node's own
+    /// scroll and of every scroll inside it. Calling `consume` on the step takes that much
+    /// of it before it is applied.
+    #[props(default)]
+    on_nested_scroll: Option<EventHandler<NestedScroll>>,
 ) -> Element {
+    let pointer_gestures = PointerGestures {
+        on_pointer_enter,
+        on_pointer_leave,
+        on_pointer_move,
+        on_long_press,
+        on_context_menu,
+        on_drag_start,
+        on_drag_move,
+        on_drag_end,
+        on_scroll,
+    };
     rsx! {
         scrollrow {
+            nested_scroll_kinds: nested_scroll_kinds.map(|kinds| i64::from(kinds.bits())),
+            onnestedscroll: optional_listener(on_nested_scroll, NestedScroll::clone),
+            onbackrequested: optional_listener(on_back_requested, BackRequest::clone),
             snap: opt_role(snap.filter(|snap| *snap != Snap::None)),
+            scrollbar_width: opt_role(
+                scrollbar_width.filter(|width| *width != compose_rust::schema::ScrollbarWidth::Auto),
+            ),
             onscrollchanged: optional_listener(on_scroll_changed, |change: &ScrollChange| *change),
             match_parent_size: match_parent_size.then_some(true),
             window_drag,
             press_feedback: opt_press_feedback(press_feedback),
             cursor: opt_role(cursor),
             user_select: opt_role(user_select),
-            pointer_kinds: pointer_kinds.filter(|kinds| *kinds != PointerKinds::NONE).map(|kinds| i64::from(kinds.bits())),
-            onpointer: move |event: dioxus_core::Event<PointerEvent>| on_pointer.call((*event.data()).clone()),
-            weight: opt_dp(weight),
+            pointer_kinds: pointer_gestures.kinds(pointer_kinds),
+            onpointer: move |event: dioxus_core::Event<PointerEvent>| pointer_gestures.dispatch(on_pointer, (*event.data()).clone()),
+            weight: opt_dp(weight.filter(|_| weight_fill)),
+            weight_unfilled: opt_dp(weight.filter(|_| !weight_fill)),
             width: opt_dp(width),
             height: opt_dp(height),
             padding: opt_dp(padding),
@@ -1170,8 +2047,19 @@ pub fn ScrollRow(
             shape_role: opt_role(shape_role),
             corner_radius: opt_dp(corner_radius),
             corner_curve: opt_dp(corner_curve),
+            size_in: size_in.map(SizeIn::attribute),
+            backdrop: backdrop.map(Backdrop::attribute),
+            mask: mask.map(AttributeValue::any_value),
+            size_motion: size_motion.map(AttributeValue::any_value),
+            aspect_ratio: aspect_ratio_attr(aspect_ratio, match_height_constraints_first),
+            min_touch_target: opt_dp(min_touch_target),
+            overlay: opt_paint(overlay),
+            sticky: sticky.then_some(true),
+            unbounded_width: unbounded_width.then_some(true),
             semantics: semantics.map(Semantics::attribute),
             accessible_name,
+            descendant_key,
+            active_descendant,
             border_width: opt_dp(border_width),
             border_color: opt_paint(border_color),
             elevation: opt_dp(elevation),
@@ -1195,6 +2083,10 @@ pub fn Text(
     #[props(into, default)]
     font_feature_settings: FontFeatures,
     #[props(default)] weight: Option<f32>,
+    /// With `false`, `weight` takes up to its share of the room left without stretching a
+    /// shorter child to fill it, as Compose's `weight(w, fill = false)`.
+    #[props(default = true)]
+    weight_fill: bool,
     #[props(default)] width: Option<f32>,
     #[props(default)] height: Option<f32>,
     #[props(default)] padding: Option<f32>,
@@ -1203,8 +2095,29 @@ pub fn Text(
     #[props(default)] shape_role: Option<ShapeRole>,
     #[props(default)] corner_radius: Option<f32>,
     #[props(default)] corner_curve: Option<f32>,
+    #[props(default)] size_in: Option<SizeIn>,
+    /// What the application drew behind the node, blurred, desaturated and tinted
+    /// inside its outline. Left out, nothing is sent.
+    #[props(default)]
+    backdrop: Option<Backdrop>,
+    /// A registered brush the node and its children are seen through, as CSS
+    /// `mask-image`: where the brush is clear, so is the node. Left out, nothing is sent.
+    #[props(default)]
+    mask: Option<compose_rust::ui::Mask>,
+    /// Moves the node's size to the size it is laid out at, while its children keep
+    /// theirs and are cut by the moving bounds. Left out, a change of size is at once.
+    #[props(default)]
+    size_motion: Option<compose_rust::ui::SizeMotion>,
+    #[props(default)] aspect_ratio: Option<f32>,
+    #[props(default)] match_height_constraints_first: bool,
+    #[props(default)] min_touch_target: Option<f32>,
+    #[props(default)] overlay: Option<Paint>,
+    #[props(default)] sticky: bool,
+    #[props(default)] unbounded_width: bool,
     #[props(default)] semantics: Option<Semantics>,
     #[props(into, default)] accessible_name: Option<String>,
+    #[props(into, default)] descendant_key: Option<String>,
+    #[props(into, default)] active_descendant: Option<String>,
     #[props(default)] border_width: Option<f32>,
     #[props(default)] border_color: Option<Paint>,
     #[props(default)] elevation: Option<f32>,
@@ -1219,6 +2132,11 @@ pub fn Text(
     #[props(default)] font_size: Option<f32>,
     #[props(default)] font_weight: Option<u16>,
     #[props(default)] line_height: Option<f32>,
+    /// The line height as a multiple of the font size, as CSS's unitless `line-height`.
+    /// Where both this and `line_height` are set, this one is used. Left out, nothing is
+    /// sent.
+    #[props(default)]
+    line_height_em: Option<f32>,
     #[props(default)] letter_spacing: Option<f32>,
     #[props(default)] color: Option<Paint>,
     #[props(default)] text_align: Option<TextAlign>,
@@ -1268,11 +2186,56 @@ pub fn Text(
     /// own handling.
     #[props(default)]
     on_pointer: EventHandler<PointerEvent>,
+    /// Called when a pointer enters this node. Subscribes to `PointerKinds::ENTER`.
+    #[props(default)]
+    on_pointer_enter: Option<EventHandler<PointerEvent>>,
+    /// Called when a pointer leaves this node. Subscribes to `PointerKinds::LEAVE`.
+    #[props(default)]
+    on_pointer_leave: Option<EventHandler<PointerEvent>>,
+    /// Called when a pointer moves within this node. Subscribes to `PointerKinds::MOVE`.
+    #[props(default)]
+    on_pointer_move: Option<EventHandler<PointerEvent>>,
+    /// Called on a long-press pointer down on this node. Subscribes to `PointerKinds::DOWN`.
+    #[props(default)]
+    on_long_press: Option<EventHandler<PointerEvent>>,
+    /// Called on a secondary click or context menu gesture. Subscribes to `PointerKinds::CONTEXT_MENU`.
+    #[props(default)]
+    on_context_menu: Option<EventHandler<PointerEvent>>,
+    /// Called when a pointer drag begins on this node. Subscribes to `PointerKinds::DOWN`.
+    #[props(default)]
+    on_drag_start: Option<EventHandler<PointerEvent>>,
+    /// Called as a pointer moves during a drag on this node. Subscribes to `PointerKinds::MOVE`.
+    #[props(default)]
+    on_drag_move: Option<EventHandler<PointerEvent>>,
+    /// Called when a pointer drag ends or cancels on this node. Subscribes to `PointerKinds::UP | PointerKinds::CANCEL`.
+    #[props(default)]
+    on_drag_end: Option<EventHandler<PointerEvent>>,
+    /// Called on wheel or trackpad scroll over this node. Subscribes to `PointerKinds::WHEEL`.
+    #[props(default)]
+    on_scroll: Option<EventHandler<PointerEvent>>,
 ) -> Element {
+    let pointer_gestures = PointerGestures {
+        on_pointer_enter,
+        on_pointer_leave,
+        on_pointer_move,
+        on_long_press,
+        on_context_menu,
+        on_drag_start,
+        on_drag_move,
+        on_drag_end,
+        on_scroll,
+    };
     // Worked out before the element, because the run list travels twice: its records as
     // `spans` and its font table as `span_fonts`, and only one of them can take it.
     let span_fonts = (spans.font_entry_count() > 0)
         .then(|| AttributeValue::any_value(crate::renderer::SpanFontTable(spans.clone())));
+    // The OpenType features each run names travel beside the runs the same way, and only
+    // a text whose runs name some carries them at all.
+    // The sizes and letter spacing its runs set for themselves, beside the runs.
+    let span_metrics = (spans.metrics_entry_count() > 0)
+        .then(|| AttributeValue::any_value(crate::renderer::SpanMetricsTable(spans.clone())));
+    let span_font_features = (spans.feature_entry_count() > 0)
+        .then(|| AttributeValue::any_value(crate::renderer::SpanFeatureTable(spans.clone())));
     let spans = (!spans.is_empty()).then(|| AttributeValue::any_value(spans));
     let font = (!font.is_empty()).then(|| AttributeValue::any_value(font));
     let text: dioxus_core::AttributeValue = if streaming {
@@ -1291,9 +2254,10 @@ pub fn Text(
                     press_feedback: opt_press_feedback(press_feedback),
                     cursor: opt_role(cursor),
                     user_select: opt_role(user_select),
-                    pointer_kinds: pointer_kinds.filter(|kinds| *kinds != PointerKinds::NONE).map(|kinds| i64::from(kinds.bits())),
-                    onpointer: move |event: dioxus_core::Event<PointerEvent>| on_pointer.call((*event.data()).clone()),
-                    weight: opt_dp(weight),
+                    pointer_kinds: pointer_gestures.kinds(pointer_kinds),
+                    onpointer: move |event: dioxus_core::Event<PointerEvent>| pointer_gestures.dispatch(on_pointer, (*event.data()).clone()),
+                    weight: opt_dp(weight.filter(|_| weight_fill)),
+            weight_unfilled: opt_dp(weight.filter(|_| !weight_fill)),
                     width: opt_dp(width),
                     height: opt_dp(height),
                     padding: opt_dp(padding),
@@ -1302,8 +2266,19 @@ pub fn Text(
                     shape_role: opt_role(shape_role),
                     corner_radius: opt_dp(corner_radius),
                     corner_curve: opt_dp(corner_curve),
+                    size_in: size_in.map(SizeIn::attribute),
+                    backdrop: backdrop.map(Backdrop::attribute),
+            mask: mask.map(AttributeValue::any_value),
+            size_motion: size_motion.map(AttributeValue::any_value),
+                    aspect_ratio: aspect_ratio_attr(aspect_ratio, match_height_constraints_first),
+                    min_touch_target: opt_dp(min_touch_target),
+                    overlay: opt_paint(overlay),
+                    sticky: sticky.then_some(true),
+                    unbounded_width: unbounded_width.then_some(true),
                     semantics: semantics.map(Semantics::attribute),
                     accessible_name,
+                    descendant_key,
+                    active_descendant,
                     border_width: opt_dp(border_width),
                     border_color: opt_paint(border_color),
                     elevation: opt_dp(elevation),
@@ -1312,6 +2287,8 @@ pub fn Text(
                     // Left out entirely when there are none, so a Text that says nothing
                     // about runs travels exactly as it did before runs existed.
                     span_fonts,
+                    span_font_features,
+                    span_metrics,
                     spans,
                     text,
                     // Sent only when there is one, and as its tag when there is:
@@ -1328,6 +2305,7 @@ pub fn Text(
                     font_size: dp(font_size),
                     font_weight: i64::from(font_weight.unwrap_or(0)),
                     line_height: dp(line_height),
+                    line_height_em: line_height_em.map(f64::from),
                     // 0 is a spacing of its own, no extra space, so only a spacing that is
                     // left out sends nothing and takes the type role's.
                     letter_spacing: opt_dp(letter_spacing),
@@ -1358,6 +2336,10 @@ pub fn TextField(
     #[props(default)]
     on_motion_finished: Option<EventHandler<MotionFinished>>,
     #[props(default)] weight: Option<f32>,
+    /// With `false`, `weight` takes up to its share of the room left without stretching a
+    /// shorter child to fill it, as Compose's `weight(w, fill = false)`.
+    #[props(default = true)]
+    weight_fill: bool,
     #[props(default)] width: Option<f32>,
     #[props(default)] height: Option<f32>,
     #[props(default)] padding: Option<f32>,
@@ -1366,8 +2348,29 @@ pub fn TextField(
     #[props(default)] shape_role: Option<ShapeRole>,
     #[props(default)] corner_radius: Option<f32>,
     #[props(default)] corner_curve: Option<f32>,
+    #[props(default)] size_in: Option<SizeIn>,
+    /// What the application drew behind the node, blurred, desaturated and tinted
+    /// inside its outline. Left out, nothing is sent.
+    #[props(default)]
+    backdrop: Option<Backdrop>,
+    /// A registered brush the node and its children are seen through, as CSS
+    /// `mask-image`: where the brush is clear, so is the node. Left out, nothing is sent.
+    #[props(default)]
+    mask: Option<compose_rust::ui::Mask>,
+    /// Moves the node's size to the size it is laid out at, while its children keep
+    /// theirs and are cut by the moving bounds. Left out, a change of size is at once.
+    #[props(default)]
+    size_motion: Option<compose_rust::ui::SizeMotion>,
+    #[props(default)] aspect_ratio: Option<f32>,
+    #[props(default)] match_height_constraints_first: bool,
+    #[props(default)] min_touch_target: Option<f32>,
+    #[props(default)] overlay: Option<Paint>,
+    #[props(default)] sticky: bool,
+    #[props(default)] unbounded_width: bool,
     #[props(default)] semantics: Option<Semantics>,
     #[props(into, default)] accessible_name: Option<String>,
+    #[props(into, default)] descendant_key: Option<String>,
+    #[props(into, default)] active_descendant: Option<String>,
     #[props(default)] border_width: Option<f32>,
     #[props(default)] border_color: Option<Paint>,
     #[props(default)] elevation: Option<f32>,
@@ -1388,11 +2391,30 @@ pub fn TextField(
     #[props(default)] on_submit: EventHandler<String>,
     #[props(default)] on_focus_lost: EventHandler<()>,
     #[props(default)] on_key_down: EventHandler<KeyEvent>,
+    /// Asked before the field pastes, from the shortcut, the context menu or any other
+    /// way the platform pastes. Calling `consume` on the request drops the paste; leaving
+    /// it lets the field insert the text. Left out, the field pastes and asks nobody.
+    #[props(default)]
+    on_paste: Option<EventHandler<compose_rust::PasteRequest>>,
     /// Drawn without the design system's frame: no fill, line, underline, corner clip,
     /// inner padding, minimum height or focus line. A `background` or a border given here
     /// is still drawn.
     #[props(default)]
     bare: bool,
+    /// The line height as a multiple of the font size, as CSS's unitless `line-height`.
+    /// Where both this and `line_height` are set, this one is used. Left out, nothing is
+    /// sent.
+    #[props(default)]
+    line_height_em: Option<f32>,
+    /// Draws the text as one mask character per character, for a password. Copy and cut
+    /// are refused and assistive technology is not read the value; `on_change` still
+    /// hears what was typed.
+    #[props(default)]
+    obscured: bool,
+    /// Which soft keyboard the field asks for. `Number` and `Decimal` also keep out what
+    /// is not a number. Left out, an ordinary text keyboard.
+    #[props(default)]
+    input_kind: Option<compose_rust::schema::TextInputKind>,
     /// Called when the field gains the keyboard focus. Left out, the Renderer is not asked
     /// to report it.
     #[props(default)]
@@ -1401,11 +2423,68 @@ pub fn TextField(
     /// brings. Left out, the Renderer is not asked to report it.
     #[props(default)]
     on_key_up: Option<EventHandler<KeyEvent>>,
+    /// The colour of the placeholder text. Left out, the design system's.
+    #[props(default)]
+    placeholder_color: Option<Paint>,
+    /// The colour of the caret. Left out, the design system's.
+    #[props(default)]
+    caret_color: Option<Paint>,
+    /// When true, the field stays focusable and selectable (including copy) while rejecting edits.
+    #[props(default)]
+    read_only: bool,
+    /// Makes the field a rich text field bound to this handle: the Renderer keeps character
+    /// and paragraph formatting for its text, takes the handle's `format` and `load`, and
+    /// reports back the formatting at the selection and the document. Left out, a plain
+    /// field.
+    #[props(default)]
+    rich_text: Option<crate::RichTextHandle>,
+    /// Called with the formatting at the selection of a rich field whenever it changes.
+    #[props(default)]
+    on_text_format: Option<EventHandler<compose_rust::rich_text::TextFormat>>,
+    /// Called with a rich field's whole document after the reader pauses.
+    #[props(default)]
+    on_rich_text_change: Option<EventHandler<compose_rust::rich_text::RichDocument>>,
 ) -> Element {
+    // A rich field always listens, so its handle keeps the field's last answers whether or
+    // not the application has a handler of its own.
+    let text_format = (rich_text.is_some() || on_text_format.is_some()).then(|| {
+        dioxus_core::ListenerCallback::new(
+            move |event: dioxus_core::Event<compose_rust::rich_text::TextFormat>| {
+                let format = *event.data();
+                if let Some(handle) = rich_text {
+                    handle.heard_format(format);
+                }
+                if let Some(handler) = on_text_format {
+                    handler.call(format);
+                }
+            },
+        )
+    });
+    let rich_text_changed = (rich_text.is_some() || on_rich_text_change.is_some()).then(|| {
+        dioxus_core::ListenerCallback::new(
+            move |event: dioxus_core::Event<compose_rust::rich_text::RichDocument>| {
+                let document = event.data().as_ref().clone();
+                if let Some(handle) = rich_text {
+                    handle.heard_document(document.clone());
+                }
+                if let Some(handler) = on_rich_text_change {
+                    handler.call(document);
+                }
+            },
+        )
+    });
     rsx! {
         textfield {
+            rich_text: rich_text.map(|_| true),
+            editor: rich_text.map(|handle| i64::from(handle.token())),
+            ontextformat: text_format,
+            onrichtextchanged: rich_text_changed,
+            placeholder_color: opt_paint(placeholder_color),
+            caret_color: opt_paint(caret_color),
+            read_only: read_only.then_some(true),
             onmotionfinished: optional_listener(on_motion_finished, |size: &MotionFinished| *size),
-            weight: opt_dp(weight),
+            weight: opt_dp(weight.filter(|_| weight_fill)),
+            weight_unfilled: opt_dp(weight.filter(|_| !weight_fill)),
             width: opt_dp(width),
             height: opt_dp(height),
             padding: opt_dp(padding),
@@ -1414,8 +2493,19 @@ pub fn TextField(
             shape_role: opt_role(shape_role),
             corner_radius: opt_dp(corner_radius),
             corner_curve: opt_dp(corner_curve),
+            size_in: size_in.map(SizeIn::attribute),
+            backdrop: backdrop.map(Backdrop::attribute),
+            mask: mask.map(AttributeValue::any_value),
+            size_motion: size_motion.map(AttributeValue::any_value),
+            aspect_ratio: aspect_ratio_attr(aspect_ratio, match_height_constraints_first),
+            min_touch_target: opt_dp(min_touch_target),
+            overlay: opt_paint(overlay),
+            sticky: sticky.then_some(true),
+            unbounded_width: unbounded_width.then_some(true),
             semantics: semantics.map(Semantics::attribute),
             accessible_name,
+            descendant_key,
+            active_descendant,
             border_width: opt_dp(border_width),
             border_color: opt_paint(border_color),
             elevation: opt_dp(elevation),
@@ -1431,7 +2521,13 @@ pub fn TextField(
             onsubmit: move |event| on_submit.call((*event.data()).clone()),
             onfocuslost: move |_| on_focus_lost.call(()),
             onkeydown: move |event| on_key_down.call((*event.data()).clone()),
+            onpaste: optional_listener(on_paste, compose_rust::PasteRequest::clone),
             bare: bare.then_some(true),
+            line_height_em: line_height_em.map(f64::from),
+            text_field_obscured: obscured.then_some(true),
+            text_field_input_kind: input_kind
+                .filter(|kind| *kind != compose_rust::schema::TextInputKind::Text)
+                .map(|kind| i64::from(kind as u8)),
             onfocusgained: optional_listener(on_focus_gained, |_: &()| ()),
             onkeyup: optional_listener(on_key_up, KeyEvent::clone),
         }
@@ -1446,6 +2542,10 @@ pub fn Button(
     #[props(default)] window_drag: Option<bool>,
     #[props(default)] press_feedback: Option<(f32, f32)>,
     #[props(default)] weight: Option<f32>,
+    /// With `false`, `weight` takes up to its share of the room left without stretching a
+    /// shorter child to fill it, as Compose's `weight(w, fill = false)`.
+    #[props(default = true)]
+    weight_fill: bool,
     #[props(default)] width: Option<f32>,
     #[props(default)] height: Option<f32>,
     #[props(default)] padding: Option<f32>,
@@ -1454,8 +2554,29 @@ pub fn Button(
     #[props(default)] shape_role: Option<ShapeRole>,
     #[props(default)] corner_radius: Option<f32>,
     #[props(default)] corner_curve: Option<f32>,
+    #[props(default)] size_in: Option<SizeIn>,
+    /// What the application drew behind the node, blurred, desaturated and tinted
+    /// inside its outline. Left out, nothing is sent.
+    #[props(default)]
+    backdrop: Option<Backdrop>,
+    /// A registered brush the node and its children are seen through, as CSS
+    /// `mask-image`: where the brush is clear, so is the node. Left out, nothing is sent.
+    #[props(default)]
+    mask: Option<compose_rust::ui::Mask>,
+    /// Moves the node's size to the size it is laid out at, while its children keep
+    /// theirs and are cut by the moving bounds. Left out, a change of size is at once.
+    #[props(default)]
+    size_motion: Option<compose_rust::ui::SizeMotion>,
+    #[props(default)] aspect_ratio: Option<f32>,
+    #[props(default)] match_height_constraints_first: bool,
+    #[props(default)] min_touch_target: Option<f32>,
+    #[props(default)] overlay: Option<Paint>,
+    #[props(default)] sticky: bool,
+    #[props(default)] unbounded_width: bool,
     #[props(default)] semantics: Option<Semantics>,
     #[props(into, default)] accessible_name: Option<String>,
+    #[props(into, default)] descendant_key: Option<String>,
+    #[props(into, default)] active_descendant: Option<String>,
     #[props(default)] border_width: Option<f32>,
     #[props(default)] border_color: Option<Paint>,
     #[props(default)] elevation: Option<f32>,
@@ -1488,6 +2609,22 @@ pub fn Button(
     /// What happens to a label cut by `max_lines` or by a narrow button. Left out, an ellipsis.
     #[props(default)]
     overflow: Option<TextOverflow>,
+    /// The key that does the same thing, as text shown at the trailing edge of a menu
+    /// entry, such as "Ctrl+S". Only text: the key is not registered with the system,
+    /// because the application already handles it and would otherwise hear it twice.
+    /// Left out, nothing is sent.
+    #[props(into, default)]
+    shortcut_label: Option<String>,
+    /// The line height as a multiple of the font size, as CSS's unitless `line-height`.
+    /// Where both this and `line_height` are set, this one is used. Left out, nothing is
+    /// sent.
+    #[props(default)]
+    line_height_em: Option<f32>,
+    /// Makes the button an item of the `Menu` it is in, one that can be chosen. A menu
+    /// made only of entries is one the operating system can put up as its own. Sent only
+    /// when true.
+    #[props(default)]
+    menu_entry: bool,
     #[props(default)] on_click: EventHandler<()>,
 ) -> Element {
     rsx! {
@@ -1496,7 +2633,8 @@ pub fn Button(
             window_drag,
             press_feedback: opt_press_feedback(press_feedback),
             button_kind: opt_role(button_kind),
-            weight: opt_dp(weight),
+            weight: opt_dp(weight.filter(|_| weight_fill)),
+            weight_unfilled: opt_dp(weight.filter(|_| !weight_fill)),
             width: opt_dp(width),
             height: opt_dp(height),
             padding: opt_dp(padding),
@@ -1505,8 +2643,19 @@ pub fn Button(
             shape_role: opt_role(shape_role),
             corner_radius: opt_dp(corner_radius),
             corner_curve: opt_dp(corner_curve),
+            size_in: size_in.map(SizeIn::attribute),
+            backdrop: backdrop.map(Backdrop::attribute),
+            mask: mask.map(AttributeValue::any_value),
+            size_motion: size_motion.map(AttributeValue::any_value),
+            aspect_ratio: aspect_ratio_attr(aspect_ratio, match_height_constraints_first),
+            min_touch_target: opt_dp(min_touch_target),
+            overlay: opt_paint(overlay),
+            sticky: sticky.then_some(true),
+            unbounded_width: unbounded_width.then_some(true),
             semantics: semantics.map(Semantics::attribute),
             accessible_name,
+            descendant_key,
+            active_descendant,
             border_width: opt_dp(border_width),
             border_color: opt_paint(border_color),
             elevation: opt_dp(elevation),
@@ -1519,6 +2668,9 @@ pub fn Button(
             color: opt_paint(color),
             max_lines: i64::from(max_lines.unwrap_or(0)),
             overflow: role(overflow),
+            shortcut_label,
+            line_height_em: line_height_em.map(f64::from),
+            menu_entry: menu_entry.then_some(true),
             onclick: move |_| on_click.call(()),
         }
     }
@@ -1543,6 +2695,10 @@ pub fn Separator(#[props(default)] color: Option<Paint>) -> Element {
 #[component]
 pub fn Spacer(
     #[props(default)] weight: Option<f32>,
+    /// With `false`, `weight` takes up to its share of the room left without stretching a
+    /// shorter child to fill it, as Compose's `weight(w, fill = false)`.
+    #[props(default = true)]
+    weight_fill: bool,
     #[props(default)] width: Option<f32>,
     #[props(default)] height: Option<f32>,
     #[props(default)] padding: Option<f32>,
@@ -1551,8 +2707,29 @@ pub fn Spacer(
     #[props(default)] shape_role: Option<ShapeRole>,
     #[props(default)] corner_radius: Option<f32>,
     #[props(default)] corner_curve: Option<f32>,
+    #[props(default)] size_in: Option<SizeIn>,
+    /// What the application drew behind the node, blurred, desaturated and tinted
+    /// inside its outline. Left out, nothing is sent.
+    #[props(default)]
+    backdrop: Option<Backdrop>,
+    /// A registered brush the node and its children are seen through, as CSS
+    /// `mask-image`: where the brush is clear, so is the node. Left out, nothing is sent.
+    #[props(default)]
+    mask: Option<compose_rust::ui::Mask>,
+    /// Moves the node's size to the size it is laid out at, while its children keep
+    /// theirs and are cut by the moving bounds. Left out, a change of size is at once.
+    #[props(default)]
+    size_motion: Option<compose_rust::ui::SizeMotion>,
+    #[props(default)] aspect_ratio: Option<f32>,
+    #[props(default)] match_height_constraints_first: bool,
+    #[props(default)] min_touch_target: Option<f32>,
+    #[props(default)] overlay: Option<Paint>,
+    #[props(default)] sticky: bool,
+    #[props(default)] unbounded_width: bool,
     #[props(default)] semantics: Option<Semantics>,
     #[props(into, default)] accessible_name: Option<String>,
+    #[props(into, default)] descendant_key: Option<String>,
+    #[props(into, default)] active_descendant: Option<String>,
     #[props(default)] border_width: Option<f32>,
     #[props(default)] border_color: Option<Paint>,
     #[props(default)] elevation: Option<f32>,
@@ -1573,14 +2750,64 @@ pub fn Spacer(
     /// own handling.
     #[props(default)]
     on_pointer: EventHandler<PointerEvent>,
+    /// Called when a pointer enters this node. Subscribes to `PointerKinds::ENTER`.
+    #[props(default)]
+    on_pointer_enter: Option<EventHandler<PointerEvent>>,
+    /// Called when a pointer leaves this node. Subscribes to `PointerKinds::LEAVE`.
+    #[props(default)]
+    on_pointer_leave: Option<EventHandler<PointerEvent>>,
+    /// Called when a pointer moves within this node. Subscribes to `PointerKinds::MOVE`.
+    #[props(default)]
+    on_pointer_move: Option<EventHandler<PointerEvent>>,
+    /// Called on a long-press pointer down on this node. Subscribes to `PointerKinds::DOWN`.
+    #[props(default)]
+    on_long_press: Option<EventHandler<PointerEvent>>,
+    /// Called on a secondary click or context menu gesture. Subscribes to `PointerKinds::CONTEXT_MENU`.
+    #[props(default)]
+    on_context_menu: Option<EventHandler<PointerEvent>>,
+    /// Called when a pointer drag begins on this node. Subscribes to `PointerKinds::DOWN`.
+    #[props(default)]
+    on_drag_start: Option<EventHandler<PointerEvent>>,
+    /// Called as a pointer moves during a drag on this node. Subscribes to `PointerKinds::MOVE`.
+    #[props(default)]
+    on_drag_move: Option<EventHandler<PointerEvent>>,
+    /// Called when a pointer drag ends or cancels on this node. Subscribes to `PointerKinds::UP | PointerKinds::CANCEL`.
+    #[props(default)]
+    on_drag_end: Option<EventHandler<PointerEvent>>,
+    /// Called on wheel or trackpad scroll over this node. Subscribes to `PointerKinds::WHEEL`.
+    #[props(default)]
+    on_scroll: Option<EventHandler<PointerEvent>>,
+    /// The phases of the scrolls inside this node that `on_nested_scroll` hears. Left out,
+    /// or empty, the node hears none.
+    #[props(default)]
+    nested_scroll_kinds: Option<NestedScrollKinds>,
+    /// Called for each step, in the phases `nested_scroll_kinds` names, of this node's own
+    /// scroll and of every scroll inside it. Calling `consume` on the step takes that much
+    /// of it before it is applied.
+    #[props(default)]
+    on_nested_scroll: Option<EventHandler<NestedScroll>>,
 ) -> Element {
+    let pointer_gestures = PointerGestures {
+        on_pointer_enter,
+        on_pointer_leave,
+        on_pointer_move,
+        on_long_press,
+        on_context_menu,
+        on_drag_start,
+        on_drag_move,
+        on_drag_end,
+        on_scroll,
+    };
     rsx! {
         spacer {
+            nested_scroll_kinds: nested_scroll_kinds.map(|kinds| i64::from(kinds.bits())),
+            onnestedscroll: optional_listener(on_nested_scroll, NestedScroll::clone),
             cursor: opt_role(cursor),
             user_select: opt_role(user_select),
-            pointer_kinds: pointer_kinds.filter(|kinds| *kinds != PointerKinds::NONE).map(|kinds| i64::from(kinds.bits())),
-            onpointer: move |event: dioxus_core::Event<PointerEvent>| on_pointer.call((*event.data()).clone()),
-            weight: opt_dp(weight),
+            pointer_kinds: pointer_gestures.kinds(pointer_kinds),
+            onpointer: move |event: dioxus_core::Event<PointerEvent>| pointer_gestures.dispatch(on_pointer, (*event.data()).clone()),
+            weight: opt_dp(weight.filter(|_| weight_fill)),
+            weight_unfilled: opt_dp(weight.filter(|_| !weight_fill)),
             width: opt_dp(width),
             height: opt_dp(height),
             padding: opt_dp(padding),
@@ -1589,8 +2816,19 @@ pub fn Spacer(
             shape_role: opt_role(shape_role),
             corner_radius: opt_dp(corner_radius),
             corner_curve: opt_dp(corner_curve),
+            size_in: size_in.map(SizeIn::attribute),
+            backdrop: backdrop.map(Backdrop::attribute),
+            mask: mask.map(AttributeValue::any_value),
+            size_motion: size_motion.map(AttributeValue::any_value),
+            aspect_ratio: aspect_ratio_attr(aspect_ratio, match_height_constraints_first),
+            min_touch_target: opt_dp(min_touch_target),
+            overlay: opt_paint(overlay),
+            sticky: sticky.then_some(true),
+            unbounded_width: unbounded_width.then_some(true),
             semantics: semantics.map(Semantics::attribute),
             accessible_name,
+            descendant_key,
+            active_descendant,
             border_width: opt_dp(border_width),
             border_color: opt_paint(border_color),
             elevation: opt_dp(elevation),
@@ -1615,6 +2853,10 @@ pub fn LazyColumn(
     #[props(default)]
     on_scroll_changed: Option<EventHandler<ScrollChange>>,
     #[props(default)] weight: Option<f32>,
+    /// With `false`, `weight` takes up to its share of the room left without stretching a
+    /// shorter child to fill it, as Compose's `weight(w, fill = false)`.
+    #[props(default = true)]
+    weight_fill: bool,
     #[props(default)] width: Option<f32>,
     #[props(default)] height: Option<f32>,
     #[props(default)] padding: Option<f32>,
@@ -1623,8 +2865,29 @@ pub fn LazyColumn(
     #[props(default)] shape_role: Option<ShapeRole>,
     #[props(default)] corner_radius: Option<f32>,
     #[props(default)] corner_curve: Option<f32>,
+    #[props(default)] size_in: Option<SizeIn>,
+    /// What the application drew behind the node, blurred, desaturated and tinted
+    /// inside its outline. Left out, nothing is sent.
+    #[props(default)]
+    backdrop: Option<Backdrop>,
+    /// A registered brush the node and its children are seen through, as CSS
+    /// `mask-image`: where the brush is clear, so is the node. Left out, nothing is sent.
+    #[props(default)]
+    mask: Option<compose_rust::ui::Mask>,
+    /// Moves the node's size to the size it is laid out at, while its children keep
+    /// theirs and are cut by the moving bounds. Left out, a change of size is at once.
+    #[props(default)]
+    size_motion: Option<compose_rust::ui::SizeMotion>,
+    #[props(default)] aspect_ratio: Option<f32>,
+    #[props(default)] match_height_constraints_first: bool,
+    #[props(default)] min_touch_target: Option<f32>,
+    #[props(default)] overlay: Option<Paint>,
+    #[props(default)] sticky: bool,
+    #[props(default)] unbounded_width: bool,
     #[props(default)] semantics: Option<Semantics>,
     #[props(into, default)] accessible_name: Option<String>,
+    #[props(into, default)] descendant_key: Option<String>,
+    #[props(into, default)] active_descendant: Option<String>,
     #[props(default)] border_width: Option<f32>,
     #[props(default)] border_color: Option<Paint>,
     #[props(default)] elevation: Option<f32>,
@@ -1633,6 +2896,15 @@ pub fn LazyColumn(
     item_count: usize,
     #[props(default)] key_of: Option<Callback<usize, String>>,
     item: Callback<usize, Element>,
+    /// The phases of the scrolls inside this node that `on_nested_scroll` hears. Left out,
+    /// or empty, the node hears none.
+    #[props(default)]
+    nested_scroll_kinds: Option<NestedScrollKinds>,
+    /// Called for each step, in the phases `nested_scroll_kinds` names, of this node's own
+    /// scroll and of every scroll inside it. Calling `consume` on the step takes that much
+    /// of it before it is applied.
+    #[props(default)]
+    on_nested_scroll: Option<EventHandler<NestedScroll>>,
 ) -> Element {
     let mut range = use_signal(|| (0_usize, 0_usize));
     let (start, count) = range();
@@ -1640,8 +2912,11 @@ pub fn LazyColumn(
     let last = first.saturating_add(count).min(item_count);
     rsx! {
         lazycolumn {
+            nested_scroll_kinds: nested_scroll_kinds.map(|kinds| i64::from(kinds.bits())),
+            onnestedscroll: optional_listener(on_nested_scroll, NestedScroll::clone),
             onscrollchanged: optional_listener(on_scroll_changed, |change: &ScrollChange| *change),
-            weight: opt_dp(weight),
+            weight: opt_dp(weight.filter(|_| weight_fill)),
+            weight_unfilled: opt_dp(weight.filter(|_| !weight_fill)),
             width: opt_dp(width),
             height: opt_dp(height),
             padding: opt_dp(padding),
@@ -1650,8 +2925,19 @@ pub fn LazyColumn(
             shape_role: opt_role(shape_role),
             corner_radius: opt_dp(corner_radius),
             corner_curve: opt_dp(corner_curve),
+            size_in: size_in.map(SizeIn::attribute),
+            backdrop: backdrop.map(Backdrop::attribute),
+            mask: mask.map(AttributeValue::any_value),
+            size_motion: size_motion.map(AttributeValue::any_value),
+            aspect_ratio: aspect_ratio_attr(aspect_ratio, match_height_constraints_first),
+            min_touch_target: opt_dp(min_touch_target),
+            overlay: opt_paint(overlay),
+            sticky: sticky.then_some(true),
+            unbounded_width: unbounded_width.then_some(true),
             semantics: semantics.map(Semantics::attribute),
             accessible_name,
+            descendant_key,
+            active_descendant,
             border_width: opt_dp(border_width),
             border_color: opt_paint(border_color),
             elevation: opt_dp(elevation),
@@ -1699,6 +2985,10 @@ pub fn Card(
     #[props(default)]
     on_motion_finished: Option<EventHandler<MotionFinished>>,
     #[props(default)] weight: Option<f32>,
+    /// With `false`, `weight` takes up to its share of the room left without stretching a
+    /// shorter child to fill it, as Compose's `weight(w, fill = false)`.
+    #[props(default = true)]
+    weight_fill: bool,
     #[props(default)] width: Option<f32>,
     #[props(default)] height: Option<f32>,
     #[props(default)] padding: Option<f32>,
@@ -1707,8 +2997,29 @@ pub fn Card(
     #[props(default)] shape_role: Option<ShapeRole>,
     #[props(default)] corner_radius: Option<f32>,
     #[props(default)] corner_curve: Option<f32>,
+    #[props(default)] size_in: Option<SizeIn>,
+    /// What the application drew behind the node, blurred, desaturated and tinted
+    /// inside its outline. Left out, nothing is sent.
+    #[props(default)]
+    backdrop: Option<Backdrop>,
+    /// A registered brush the node and its children are seen through, as CSS
+    /// `mask-image`: where the brush is clear, so is the node. Left out, nothing is sent.
+    #[props(default)]
+    mask: Option<compose_rust::ui::Mask>,
+    /// Moves the node's size to the size it is laid out at, while its children keep
+    /// theirs and are cut by the moving bounds. Left out, a change of size is at once.
+    #[props(default)]
+    size_motion: Option<compose_rust::ui::SizeMotion>,
+    #[props(default)] aspect_ratio: Option<f32>,
+    #[props(default)] match_height_constraints_first: bool,
+    #[props(default)] min_touch_target: Option<f32>,
+    #[props(default)] overlay: Option<Paint>,
+    #[props(default)] sticky: bool,
+    #[props(default)] unbounded_width: bool,
     #[props(default)] semantics: Option<Semantics>,
     #[props(into, default)] accessible_name: Option<String>,
+    #[props(into, default)] descendant_key: Option<String>,
+    #[props(into, default)] active_descendant: Option<String>,
     #[props(default)] border_width: Option<f32>,
     #[props(default)] border_color: Option<Paint>,
     #[props(default)] elevation: Option<f32>,
@@ -1739,6 +3050,33 @@ pub fn Card(
     /// own handling.
     #[props(default)]
     on_pointer: EventHandler<PointerEvent>,
+    /// Called when a pointer enters this node. Subscribes to `PointerKinds::ENTER`.
+    #[props(default)]
+    on_pointer_enter: Option<EventHandler<PointerEvent>>,
+    /// Called when a pointer leaves this node. Subscribes to `PointerKinds::LEAVE`.
+    #[props(default)]
+    on_pointer_leave: Option<EventHandler<PointerEvent>>,
+    /// Called when a pointer moves within this node. Subscribes to `PointerKinds::MOVE`.
+    #[props(default)]
+    on_pointer_move: Option<EventHandler<PointerEvent>>,
+    /// Called on a long-press pointer down on this node. Subscribes to `PointerKinds::DOWN`.
+    #[props(default)]
+    on_long_press: Option<EventHandler<PointerEvent>>,
+    /// Called on a secondary click or context menu gesture. Subscribes to `PointerKinds::CONTEXT_MENU`.
+    #[props(default)]
+    on_context_menu: Option<EventHandler<PointerEvent>>,
+    /// Called when a pointer drag begins on this node. Subscribes to `PointerKinds::DOWN`.
+    #[props(default)]
+    on_drag_start: Option<EventHandler<PointerEvent>>,
+    /// Called as a pointer moves during a drag on this node. Subscribes to `PointerKinds::MOVE`.
+    #[props(default)]
+    on_drag_move: Option<EventHandler<PointerEvent>>,
+    /// Called when a pointer drag ends or cancels on this node. Subscribes to `PointerKinds::UP | PointerKinds::CANCEL`.
+    #[props(default)]
+    on_drag_end: Option<EventHandler<PointerEvent>>,
+    /// Called on wheel or trackpad scroll over this node. Subscribes to `PointerKinds::WHEEL`.
+    #[props(default)]
+    on_scroll: Option<EventHandler<PointerEvent>>,
     /// Makes the node respond to a press. Left out, nothing is written for it and it takes
     /// no press. What a press looks like is the design system's, and press feedback for
     /// these nodes is not drawn yet (tracked as compose-rust #305).
@@ -1750,18 +3088,40 @@ pub fn Card(
     /// Called when a torn-off window is dragged over or dropped onto this node.
     #[props(default)]
     on_window_drag_over: Option<EventHandler<compose_rust::WindowDragOver>>,
+    /// The phases of the scrolls inside this node that `on_nested_scroll` hears. Left out,
+    /// or empty, the node hears none.
+    #[props(default)]
+    nested_scroll_kinds: Option<NestedScrollKinds>,
+    /// Called for each step, in the phases `nested_scroll_kinds` names, of this node's own
+    /// scroll and of every scroll inside it. Calling `consume` on the step takes that much
+    /// of it before it is applied.
+    #[props(default)]
+    on_nested_scroll: Option<EventHandler<NestedScroll>>,
 ) -> Element {
+    let pointer_gestures = PointerGestures {
+        on_pointer_enter,
+        on_pointer_leave,
+        on_pointer_move,
+        on_long_press,
+        on_context_menu,
+        on_drag_start,
+        on_drag_move,
+        on_drag_end,
+        on_scroll,
+    };
     rsx! {
         card {
+            nested_scroll_kinds: nested_scroll_kinds.map(|kinds| i64::from(kinds.bits())),
+            onnestedscroll: optional_listener(on_nested_scroll, NestedScroll::clone),
             onmotionfinished: optional_listener(on_motion_finished, |size: &MotionFinished| *size),
             match_parent_size: match_parent_size.then_some(true),
             window_drag,
             press_feedback: opt_press_feedback(press_feedback),
             cursor: opt_role(cursor),
             user_select: opt_role(user_select),
-            pointer_kinds: pointer_kinds.filter(|kinds| *kinds != PointerKinds::NONE).map(|kinds| i64::from(kinds.bits())),
+            pointer_kinds: pointer_gestures.kinds(pointer_kinds),
             onclickable: on_click.map(|handler| dioxus_core::ListenerCallback::new(move |_: dioxus_core::Event<()>| handler.call(()))),
-            onpointer: move |event: dioxus_core::Event<PointerEvent>| on_pointer.call((*event.data()).clone()),
+            onpointer: move |event: dioxus_core::Event<PointerEvent>| pointer_gestures.dispatch(on_pointer, (*event.data()).clone()),
             tear_off_key,
             onwindowdragover: on_window_drag_over.map(|handler| {
                 dioxus_core::ListenerCallback::new(
@@ -1773,7 +3133,8 @@ pub fn Card(
             observe_size,
             motion: opt_role(motion),
             material: opt_role(material),
-            weight: opt_dp(weight),
+            weight: opt_dp(weight.filter(|_| weight_fill)),
+            weight_unfilled: opt_dp(weight.filter(|_| !weight_fill)),
             width: opt_dp(width),
             height: opt_dp(height),
             padding: opt_dp(padding),
@@ -1782,8 +3143,19 @@ pub fn Card(
             shape_role: opt_role(shape_role),
             corner_radius: opt_dp(corner_radius),
             corner_curve: opt_dp(corner_curve),
+            size_in: size_in.map(SizeIn::attribute),
+            backdrop: backdrop.map(Backdrop::attribute),
+            mask: mask.map(AttributeValue::any_value),
+            size_motion: size_motion.map(AttributeValue::any_value),
+            aspect_ratio: aspect_ratio_attr(aspect_ratio, match_height_constraints_first),
+            min_touch_target: opt_dp(min_touch_target),
+            overlay: opt_paint(overlay),
+            sticky: sticky.then_some(true),
+            unbounded_width: unbounded_width.then_some(true),
             semantics: semantics.map(Semantics::attribute),
             accessible_name,
+            descendant_key,
+            active_descendant,
             border_width: opt_dp(border_width),
             border_color: opt_paint(border_color),
             elevation: opt_dp(elevation),
@@ -1821,6 +3193,10 @@ pub fn Surface(
     #[props(default)]
     on_motion_finished: Option<EventHandler<MotionFinished>>,
     #[props(default)] weight: Option<f32>,
+    /// With `false`, `weight` takes up to its share of the room left without stretching a
+    /// shorter child to fill it, as Compose's `weight(w, fill = false)`.
+    #[props(default = true)]
+    weight_fill: bool,
     #[props(default)] width: Option<f32>,
     #[props(default)] height: Option<f32>,
     #[props(default)] padding: Option<f32>,
@@ -1829,8 +3205,29 @@ pub fn Surface(
     #[props(default)] shape_role: Option<ShapeRole>,
     #[props(default)] corner_radius: Option<f32>,
     #[props(default)] corner_curve: Option<f32>,
+    #[props(default)] size_in: Option<SizeIn>,
+    /// What the application drew behind the node, blurred, desaturated and tinted
+    /// inside its outline. Left out, nothing is sent.
+    #[props(default)]
+    backdrop: Option<Backdrop>,
+    /// A registered brush the node and its children are seen through, as CSS
+    /// `mask-image`: where the brush is clear, so is the node. Left out, nothing is sent.
+    #[props(default)]
+    mask: Option<compose_rust::ui::Mask>,
+    /// Moves the node's size to the size it is laid out at, while its children keep
+    /// theirs and are cut by the moving bounds. Left out, a change of size is at once.
+    #[props(default)]
+    size_motion: Option<compose_rust::ui::SizeMotion>,
+    #[props(default)] aspect_ratio: Option<f32>,
+    #[props(default)] match_height_constraints_first: bool,
+    #[props(default)] min_touch_target: Option<f32>,
+    #[props(default)] overlay: Option<Paint>,
+    #[props(default)] sticky: bool,
+    #[props(default)] unbounded_width: bool,
     #[props(default)] semantics: Option<Semantics>,
     #[props(into, default)] accessible_name: Option<String>,
+    #[props(into, default)] descendant_key: Option<String>,
+    #[props(into, default)] active_descendant: Option<String>,
     #[props(default)] border_width: Option<f32>,
     #[props(default)] border_color: Option<Paint>,
     #[props(default)] elevation: Option<f32>,
@@ -1857,6 +3254,33 @@ pub fn Surface(
     /// own handling.
     #[props(default)]
     on_pointer: EventHandler<PointerEvent>,
+    /// Called when a pointer enters this node. Subscribes to `PointerKinds::ENTER`.
+    #[props(default)]
+    on_pointer_enter: Option<EventHandler<PointerEvent>>,
+    /// Called when a pointer leaves this node. Subscribes to `PointerKinds::LEAVE`.
+    #[props(default)]
+    on_pointer_leave: Option<EventHandler<PointerEvent>>,
+    /// Called when a pointer moves within this node. Subscribes to `PointerKinds::MOVE`.
+    #[props(default)]
+    on_pointer_move: Option<EventHandler<PointerEvent>>,
+    /// Called on a long-press pointer down on this node. Subscribes to `PointerKinds::DOWN`.
+    #[props(default)]
+    on_long_press: Option<EventHandler<PointerEvent>>,
+    /// Called on a secondary click or context menu gesture. Subscribes to `PointerKinds::CONTEXT_MENU`.
+    #[props(default)]
+    on_context_menu: Option<EventHandler<PointerEvent>>,
+    /// Called when a pointer drag begins on this node. Subscribes to `PointerKinds::DOWN`.
+    #[props(default)]
+    on_drag_start: Option<EventHandler<PointerEvent>>,
+    /// Called as a pointer moves during a drag on this node. Subscribes to `PointerKinds::MOVE`.
+    #[props(default)]
+    on_drag_move: Option<EventHandler<PointerEvent>>,
+    /// Called when a pointer drag ends or cancels on this node. Subscribes to `PointerKinds::UP | PointerKinds::CANCEL`.
+    #[props(default)]
+    on_drag_end: Option<EventHandler<PointerEvent>>,
+    /// Called on wheel or trackpad scroll over this node. Subscribes to `PointerKinds::WHEEL`.
+    #[props(default)]
+    on_scroll: Option<EventHandler<PointerEvent>>,
     /// Makes the node respond to a press. Left out, nothing is written for it and it takes
     /// no press. What a press looks like is the design system's, and press feedback for
     /// these nodes is not drawn yet (tracked as compose-rust #305).
@@ -1868,18 +3292,40 @@ pub fn Surface(
     /// Called when a torn-off window is dragged over or dropped onto this node.
     #[props(default)]
     on_window_drag_over: Option<EventHandler<compose_rust::WindowDragOver>>,
+    /// The phases of the scrolls inside this node that `on_nested_scroll` hears. Left out,
+    /// or empty, the node hears none.
+    #[props(default)]
+    nested_scroll_kinds: Option<NestedScrollKinds>,
+    /// Called for each step, in the phases `nested_scroll_kinds` names, of this node's own
+    /// scroll and of every scroll inside it. Calling `consume` on the step takes that much
+    /// of it before it is applied.
+    #[props(default)]
+    on_nested_scroll: Option<EventHandler<NestedScroll>>,
 ) -> Element {
+    let pointer_gestures = PointerGestures {
+        on_pointer_enter,
+        on_pointer_leave,
+        on_pointer_move,
+        on_long_press,
+        on_context_menu,
+        on_drag_start,
+        on_drag_move,
+        on_drag_end,
+        on_scroll,
+    };
     rsx! {
         surface {
+            nested_scroll_kinds: nested_scroll_kinds.map(|kinds| i64::from(kinds.bits())),
+            onnestedscroll: optional_listener(on_nested_scroll, NestedScroll::clone),
             onmotionfinished: optional_listener(on_motion_finished, |size: &MotionFinished| *size),
             match_parent_size: match_parent_size.then_some(true),
             window_drag,
             press_feedback: opt_press_feedback(press_feedback),
             cursor: opt_role(cursor),
             user_select: opt_role(user_select),
-            pointer_kinds: pointer_kinds.filter(|kinds| *kinds != PointerKinds::NONE).map(|kinds| i64::from(kinds.bits())),
+            pointer_kinds: pointer_gestures.kinds(pointer_kinds),
             onclickable: on_click.map(|handler| dioxus_core::ListenerCallback::new(move |_: dioxus_core::Event<()>| handler.call(()))),
-            onpointer: move |event: dioxus_core::Event<PointerEvent>| on_pointer.call((*event.data()).clone()),
+            onpointer: move |event: dioxus_core::Event<PointerEvent>| pointer_gestures.dispatch(on_pointer, (*event.data()).clone()),
             tear_off_key,
             onwindowdragover: on_window_drag_over.map(|handler| {
                 dioxus_core::ListenerCallback::new(
@@ -1891,7 +3337,8 @@ pub fn Surface(
             observe_size,
             motion: opt_role(motion),
             material: opt_role(material),
-            weight: opt_dp(weight),
+            weight: opt_dp(weight.filter(|_| weight_fill)),
+            weight_unfilled: opt_dp(weight.filter(|_| !weight_fill)),
             width: opt_dp(width),
             height: opt_dp(height),
             padding: opt_dp(padding),
@@ -1900,8 +3347,19 @@ pub fn Surface(
             shape_role: opt_role(shape_role),
             corner_radius: opt_dp(corner_radius),
             corner_curve: opt_dp(corner_curve),
+            size_in: size_in.map(SizeIn::attribute),
+            backdrop: backdrop.map(Backdrop::attribute),
+            mask: mask.map(AttributeValue::any_value),
+            size_motion: size_motion.map(AttributeValue::any_value),
+            aspect_ratio: aspect_ratio_attr(aspect_ratio, match_height_constraints_first),
+            min_touch_target: opt_dp(min_touch_target),
+            overlay: opt_paint(overlay),
+            sticky: sticky.then_some(true),
+            unbounded_width: unbounded_width.then_some(true),
             semantics: semantics.map(Semantics::attribute),
             accessible_name,
+            descendant_key,
+            active_descendant,
             border_width: opt_dp(border_width),
             border_color: opt_paint(border_color),
             elevation: opt_dp(elevation),
@@ -1923,6 +3381,10 @@ pub fn Dialog(
     #[props(default)]
     scrim: Option<Paint>,
     #[props(default)] weight: Option<f32>,
+    /// With `false`, `weight` takes up to its share of the room left without stretching a
+    /// shorter child to fill it, as Compose's `weight(w, fill = false)`.
+    #[props(default = true)]
+    weight_fill: bool,
     #[props(default)] width: Option<f32>,
     #[props(default)] height: Option<f32>,
     #[props(default)] padding: Option<f32>,
@@ -1931,8 +3393,29 @@ pub fn Dialog(
     #[props(default)] shape_role: Option<ShapeRole>,
     #[props(default)] corner_radius: Option<f32>,
     #[props(default)] corner_curve: Option<f32>,
+    #[props(default)] size_in: Option<SizeIn>,
+    /// What the application drew behind the node, blurred, desaturated and tinted
+    /// inside its outline. Left out, nothing is sent.
+    #[props(default)]
+    backdrop: Option<Backdrop>,
+    /// A registered brush the node and its children are seen through, as CSS
+    /// `mask-image`: where the brush is clear, so is the node. Left out, nothing is sent.
+    #[props(default)]
+    mask: Option<compose_rust::ui::Mask>,
+    /// Moves the node's size to the size it is laid out at, while its children keep
+    /// theirs and are cut by the moving bounds. Left out, a change of size is at once.
+    #[props(default)]
+    size_motion: Option<compose_rust::ui::SizeMotion>,
+    #[props(default)] aspect_ratio: Option<f32>,
+    #[props(default)] match_height_constraints_first: bool,
+    #[props(default)] min_touch_target: Option<f32>,
+    #[props(default)] overlay: Option<Paint>,
+    #[props(default)] sticky: bool,
+    #[props(default)] unbounded_width: bool,
     #[props(default)] semantics: Option<Semantics>,
     #[props(into, default)] accessible_name: Option<String>,
+    #[props(into, default)] descendant_key: Option<String>,
+    #[props(into, default)] active_descendant: Option<String>,
     #[props(default)] border_width: Option<f32>,
     #[props(default)] border_color: Option<Paint>,
     #[props(default)] elevation: Option<f32>,
@@ -1945,7 +3428,8 @@ pub fn Dialog(
     rsx! {
         dialog {
             scrim: opt_paint(scrim),
-            weight: opt_dp(weight),
+            weight: opt_dp(weight.filter(|_| weight_fill)),
+            weight_unfilled: opt_dp(weight.filter(|_| !weight_fill)),
             width: opt_dp(width),
             height: opt_dp(height),
             padding: opt_dp(padding),
@@ -1954,8 +3438,19 @@ pub fn Dialog(
             shape_role: opt_role(shape_role),
             corner_radius: opt_dp(corner_radius),
             corner_curve: opt_dp(corner_curve),
+            size_in: size_in.map(SizeIn::attribute),
+            backdrop: backdrop.map(Backdrop::attribute),
+            mask: mask.map(AttributeValue::any_value),
+            size_motion: size_motion.map(AttributeValue::any_value),
+            aspect_ratio: aspect_ratio_attr(aspect_ratio, match_height_constraints_first),
+            min_touch_target: opt_dp(min_touch_target),
+            overlay: opt_paint(overlay),
+            sticky: sticky.then_some(true),
+            unbounded_width: unbounded_width.then_some(true),
             semantics: semantics.map(Semantics::attribute),
             accessible_name,
+            descendant_key,
+            active_descendant,
             border_width: opt_dp(border_width),
             border_color: opt_paint(border_color),
             elevation: opt_dp(elevation),
@@ -1980,6 +3475,10 @@ pub fn Menu(
     #[props(default)]
     scrim: Option<Paint>,
     #[props(default)] weight: Option<f32>,
+    /// With `false`, `weight` takes up to its share of the room left without stretching a
+    /// shorter child to fill it, as Compose's `weight(w, fill = false)`.
+    #[props(default = true)]
+    weight_fill: bool,
     #[props(default)] width: Option<f32>,
     #[props(default)] height: Option<f32>,
     #[props(default)] padding: Option<f32>,
@@ -1988,14 +3487,39 @@ pub fn Menu(
     #[props(default)] shape_role: Option<ShapeRole>,
     #[props(default)] corner_radius: Option<f32>,
     #[props(default)] corner_curve: Option<f32>,
+    #[props(default)] size_in: Option<SizeIn>,
+    /// What the application drew behind the node, blurred, desaturated and tinted
+    /// inside its outline. Left out, nothing is sent.
+    #[props(default)]
+    backdrop: Option<Backdrop>,
+    /// A registered brush the node and its children are seen through, as CSS
+    /// `mask-image`: where the brush is clear, so is the node. Left out, nothing is sent.
+    #[props(default)]
+    mask: Option<compose_rust::ui::Mask>,
+    /// Moves the node's size to the size it is laid out at, while its children keep
+    /// theirs and are cut by the moving bounds. Left out, a change of size is at once.
+    #[props(default)]
+    size_motion: Option<compose_rust::ui::SizeMotion>,
+    #[props(default)] aspect_ratio: Option<f32>,
+    #[props(default)] match_height_constraints_first: bool,
+    #[props(default)] min_touch_target: Option<f32>,
+    #[props(default)] overlay: Option<Paint>,
+    #[props(default)] sticky: bool,
+    #[props(default)] unbounded_width: bool,
     #[props(default)] semantics: Option<Semantics>,
     #[props(into, default)] accessible_name: Option<String>,
+    #[props(into, default)] descendant_key: Option<String>,
+    #[props(into, default)] active_descendant: Option<String>,
     #[props(default)] border_width: Option<f32>,
     #[props(default)] border_color: Option<Paint>,
     #[props(default)] elevation: Option<f32>,
     #[props(default)] fill_max_width: bool,
     #[props(default)] fill_max_height: bool,
     #[props(default)] expanded: bool,
+    /// Makes this menu a submenu: an entry of the menu it is in that opens the entries
+    /// after its anchor, named by that anchor. Sent only when true.
+    #[props(default)]
+    menu_entry: bool,
     #[props(default)] on_dismiss: EventHandler<()>,
     anchor: Element,
     children: Element,
@@ -2003,7 +3527,8 @@ pub fn Menu(
     rsx! {
         menu {
             scrim: opt_paint(scrim),
-            weight: opt_dp(weight),
+            weight: opt_dp(weight.filter(|_| weight_fill)),
+            weight_unfilled: opt_dp(weight.filter(|_| !weight_fill)),
             width: opt_dp(width),
             height: opt_dp(height),
             padding: opt_dp(padding),
@@ -2012,14 +3537,26 @@ pub fn Menu(
             shape_role: opt_role(shape_role),
             corner_radius: opt_dp(corner_radius),
             corner_curve: opt_dp(corner_curve),
+            size_in: size_in.map(SizeIn::attribute),
+            backdrop: backdrop.map(Backdrop::attribute),
+            mask: mask.map(AttributeValue::any_value),
+            size_motion: size_motion.map(AttributeValue::any_value),
+            aspect_ratio: aspect_ratio_attr(aspect_ratio, match_height_constraints_first),
+            min_touch_target: opt_dp(min_touch_target),
+            overlay: opt_paint(overlay),
+            sticky: sticky.then_some(true),
+            unbounded_width: unbounded_width.then_some(true),
             semantics: semantics.map(Semantics::attribute),
             accessible_name,
+            descendant_key,
+            active_descendant,
             border_width: opt_dp(border_width),
             border_color: opt_paint(border_color),
             elevation: opt_dp(elevation),
             fill_max_width,
             fill_max_height,
             open: expanded,
+            menu_entry: menu_entry.then_some(true),
             ondismiss: move |_| on_dismiss.call(()),
             {anchor}
             {children}
@@ -2042,6 +3579,10 @@ pub fn Menu(
 #[component]
 pub fn Popover(
     #[props(default)] weight: Option<f32>,
+    /// With `false`, `weight` takes up to its share of the room left without stretching a
+    /// shorter child to fill it, as Compose's `weight(w, fill = false)`.
+    #[props(default = true)]
+    weight_fill: bool,
     #[props(default)] width: Option<f32>,
     #[props(default)] height: Option<f32>,
     #[props(default)] padding: Option<f32>,
@@ -2050,8 +3591,29 @@ pub fn Popover(
     #[props(default)] shape_role: Option<ShapeRole>,
     #[props(default)] corner_radius: Option<f32>,
     #[props(default)] corner_curve: Option<f32>,
+    #[props(default)] size_in: Option<SizeIn>,
+    /// What the application drew behind the node, blurred, desaturated and tinted
+    /// inside its outline. Left out, nothing is sent.
+    #[props(default)]
+    backdrop: Option<Backdrop>,
+    /// A registered brush the node and its children are seen through, as CSS
+    /// `mask-image`: where the brush is clear, so is the node. Left out, nothing is sent.
+    #[props(default)]
+    mask: Option<compose_rust::ui::Mask>,
+    /// Moves the node's size to the size it is laid out at, while its children keep
+    /// theirs and are cut by the moving bounds. Left out, a change of size is at once.
+    #[props(default)]
+    size_motion: Option<compose_rust::ui::SizeMotion>,
+    #[props(default)] aspect_ratio: Option<f32>,
+    #[props(default)] match_height_constraints_first: bool,
+    #[props(default)] min_touch_target: Option<f32>,
+    #[props(default)] overlay: Option<Paint>,
+    #[props(default)] sticky: bool,
+    #[props(default)] unbounded_width: bool,
     #[props(default)] semantics: Option<Semantics>,
     #[props(into, default)] accessible_name: Option<String>,
+    #[props(into, default)] descendant_key: Option<String>,
+    #[props(into, default)] active_descendant: Option<String>,
     #[props(default)] border_width: Option<f32>,
     #[props(default)] border_color: Option<Paint>,
     #[props(default)] elevation: Option<f32>,
@@ -2077,6 +3639,12 @@ pub fn Popover(
     #[props(default)] on_dismiss: EventHandler<()>,
     anchor: Element,
     children: Element,
+    /// The `descendant_key` of the box the content opens beside, instead of the anchor.
+    /// Along the side `placement` names the content stands `offset` away from that box and
+    /// flips to its other side when there is no room; across that side it still lines up
+    /// with the anchor. Left out, or naming no node, the content opens beside the anchor.
+    #[props(into, default)]
+    side_box: Option<String>,
 ) -> Element {
     // A colour says both that the window is dimmed and with what; `true` alone leaves the
     // colour to the design system.
@@ -2087,7 +3655,9 @@ pub fn Popover(
     };
     rsx! {
         popover {
-            weight: opt_dp(weight),
+            side_box,
+            weight: opt_dp(weight.filter(|_| weight_fill)),
+            weight_unfilled: opt_dp(weight.filter(|_| !weight_fill)),
             width: opt_dp(width),
             height: opt_dp(height),
             padding: opt_dp(padding),
@@ -2096,8 +3666,19 @@ pub fn Popover(
             shape_role: opt_role(shape_role),
             corner_radius: opt_dp(corner_radius),
             corner_curve: opt_dp(corner_curve),
+            size_in: size_in.map(SizeIn::attribute),
+            backdrop: backdrop.map(Backdrop::attribute),
+            mask: mask.map(AttributeValue::any_value),
+            size_motion: size_motion.map(AttributeValue::any_value),
+            aspect_ratio: aspect_ratio_attr(aspect_ratio, match_height_constraints_first),
+            min_touch_target: opt_dp(min_touch_target),
+            overlay: opt_paint(overlay),
+            sticky: sticky.then_some(true),
+            unbounded_width: unbounded_width.then_some(true),
             semantics: semantics.map(Semantics::attribute),
             accessible_name,
+            descendant_key,
+            active_descendant,
             border_width: opt_dp(border_width),
             border_color: opt_paint(border_color),
             elevation: opt_dp(elevation),
@@ -2123,6 +3704,10 @@ pub fn Popover(
 #[component]
 pub fn Tabs(
     #[props(default)] weight: Option<f32>,
+    /// With `false`, `weight` takes up to its share of the room left without stretching a
+    /// shorter child to fill it, as Compose's `weight(w, fill = false)`.
+    #[props(default = true)]
+    weight_fill: bool,
     #[props(default)] width: Option<f32>,
     #[props(default)] height: Option<f32>,
     #[props(default)] padding: Option<f32>,
@@ -2138,8 +3723,29 @@ pub fn Tabs(
     #[props(default)] shape_role: Option<ShapeRole>,
     #[props(default)] corner_radius: Option<f32>,
     #[props(default)] corner_curve: Option<f32>,
+    #[props(default)] size_in: Option<SizeIn>,
+    /// What the application drew behind the node, blurred, desaturated and tinted
+    /// inside its outline. Left out, nothing is sent.
+    #[props(default)]
+    backdrop: Option<Backdrop>,
+    /// A registered brush the node and its children are seen through, as CSS
+    /// `mask-image`: where the brush is clear, so is the node. Left out, nothing is sent.
+    #[props(default)]
+    mask: Option<compose_rust::ui::Mask>,
+    /// Moves the node's size to the size it is laid out at, while its children keep
+    /// theirs and are cut by the moving bounds. Left out, a change of size is at once.
+    #[props(default)]
+    size_motion: Option<compose_rust::ui::SizeMotion>,
+    #[props(default)] aspect_ratio: Option<f32>,
+    #[props(default)] match_height_constraints_first: bool,
+    #[props(default)] min_touch_target: Option<f32>,
+    #[props(default)] overlay: Option<Paint>,
+    #[props(default)] sticky: bool,
+    #[props(default)] unbounded_width: bool,
     #[props(default)] semantics: Option<Semantics>,
     #[props(into, default)] accessible_name: Option<String>,
+    #[props(into, default)] descendant_key: Option<String>,
+    #[props(into, default)] active_descendant: Option<String>,
     #[props(default)] border_width: Option<f32>,
     #[props(default)] border_color: Option<Paint>,
     #[props(default)] elevation: Option<f32>,
@@ -2150,7 +3756,8 @@ pub fn Tabs(
 ) -> Element {
     rsx! {
         tabs {
-            weight: opt_dp(weight),
+            weight: opt_dp(weight.filter(|_| weight_fill)),
+            weight_unfilled: opt_dp(weight.filter(|_| !weight_fill)),
             width: opt_dp(width),
             height: opt_dp(height),
             padding: opt_dp(padding),
@@ -2160,8 +3767,19 @@ pub fn Tabs(
             shape_role: opt_role(shape_role),
             corner_radius: opt_dp(corner_radius),
             corner_curve: opt_dp(corner_curve),
+            size_in: size_in.map(SizeIn::attribute),
+            backdrop: backdrop.map(Backdrop::attribute),
+            mask: mask.map(AttributeValue::any_value),
+            size_motion: size_motion.map(AttributeValue::any_value),
+            aspect_ratio: aspect_ratio_attr(aspect_ratio, match_height_constraints_first),
+            min_touch_target: opt_dp(min_touch_target),
+            overlay: opt_paint(overlay),
+            sticky: sticky.then_some(true),
+            unbounded_width: unbounded_width.then_some(true),
             semantics: semantics.map(Semantics::attribute),
             accessible_name,
+            descendant_key,
+            active_descendant,
             border_width: opt_dp(border_width),
             border_color: opt_paint(border_color),
             elevation: opt_dp(elevation),
@@ -2178,6 +3796,10 @@ pub fn Tabs(
 #[component]
 pub fn TopAppBar(
     #[props(default)] weight: Option<f32>,
+    /// With `false`, `weight` takes up to its share of the room left without stretching a
+    /// shorter child to fill it, as Compose's `weight(w, fill = false)`.
+    #[props(default = true)]
+    weight_fill: bool,
     #[props(default)] width: Option<f32>,
     #[props(default)] height: Option<f32>,
     #[props(default)] padding: Option<f32>,
@@ -2186,8 +3808,29 @@ pub fn TopAppBar(
     #[props(default)] shape_role: Option<ShapeRole>,
     #[props(default)] corner_radius: Option<f32>,
     #[props(default)] corner_curve: Option<f32>,
+    #[props(default)] size_in: Option<SizeIn>,
+    /// What the application drew behind the node, blurred, desaturated and tinted
+    /// inside its outline. Left out, nothing is sent.
+    #[props(default)]
+    backdrop: Option<Backdrop>,
+    /// A registered brush the node and its children are seen through, as CSS
+    /// `mask-image`: where the brush is clear, so is the node. Left out, nothing is sent.
+    #[props(default)]
+    mask: Option<compose_rust::ui::Mask>,
+    /// Moves the node's size to the size it is laid out at, while its children keep
+    /// theirs and are cut by the moving bounds. Left out, a change of size is at once.
+    #[props(default)]
+    size_motion: Option<compose_rust::ui::SizeMotion>,
+    #[props(default)] aspect_ratio: Option<f32>,
+    #[props(default)] match_height_constraints_first: bool,
+    #[props(default)] min_touch_target: Option<f32>,
+    #[props(default)] overlay: Option<Paint>,
+    #[props(default)] sticky: bool,
+    #[props(default)] unbounded_width: bool,
     #[props(default)] semantics: Option<Semantics>,
     #[props(into, default)] accessible_name: Option<String>,
+    #[props(into, default)] descendant_key: Option<String>,
+    #[props(into, default)] active_descendant: Option<String>,
     #[props(default)] border_width: Option<f32>,
     #[props(default)] border_color: Option<Paint>,
     #[props(default)] elevation: Option<f32>,
@@ -2203,11 +3846,17 @@ pub fn TopAppBar(
     /// child would.
     #[props(default)]
     title: String,
+    /// Whether the design system's hairline is drawn under the bar. Left out, the design
+    /// system decides: Cupertino, Fluent and GNOME draw one, Material 3 and Deepin do not.
+    #[props(default)]
+    separator: Option<bool>,
     children: Element,
 ) -> Element {
     rsx! {
         topappbar {
-            weight: opt_dp(weight),
+            separator,
+            weight: opt_dp(weight.filter(|_| weight_fill)),
+            weight_unfilled: opt_dp(weight.filter(|_| !weight_fill)),
             width: opt_dp(width),
             height: opt_dp(height),
             padding: opt_dp(padding),
@@ -2216,8 +3865,19 @@ pub fn TopAppBar(
             shape_role: opt_role(shape_role),
             corner_radius: opt_dp(corner_radius),
             corner_curve: opt_dp(corner_curve),
+            size_in: size_in.map(SizeIn::attribute),
+            backdrop: backdrop.map(Backdrop::attribute),
+            mask: mask.map(AttributeValue::any_value),
+            size_motion: size_motion.map(AttributeValue::any_value),
+            aspect_ratio: aspect_ratio_attr(aspect_ratio, match_height_constraints_first),
+            min_touch_target: opt_dp(min_touch_target),
+            overlay: opt_paint(overlay),
+            sticky: sticky.then_some(true),
+            unbounded_width: unbounded_width.then_some(true),
             semantics: semantics.map(Semantics::attribute),
             accessible_name,
+            descendant_key,
+            active_descendant,
             border_width: opt_dp(border_width),
             border_color: opt_paint(border_color),
             elevation: opt_dp(elevation),
@@ -2239,6 +3899,10 @@ pub fn LazyRow(
     #[props(default)]
     on_scroll_changed: Option<EventHandler<ScrollChange>>,
     #[props(default)] weight: Option<f32>,
+    /// With `false`, `weight` takes up to its share of the room left without stretching a
+    /// shorter child to fill it, as Compose's `weight(w, fill = false)`.
+    #[props(default = true)]
+    weight_fill: bool,
     #[props(default)] width: Option<f32>,
     #[props(default)] height: Option<f32>,
     #[props(default)] padding: Option<f32>,
@@ -2247,8 +3911,29 @@ pub fn LazyRow(
     #[props(default)] shape_role: Option<ShapeRole>,
     #[props(default)] corner_radius: Option<f32>,
     #[props(default)] corner_curve: Option<f32>,
+    #[props(default)] size_in: Option<SizeIn>,
+    /// What the application drew behind the node, blurred, desaturated and tinted
+    /// inside its outline. Left out, nothing is sent.
+    #[props(default)]
+    backdrop: Option<Backdrop>,
+    /// A registered brush the node and its children are seen through, as CSS
+    /// `mask-image`: where the brush is clear, so is the node. Left out, nothing is sent.
+    #[props(default)]
+    mask: Option<compose_rust::ui::Mask>,
+    /// Moves the node's size to the size it is laid out at, while its children keep
+    /// theirs and are cut by the moving bounds. Left out, a change of size is at once.
+    #[props(default)]
+    size_motion: Option<compose_rust::ui::SizeMotion>,
+    #[props(default)] aspect_ratio: Option<f32>,
+    #[props(default)] match_height_constraints_first: bool,
+    #[props(default)] min_touch_target: Option<f32>,
+    #[props(default)] overlay: Option<Paint>,
+    #[props(default)] sticky: bool,
+    #[props(default)] unbounded_width: bool,
     #[props(default)] semantics: Option<Semantics>,
     #[props(into, default)] accessible_name: Option<String>,
+    #[props(into, default)] descendant_key: Option<String>,
+    #[props(into, default)] active_descendant: Option<String>,
     #[props(default)] border_width: Option<f32>,
     #[props(default)] border_color: Option<Paint>,
     #[props(default)] elevation: Option<f32>,
@@ -2257,6 +3942,15 @@ pub fn LazyRow(
     item_count: usize,
     #[props(default)] key_of: Option<Callback<usize, String>>,
     item: Callback<usize, Element>,
+    /// The phases of the scrolls inside this node that `on_nested_scroll` hears. Left out,
+    /// or empty, the node hears none.
+    #[props(default)]
+    nested_scroll_kinds: Option<NestedScrollKinds>,
+    /// Called for each step, in the phases `nested_scroll_kinds` names, of this node's own
+    /// scroll and of every scroll inside it. Calling `consume` on the step takes that much
+    /// of it before it is applied.
+    #[props(default)]
+    on_nested_scroll: Option<EventHandler<NestedScroll>>,
 ) -> Element {
     let mut range = use_signal(|| (0_usize, 0_usize));
     let (start, count) = range();
@@ -2264,8 +3958,11 @@ pub fn LazyRow(
     let last = first.saturating_add(count).min(item_count);
     rsx! {
         lazyrow {
+            nested_scroll_kinds: nested_scroll_kinds.map(|kinds| i64::from(kinds.bits())),
+            onnestedscroll: optional_listener(on_nested_scroll, NestedScroll::clone),
             onscrollchanged: optional_listener(on_scroll_changed, |change: &ScrollChange| *change),
-            weight: opt_dp(weight),
+            weight: opt_dp(weight.filter(|_| weight_fill)),
+            weight_unfilled: opt_dp(weight.filter(|_| !weight_fill)),
             width: opt_dp(width),
             height: opt_dp(height),
             padding: opt_dp(padding),
@@ -2274,8 +3971,19 @@ pub fn LazyRow(
             shape_role: opt_role(shape_role),
             corner_radius: opt_dp(corner_radius),
             corner_curve: opt_dp(corner_curve),
+            size_in: size_in.map(SizeIn::attribute),
+            backdrop: backdrop.map(Backdrop::attribute),
+            mask: mask.map(AttributeValue::any_value),
+            size_motion: size_motion.map(AttributeValue::any_value),
+            aspect_ratio: aspect_ratio_attr(aspect_ratio, match_height_constraints_first),
+            min_touch_target: opt_dp(min_touch_target),
+            overlay: opt_paint(overlay),
+            sticky: sticky.then_some(true),
+            unbounded_width: unbounded_width.then_some(true),
             semantics: semantics.map(Semantics::attribute),
             accessible_name,
+            descendant_key,
+            active_descendant,
             border_width: opt_dp(border_width),
             border_color: opt_paint(border_color),
             elevation: opt_dp(elevation),
@@ -2303,6 +4011,10 @@ pub fn LazyRow(
 #[component]
 pub fn Tooltip(
     #[props(default)] weight: Option<f32>,
+    /// With `false`, `weight` takes up to its share of the room left without stretching a
+    /// shorter child to fill it, as Compose's `weight(w, fill = false)`.
+    #[props(default = true)]
+    weight_fill: bool,
     #[props(default)] width: Option<f32>,
     #[props(default)] height: Option<f32>,
     #[props(default)] padding: Option<f32>,
@@ -2311,8 +4023,29 @@ pub fn Tooltip(
     #[props(default)] shape_role: Option<ShapeRole>,
     #[props(default)] corner_radius: Option<f32>,
     #[props(default)] corner_curve: Option<f32>,
+    #[props(default)] size_in: Option<SizeIn>,
+    /// What the application drew behind the node, blurred, desaturated and tinted
+    /// inside its outline. Left out, nothing is sent.
+    #[props(default)]
+    backdrop: Option<Backdrop>,
+    /// A registered brush the node and its children are seen through, as CSS
+    /// `mask-image`: where the brush is clear, so is the node. Left out, nothing is sent.
+    #[props(default)]
+    mask: Option<compose_rust::ui::Mask>,
+    /// Moves the node's size to the size it is laid out at, while its children keep
+    /// theirs and are cut by the moving bounds. Left out, a change of size is at once.
+    #[props(default)]
+    size_motion: Option<compose_rust::ui::SizeMotion>,
+    #[props(default)] aspect_ratio: Option<f32>,
+    #[props(default)] match_height_constraints_first: bool,
+    #[props(default)] min_touch_target: Option<f32>,
+    #[props(default)] overlay: Option<Paint>,
+    #[props(default)] sticky: bool,
+    #[props(default)] unbounded_width: bool,
     #[props(default)] semantics: Option<Semantics>,
     #[props(into, default)] accessible_name: Option<String>,
+    #[props(into, default)] descendant_key: Option<String>,
+    #[props(into, default)] active_descendant: Option<String>,
     #[props(default)] border_width: Option<f32>,
     #[props(default)] border_color: Option<Paint>,
     #[props(default)] elevation: Option<f32>,
@@ -2323,7 +4056,8 @@ pub fn Tooltip(
 ) -> Element {
     rsx! {
         tooltip {
-            weight: opt_dp(weight),
+            weight: opt_dp(weight.filter(|_| weight_fill)),
+            weight_unfilled: opt_dp(weight.filter(|_| !weight_fill)),
             width: opt_dp(width),
             height: opt_dp(height),
             padding: opt_dp(padding),
@@ -2332,8 +4066,19 @@ pub fn Tooltip(
             shape_role: opt_role(shape_role),
             corner_radius: opt_dp(corner_radius),
             corner_curve: opt_dp(corner_curve),
+            size_in: size_in.map(SizeIn::attribute),
+            backdrop: backdrop.map(Backdrop::attribute),
+            mask: mask.map(AttributeValue::any_value),
+            size_motion: size_motion.map(AttributeValue::any_value),
+            aspect_ratio: aspect_ratio_attr(aspect_ratio, match_height_constraints_first),
+            min_touch_target: opt_dp(min_touch_target),
+            overlay: opt_paint(overlay),
+            sticky: sticky.then_some(true),
+            unbounded_width: unbounded_width.then_some(true),
             semantics: semantics.map(Semantics::attribute),
             accessible_name,
+            descendant_key,
+            active_descendant,
             border_width: opt_dp(border_width),
             border_color: opt_paint(border_color),
             elevation: opt_dp(elevation),
@@ -2357,6 +4102,10 @@ pub fn Tooltip(
 #[component]
 pub fn Canvas(
     #[props(default)] weight: Option<f32>,
+    /// With `false`, `weight` takes up to its share of the room left without stretching a
+    /// shorter child to fill it, as Compose's `weight(w, fill = false)`.
+    #[props(default = true)]
+    weight_fill: bool,
     #[props(default)] width: Option<f32>,
     #[props(default)] height: Option<f32>,
     #[props(default)] padding: Option<f32>,
@@ -2365,8 +4114,29 @@ pub fn Canvas(
     #[props(default)] shape_role: Option<ShapeRole>,
     #[props(default)] corner_radius: Option<f32>,
     #[props(default)] corner_curve: Option<f32>,
+    #[props(default)] size_in: Option<SizeIn>,
+    /// What the application drew behind the node, blurred, desaturated and tinted
+    /// inside its outline. Left out, nothing is sent.
+    #[props(default)]
+    backdrop: Option<Backdrop>,
+    /// A registered brush the node and its children are seen through, as CSS
+    /// `mask-image`: where the brush is clear, so is the node. Left out, nothing is sent.
+    #[props(default)]
+    mask: Option<compose_rust::ui::Mask>,
+    /// Moves the node's size to the size it is laid out at, while its children keep
+    /// theirs and are cut by the moving bounds. Left out, a change of size is at once.
+    #[props(default)]
+    size_motion: Option<compose_rust::ui::SizeMotion>,
+    #[props(default)] aspect_ratio: Option<f32>,
+    #[props(default)] match_height_constraints_first: bool,
+    #[props(default)] min_touch_target: Option<f32>,
+    #[props(default)] overlay: Option<Paint>,
+    #[props(default)] sticky: bool,
+    #[props(default)] unbounded_width: bool,
     #[props(default)] semantics: Option<Semantics>,
     #[props(into, default)] accessible_name: Option<String>,
+    #[props(into, default)] descendant_key: Option<String>,
+    #[props(into, default)] active_descendant: Option<String>,
     #[props(default)] border_width: Option<f32>,
     #[props(default)] border_color: Option<Paint>,
     #[props(default)] elevation: Option<f32>,
@@ -2376,7 +4146,8 @@ pub fn Canvas(
 ) -> Element {
     rsx! {
         canvas {
-            weight: opt_dp(weight),
+            weight: opt_dp(weight.filter(|_| weight_fill)),
+            weight_unfilled: opt_dp(weight.filter(|_| !weight_fill)),
             width: opt_dp(width),
             height: opt_dp(height),
             padding: opt_dp(padding),
@@ -2385,8 +4156,19 @@ pub fn Canvas(
             shape_role: opt_role(shape_role),
             corner_radius: opt_dp(corner_radius),
             corner_curve: opt_dp(corner_curve),
+            size_in: size_in.map(SizeIn::attribute),
+            backdrop: backdrop.map(Backdrop::attribute),
+            mask: mask.map(AttributeValue::any_value),
+            size_motion: size_motion.map(AttributeValue::any_value),
+            aspect_ratio: aspect_ratio_attr(aspect_ratio, match_height_constraints_first),
+            min_touch_target: opt_dp(min_touch_target),
+            overlay: opt_paint(overlay),
+            sticky: sticky.then_some(true),
+            unbounded_width: unbounded_width.then_some(true),
             semantics: semantics.map(Semantics::attribute),
             accessible_name,
+            descendant_key,
+            active_descendant,
             border_width: opt_dp(border_width),
             border_color: opt_paint(border_color),
             elevation: opt_dp(elevation),
@@ -2405,6 +4187,10 @@ pub fn Canvas(
 #[component]
 pub fn Image(
     #[props(default)] weight: Option<f32>,
+    /// With `false`, `weight` takes up to its share of the room left without stretching a
+    /// shorter child to fill it, as Compose's `weight(w, fill = false)`.
+    #[props(default = true)]
+    weight_fill: bool,
     #[props(default)] width: Option<f32>,
     #[props(default)] height: Option<f32>,
     #[props(default)] padding: Option<f32>,
@@ -2413,8 +4199,29 @@ pub fn Image(
     #[props(default)] shape_role: Option<ShapeRole>,
     #[props(default)] corner_radius: Option<f32>,
     #[props(default)] corner_curve: Option<f32>,
+    #[props(default)] size_in: Option<SizeIn>,
+    /// What the application drew behind the node, blurred, desaturated and tinted
+    /// inside its outline. Left out, nothing is sent.
+    #[props(default)]
+    backdrop: Option<Backdrop>,
+    /// A registered brush the node and its children are seen through, as CSS
+    /// `mask-image`: where the brush is clear, so is the node. Left out, nothing is sent.
+    #[props(default)]
+    mask: Option<compose_rust::ui::Mask>,
+    /// Moves the node's size to the size it is laid out at, while its children keep
+    /// theirs and are cut by the moving bounds. Left out, a change of size is at once.
+    #[props(default)]
+    size_motion: Option<compose_rust::ui::SizeMotion>,
+    #[props(default)] aspect_ratio: Option<f32>,
+    #[props(default)] match_height_constraints_first: bool,
+    #[props(default)] min_touch_target: Option<f32>,
+    #[props(default)] overlay: Option<Paint>,
+    #[props(default)] sticky: bool,
+    #[props(default)] unbounded_width: bool,
     #[props(default)] semantics: Option<Semantics>,
     #[props(into, default)] accessible_name: Option<String>,
+    #[props(into, default)] descendant_key: Option<String>,
+    #[props(into, default)] active_descendant: Option<String>,
     #[props(default)] border_width: Option<f32>,
     #[props(default)] border_color: Option<Paint>,
     #[props(default)] elevation: Option<f32>,
@@ -2424,11 +4231,16 @@ pub fn Image(
     /// and `FillBounds` stretches it to the box. Left out, it is fitted and nothing is sent.
     #[props(default)]
     content_scale: Option<compose_rust::ContentScale>,
+    /// Whether an animated GIF or WebP plays: `Paused` shows its first frame, `Once`
+    /// plays it through one time. Left out, it plays as the file says.
+    #[props(default)]
+    playback: Option<compose_rust::schema::ImagePlayback>,
     asset_id: u32,
 ) -> Element {
     rsx! {
         image {
-            weight: opt_dp(weight),
+            weight: opt_dp(weight.filter(|_| weight_fill)),
+            weight_unfilled: opt_dp(weight.filter(|_| !weight_fill)),
             width: opt_dp(width),
             height: opt_dp(height),
             padding: opt_dp(padding),
@@ -2437,8 +4249,19 @@ pub fn Image(
             shape_role: opt_role(shape_role),
             corner_radius: opt_dp(corner_radius),
             corner_curve: opt_dp(corner_curve),
+            size_in: size_in.map(SizeIn::attribute),
+            backdrop: backdrop.map(Backdrop::attribute),
+            mask: mask.map(AttributeValue::any_value),
+            size_motion: size_motion.map(AttributeValue::any_value),
+            aspect_ratio: aspect_ratio_attr(aspect_ratio, match_height_constraints_first),
+            min_touch_target: opt_dp(min_touch_target),
+            overlay: opt_paint(overlay),
+            sticky: sticky.then_some(true),
+            unbounded_width: unbounded_width.then_some(true),
             semantics: semantics.map(Semantics::attribute),
             accessible_name,
+            descendant_key,
+            active_descendant,
             border_width: opt_dp(border_width),
             border_color: opt_paint(border_color),
             elevation: opt_dp(elevation),
@@ -2446,6 +4269,824 @@ pub fn Image(
             fill_max_height,
             asset: i64::from(asset_id),
             content_scale: opt_role(content_scale),
+            image_playback: opt_role(
+                playback.filter(|playback| *playback != compose_rust::schema::ImagePlayback::Auto),
+            ),
+        }
+    }
+}
+
+/// A video the platform's own player draws in the node's box, with the platform's controls
+/// unless `controls` is false. Children are drawn over the picture.
+///
+/// `playing` is what the application wants, and the player follows it: the reader pressing
+/// pause in the platform's controls is reported to `on_state_changed`, and the application
+/// says what `playing` is from then on. A [`crate::MediaHandle`] seeks and reads where the
+/// player is.
+#[component]
+pub fn VideoPlayer(
+    #[props(default)] weight: Option<f32>,
+    /// With `false`, `weight` takes up to its share of the room left without stretching a
+    /// shorter child to fill it, as Compose's `weight(w, fill = false)`.
+    #[props(default = true)]
+    weight_fill: bool,
+    #[props(default)] width: Option<f32>,
+    #[props(default)] height: Option<f32>,
+    #[props(default)] padding: Option<f32>,
+    #[props(default)] padding_role: Option<SpaceRole>,
+    #[props(default)] background: Option<Paint>,
+    #[props(default)] shape_role: Option<ShapeRole>,
+    #[props(default)] corner_radius: Option<f32>,
+    #[props(default)] corner_curve: Option<f32>,
+    #[props(default)] size_in: Option<SizeIn>,
+    /// What the application drew behind the node, blurred, desaturated and tinted
+    /// inside its outline. Left out, nothing is sent.
+    #[props(default)]
+    backdrop: Option<Backdrop>,
+    /// A registered brush the node and its children are seen through, as CSS
+    /// `mask-image`: where the brush is clear, so is the node. Left out, nothing is sent.
+    #[props(default)]
+    mask: Option<compose_rust::ui::Mask>,
+    /// Moves the node's size to the size it is laid out at, while its children keep
+    /// theirs and are cut by the moving bounds. Left out, a change of size is at once.
+    #[props(default)]
+    size_motion: Option<compose_rust::ui::SizeMotion>,
+    #[props(default)] aspect_ratio: Option<f32>,
+    #[props(default)] match_height_constraints_first: bool,
+    #[props(default)] min_touch_target: Option<f32>,
+    #[props(default)] overlay: Option<Paint>,
+    #[props(default)] sticky: bool,
+    #[props(default)] unbounded_width: bool,
+    #[props(default)] semantics: Option<Semantics>,
+    #[props(into, default)] accessible_name: Option<String>,
+    #[props(into, default)] descendant_key: Option<String>,
+    #[props(into, default)] active_descendant: Option<String>,
+    #[props(default)] border_width: Option<f32>,
+    #[props(default)] border_color: Option<Paint>,
+    #[props(default)] elevation: Option<f32>,
+    #[props(default)] fill_max_width: bool,
+    #[props(default)] fill_max_height: bool,
+    /// What plays: a URL, or a registered asset.
+    #[props(into)]
+    source: compose_rust::ui::MediaSource,
+    #[props(default)] playing: bool,
+    #[props(default)] muted: bool,
+    /// From 0 to 1. Left out, the player's own volume and nothing is sent.
+    #[props(default)]
+    volume: Option<f32>,
+    #[props(default)] looping: bool,
+    /// How fast it plays, from 0.5 to 2. Left out, normal speed and nothing is sent.
+    #[props(default)]
+    rate: Option<f32>,
+    /// Whether the platform's controls are drawn.
+    #[props(default = true)]
+    controls: bool,
+    /// How often a playing player reports its position to `on_state_changed`. Left out, it
+    /// reports changes of state only.
+    #[props(default)]
+    position_interval: Option<std::time::Duration>,
+    /// A registered picture shown until the first frame is there.
+    #[props(default)]
+    poster: Option<u32>,
+    /// How the picture is laid into the box. Left out, it is fitted and nothing is sent.
+    #[props(default)]
+    content_scale: Option<compose_rust::ContentScale>,
+    /// What the player is, for a reader who cannot see or hear it.
+    #[props(into, default)]
+    description: Option<String>,
+    /// Whether it keeps playing while the application is not in front.
+    #[props(default)]
+    plays_in_background: bool,
+    /// The handle that seeks this player and keeps its state, position and length.
+    #[props(default)]
+    handle: Option<crate::MediaHandle>,
+    /// Called when the player's state changes, and at `position_interval` while it plays.
+    #[props(default)]
+    on_state_changed: Option<EventHandler<compose_rust::ui::MediaEvent>>,
+    /// Called when the player fails, with why.
+    #[props(default)]
+    on_error: Option<EventHandler<compose_rust::ui::MediaFailure>>,
+    children: Element,
+) -> Element {
+    let (url, asset) = match source {
+        compose_rust::ui::MediaSource::Url(url) => (Some(url), None),
+        compose_rust::ui::MediaSource::Asset(id) => (None, Some(i64::from(id))),
+    };
+    // Out of range or not a number is the player's default, as the Renderer would refuse it.
+    let volume = volume.map(|volume| {
+        if volume.is_finite() {
+            volume.clamp(0.0, 1.0)
+        } else {
+            1.0
+        }
+    });
+    let rate = rate.map(|rate| {
+        if rate.is_finite() {
+            rate.clamp(0.5, 2.0)
+        } else {
+            1.0
+        }
+    });
+    // The handle keeps what the player reports, so it listens whether or not the
+    // application does.
+    let state_listener = (handle.is_some() || on_state_changed.is_some()).then(|| {
+        dioxus_core::ListenerCallback::new(
+            move |event: dioxus_core::Event<compose_rust::ui::MediaEvent>| {
+                let report = *event.data();
+                if let Some(handle) = handle {
+                    handle.read(&report);
+                }
+                if let Some(handler) = on_state_changed {
+                    handler.call(report);
+                }
+            },
+        )
+    });
+    let error_listener = (handle.is_some() || on_error.is_some()).then(|| {
+        dioxus_core::ListenerCallback::new(
+            move |event: dioxus_core::Event<compose_rust::ui::MediaFailure>| {
+                if let Some(handle) = handle {
+                    handle.failed();
+                }
+                if let Some(handler) = on_error {
+                    handler.call((*event.data()).clone());
+                }
+            },
+        )
+    });
+    rsx! {
+        videoplayer {
+            weight: opt_dp(weight.filter(|_| weight_fill)),
+            weight_unfilled: opt_dp(weight.filter(|_| !weight_fill)),
+            width: opt_dp(width),
+            height: opt_dp(height),
+            padding: opt_dp(padding),
+            padding_role: opt_role(padding_role),
+            background: opt_paint(background),
+            shape_role: opt_role(shape_role),
+            corner_radius: opt_dp(corner_radius),
+            corner_curve: opt_dp(corner_curve),
+            size_in: size_in.map(SizeIn::attribute),
+            backdrop: backdrop.map(Backdrop::attribute),
+            mask: mask.map(AttributeValue::any_value),
+            size_motion: size_motion.map(AttributeValue::any_value),
+            aspect_ratio: aspect_ratio_attr(aspect_ratio, match_height_constraints_first),
+            min_touch_target: opt_dp(min_touch_target),
+            overlay: opt_paint(overlay),
+            sticky: sticky.then_some(true),
+            unbounded_width: unbounded_width.then_some(true),
+            semantics: semantics.map(Semantics::attribute),
+            accessible_name,
+            descendant_key,
+            active_descendant,
+            border_width: opt_dp(border_width),
+            border_color: opt_paint(border_color),
+            elevation: opt_dp(elevation),
+            fill_max_width,
+            fill_max_height,
+            editor: handle.map(|handle| i64::from(handle.token())),
+            media_url: url,
+            media_asset: asset,
+            // The booleans are written every time, so turning one off is a change the
+            // Renderer sees.
+            media_playing: playing,
+            media_muted: muted,
+            media_volume: opt_dp(volume),
+            media_looping: looping,
+            media_rate: opt_dp(rate),
+            media_controls: controls,
+            media_position_interval_ms: position_interval
+                .map(|interval| i64::from(u32::try_from(interval.as_millis()).unwrap_or(u32::MAX))),
+            video_poster: poster.map(i64::from),
+            content_scale: opt_role(content_scale),
+            media_description: description,
+            media_background: plays_in_background.then_some(true),
+            onmediastatechanged: state_listener,
+            onmediaerror: error_listener,
+            {children}
+        }
+    }
+}
+
+/// Sound the platform's own player plays, drawn as the platform's controls unless
+/// `controls` is false, when the node draws nothing of its own. Children are drawn in its box.
+///
+/// `playing` is what the application wants, and the player follows it: the reader pressing
+/// pause in the platform's controls is reported to `on_state_changed`, and the application
+/// says what `playing` is from then on. A [`crate::MediaHandle`] seeks and reads where the
+/// player is.
+#[component]
+pub fn AudioPlayer(
+    #[props(default)] weight: Option<f32>,
+    /// With `false`, `weight` takes up to its share of the room left without stretching a
+    /// shorter child to fill it, as Compose's `weight(w, fill = false)`.
+    #[props(default = true)]
+    weight_fill: bool,
+    #[props(default)] width: Option<f32>,
+    #[props(default)] height: Option<f32>,
+    #[props(default)] padding: Option<f32>,
+    #[props(default)] padding_role: Option<SpaceRole>,
+    #[props(default)] background: Option<Paint>,
+    #[props(default)] shape_role: Option<ShapeRole>,
+    #[props(default)] corner_radius: Option<f32>,
+    #[props(default)] corner_curve: Option<f32>,
+    #[props(default)] size_in: Option<SizeIn>,
+    /// What the application drew behind the node, blurred, desaturated and tinted
+    /// inside its outline. Left out, nothing is sent.
+    #[props(default)]
+    backdrop: Option<Backdrop>,
+    /// A registered brush the node and its children are seen through, as CSS
+    /// `mask-image`: where the brush is clear, so is the node. Left out, nothing is sent.
+    #[props(default)]
+    mask: Option<compose_rust::ui::Mask>,
+    /// Moves the node's size to the size it is laid out at, while its children keep
+    /// theirs and are cut by the moving bounds. Left out, a change of size is at once.
+    #[props(default)]
+    size_motion: Option<compose_rust::ui::SizeMotion>,
+    #[props(default)] aspect_ratio: Option<f32>,
+    #[props(default)] match_height_constraints_first: bool,
+    #[props(default)] min_touch_target: Option<f32>,
+    #[props(default)] overlay: Option<Paint>,
+    #[props(default)] sticky: bool,
+    #[props(default)] unbounded_width: bool,
+    #[props(default)] semantics: Option<Semantics>,
+    #[props(into, default)] accessible_name: Option<String>,
+    #[props(into, default)] descendant_key: Option<String>,
+    #[props(into, default)] active_descendant: Option<String>,
+    #[props(default)] border_width: Option<f32>,
+    #[props(default)] border_color: Option<Paint>,
+    #[props(default)] elevation: Option<f32>,
+    #[props(default)] fill_max_width: bool,
+    #[props(default)] fill_max_height: bool,
+    /// What plays: a URL, or a registered asset.
+    #[props(into)]
+    source: compose_rust::ui::MediaSource,
+    #[props(default)] playing: bool,
+    #[props(default)] muted: bool,
+    /// From 0 to 1. Left out, the player's own volume and nothing is sent.
+    #[props(default)]
+    volume: Option<f32>,
+    #[props(default)] looping: bool,
+    /// How fast it plays, from 0.5 to 2. Left out, normal speed and nothing is sent.
+    #[props(default)]
+    rate: Option<f32>,
+    /// Whether the platform's controls are drawn.
+    #[props(default = true)]
+    controls: bool,
+    /// How often a playing player reports its position to `on_state_changed`. Left out, it
+    /// reports changes of state only.
+    #[props(default)]
+    position_interval: Option<std::time::Duration>,
+    /// What the player is, for a reader who cannot see or hear it.
+    #[props(into, default)]
+    description: Option<String>,
+    /// Whether it keeps playing while the application is not in front.
+    #[props(default)]
+    plays_in_background: bool,
+    /// The handle that seeks this player and keeps its state, position and length.
+    #[props(default)]
+    handle: Option<crate::MediaHandle>,
+    /// Called when the player's state changes, and at `position_interval` while it plays.
+    #[props(default)]
+    on_state_changed: Option<EventHandler<compose_rust::ui::MediaEvent>>,
+    /// Called when the player fails, with why.
+    #[props(default)]
+    on_error: Option<EventHandler<compose_rust::ui::MediaFailure>>,
+    children: Element,
+) -> Element {
+    let (url, asset) = match source {
+        compose_rust::ui::MediaSource::Url(url) => (Some(url), None),
+        compose_rust::ui::MediaSource::Asset(id) => (None, Some(i64::from(id))),
+    };
+    // Out of range or not a number is the player's default, as the Renderer would refuse it.
+    let volume = volume.map(|volume| {
+        if volume.is_finite() {
+            volume.clamp(0.0, 1.0)
+        } else {
+            1.0
+        }
+    });
+    let rate = rate.map(|rate| {
+        if rate.is_finite() {
+            rate.clamp(0.5, 2.0)
+        } else {
+            1.0
+        }
+    });
+    // The handle keeps what the player reports, so it listens whether or not the
+    // application does.
+    let state_listener = (handle.is_some() || on_state_changed.is_some()).then(|| {
+        dioxus_core::ListenerCallback::new(
+            move |event: dioxus_core::Event<compose_rust::ui::MediaEvent>| {
+                let report = *event.data();
+                if let Some(handle) = handle {
+                    handle.read(&report);
+                }
+                if let Some(handler) = on_state_changed {
+                    handler.call(report);
+                }
+            },
+        )
+    });
+    let error_listener = (handle.is_some() || on_error.is_some()).then(|| {
+        dioxus_core::ListenerCallback::new(
+            move |event: dioxus_core::Event<compose_rust::ui::MediaFailure>| {
+                if let Some(handle) = handle {
+                    handle.failed();
+                }
+                if let Some(handler) = on_error {
+                    handler.call((*event.data()).clone());
+                }
+            },
+        )
+    });
+    rsx! {
+        audioplayer {
+            weight: opt_dp(weight.filter(|_| weight_fill)),
+            weight_unfilled: opt_dp(weight.filter(|_| !weight_fill)),
+            width: opt_dp(width),
+            height: opt_dp(height),
+            padding: opt_dp(padding),
+            padding_role: opt_role(padding_role),
+            background: opt_paint(background),
+            shape_role: opt_role(shape_role),
+            corner_radius: opt_dp(corner_radius),
+            corner_curve: opt_dp(corner_curve),
+            size_in: size_in.map(SizeIn::attribute),
+            backdrop: backdrop.map(Backdrop::attribute),
+            mask: mask.map(AttributeValue::any_value),
+            size_motion: size_motion.map(AttributeValue::any_value),
+            aspect_ratio: aspect_ratio_attr(aspect_ratio, match_height_constraints_first),
+            min_touch_target: opt_dp(min_touch_target),
+            overlay: opt_paint(overlay),
+            sticky: sticky.then_some(true),
+            unbounded_width: unbounded_width.then_some(true),
+            semantics: semantics.map(Semantics::attribute),
+            accessible_name,
+            descendant_key,
+            active_descendant,
+            border_width: opt_dp(border_width),
+            border_color: opt_paint(border_color),
+            elevation: opt_dp(elevation),
+            fill_max_width,
+            fill_max_height,
+            editor: handle.map(|handle| i64::from(handle.token())),
+            media_url: url,
+            media_asset: asset,
+            // The booleans are written every time, so turning one off is a change the
+            // Renderer sees.
+            media_playing: playing,
+            media_muted: muted,
+            media_volume: opt_dp(volume),
+            media_looping: looping,
+            media_rate: opt_dp(rate),
+            media_controls: controls,
+            media_position_interval_ms: position_interval
+                .map(|interval| i64::from(u32::try_from(interval.as_millis()).unwrap_or(u32::MAX))),
+            media_description: description,
+            media_background: plays_in_background.then_some(true),
+            onmediastatechanged: state_listener,
+            onmediaerror: error_listener,
+            {children}
+        }
+    }
+}
+
+/// What a `WebView` reported, handed to the listener for that report. The report is taken
+/// out once, because a page's request comes with the one responder that answers it.
+#[cfg(feature = "webview")]
+pub struct WebReport(std::cell::RefCell<Option<compose_rust::web_view::WebEvent>>);
+
+#[cfg(feature = "webview")]
+impl WebReport {
+    pub(crate) fn new(event: compose_rust::web_view::WebEvent) -> Self {
+        Self(std::cell::RefCell::new(Some(event)))
+    }
+
+    /// The report, the first time it is asked for.
+    pub fn take(&self) -> Option<compose_rust::web_view::WebEvent> {
+        self.0.borrow_mut().take()
+    }
+}
+
+/// A handle to the web view this component draws, the same one on every render.
+#[cfg(feature = "webview")]
+pub fn use_web_view() -> compose_rust::web_view::WebViewHandle {
+    dioxus_core::use_hook(compose_rust::web_view::WebViewHandle::new)
+}
+
+/// Why a script run with [`WebViewEval::eval_js`] gave no value.
+#[cfg(feature = "webview")]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum WebViewError {
+    /// The handle is bound to no web view, so nothing was run.
+    Unbound,
+    /// The script ran and failed, in the page's own words.
+    Script(String),
+    /// The web view left the screen, or was given another handle, before the page answered.
+    Gone,
+}
+
+#[cfg(feature = "webview")]
+impl std::fmt::Display for WebViewError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Unbound => formatter.write_str("the handle is bound to no web view"),
+            Self::Script(reason) => write!(formatter, "the script failed: {reason}"),
+            Self::Gone => formatter.write_str("the web view left before the page answered"),
+        }
+    }
+}
+
+#[cfg(feature = "webview")]
+impl std::error::Error for WebViewError {}
+
+/// One script whose answer is awaited: the answer once it is here, and who to wake for it.
+#[cfg(feature = "webview")]
+#[derive(Default)]
+struct Evaluation {
+    result: Option<Result<String, WebViewError>>,
+    waker: Option<std::task::Waker>,
+}
+
+#[cfg(feature = "webview")]
+impl Evaluation {
+    fn finish(&mut self, result: Result<String, WebViewError>) {
+        self.result = Some(result);
+        if let Some(waker) = self.waker.take() {
+            waker.wake();
+        }
+    }
+}
+
+/// A script whose answer is awaited: the handle that ran it, the number the handle gave
+/// it, and where the answer goes. A handle counts its own requests, so the number alone
+/// does not name one.
+#[cfg(feature = "webview")]
+type Awaited = (
+    compose_rust::web_view::WebViewHandle,
+    u32,
+    std::rc::Rc<std::cell::RefCell<Evaluation>>,
+);
+
+#[cfg(feature = "webview")]
+thread_local! {
+    /// The scripts whose answers are awaited.
+    static EVALUATIONS: std::cell::RefCell<Vec<Awaited>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// What a script run with [`WebViewEval::eval_js`] gives, once the page has answered.
+#[cfg(feature = "webview")]
+pub struct EvalJs(std::rc::Rc<std::cell::RefCell<Evaluation>>);
+
+#[cfg(feature = "webview")]
+impl std::future::Future for EvalJs {
+    type Output = Result<String, WebViewError>;
+
+    fn poll(
+        self: std::pin::Pin<&mut Self>,
+        context: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Self::Output> {
+        let mut evaluation = self.0.borrow_mut();
+        match evaluation.result.take() {
+            Some(result) => std::task::Poll::Ready(result),
+            None => {
+                evaluation.waker = Some(context.waker().clone());
+                std::task::Poll::Pending
+            }
+        }
+    }
+}
+
+/// Running a script in a web view's page and awaiting what it gives.
+#[cfg(feature = "webview")]
+pub trait WebViewEval {
+    /// Runs `script` in the page's main frame and gives its value as JSON text.
+    ///
+    /// The script is sent by this call, in the batch of the event that made it, not when
+    /// the future is first polled. The answer is the same report `on_script_result` hears,
+    /// and the Host ends the future with it; nothing is queued across the boundary. The
+    /// future ends with an error when the handle is bound to no web view, when the script
+    /// fails, and when the web view leaves before the page answers.
+    fn eval_js(&self, script: impl AsRef<str>) -> EvalJs;
+}
+
+#[cfg(feature = "webview")]
+impl WebViewEval for compose_rust::web_view::WebViewHandle {
+    fn eval_js(&self, script: impl AsRef<str>) -> EvalJs {
+        let evaluation = std::rc::Rc::new(std::cell::RefCell::new(Evaluation::default()));
+        match self.evaluate_javascript(script) {
+            Some(request) => EVALUATIONS.with_borrow_mut(|awaited| {
+                awaited.push((self.clone(), request, std::rc::Rc::clone(&evaluation)));
+            }),
+            None => evaluation.borrow_mut().result = Some(Err(WebViewError::Unbound)),
+        }
+        EvalJs(evaluation)
+    }
+}
+
+/// Ends the future awaiting request `request` of `handle` with what the page gave.
+#[cfg(feature = "webview")]
+pub(crate) fn finish_evaluation(
+    handle: &compose_rust::web_view::WebViewHandle,
+    request: u32,
+    result: &Result<String, String>,
+) {
+    let awaited = EVALUATIONS.with_borrow_mut(|awaited| {
+        awaited
+            .iter()
+            .position(|(owner, number, _)| owner == handle && *number == request)
+            .map(|index| awaited.swap_remove(index).2)
+    });
+    if let Some(evaluation) = awaited {
+        evaluation
+            .borrow_mut()
+            .finish(result.clone().map_err(WebViewError::Script));
+    }
+}
+
+/// Ends every future awaiting an answer through `handle`: its web view left, and no
+/// answer comes from a page that is gone.
+#[cfg(feature = "webview")]
+pub(crate) fn abandon_evaluations(handle: &compose_rust::web_view::WebViewHandle) {
+    let abandoned: Vec<_> = EVALUATIONS.with_borrow_mut(|awaited| {
+        let (gone, kept) = std::mem::take(awaited)
+            .into_iter()
+            .partition(|(owner, _, _)| owner == handle);
+        *awaited = kept;
+        gone
+    });
+    for (_, _, evaluation) in abandoned {
+        evaluation.borrow_mut().finish(Err(WebViewError::Gone));
+    }
+}
+
+#[cfg(feature = "webview")]
+fn web_listener(
+    listens: bool,
+    hear: impl Fn(compose_rust::web_view::WebEvent) + 'static,
+) -> Option<dioxus_core::ListenerCallback<WebReport>> {
+    listens.then(|| {
+        dioxus_core::ListenerCallback::new(move |event: dioxus_core::Event<WebReport>| {
+            if let Some(report) = event.data().take() {
+                hear(report);
+            }
+        })
+    })
+}
+
+#[cfg(feature = "webview")]
+fn web_string_list(items: &[String]) -> Option<AttributeValue> {
+    if items.is_empty() {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    compose_rust::protocol::encode_string_list(items, &mut bytes);
+    Some(AttributeValue::any_value(crate::renderer::PropertyBytes(
+        bytes,
+    )))
+}
+
+/// A web page in the window, in the platform's own web view. Behind the `webview` feature.
+///
+/// The node has no size of its own. Its children are what is drawn where the platform has
+/// no web view, when `on_unavailable` says so. What `config` holds is read as the view is
+/// made: changing it makes the view again, and the page loses its state. A
+/// [`WebViewHandle`](compose_rust::web_view::WebViewHandle) from [`use_web_view`] posts
+/// messages to the page, runs scripts in it and moves through its history.
+#[cfg(feature = "webview")]
+#[component]
+pub fn WebView(
+    #[props(default)] weight: Option<f32>,
+    /// With `false`, `weight` takes up to its share of the room left without stretching a
+    /// shorter child to fill it, as Compose's `weight(w, fill = false)`.
+    #[props(default = true)]
+    weight_fill: bool,
+    #[props(default)] width: Option<f32>,
+    #[props(default)] height: Option<f32>,
+    #[props(default)] padding: Option<f32>,
+    #[props(default)] padding_role: Option<SpaceRole>,
+    #[props(default)] background: Option<Paint>,
+    #[props(default)] shape_role: Option<ShapeRole>,
+    #[props(default)] corner_radius: Option<f32>,
+    #[props(default)] corner_curve: Option<f32>,
+    #[props(default)] size_in: Option<SizeIn>,
+    /// What the application drew behind the node, blurred, desaturated and tinted
+    /// inside its outline. Left out, nothing is sent.
+    #[props(default)]
+    backdrop: Option<Backdrop>,
+    /// A registered brush the node and its children are seen through, as CSS
+    /// `mask-image`: where the brush is clear, so is the node. Left out, nothing is sent.
+    #[props(default)]
+    mask: Option<compose_rust::ui::Mask>,
+    /// Moves the node's size to the size it is laid out at, while its children keep
+    /// theirs and are cut by the moving bounds. Left out, a change of size is at once.
+    #[props(default)]
+    size_motion: Option<compose_rust::ui::SizeMotion>,
+    #[props(default)] aspect_ratio: Option<f32>,
+    #[props(default)] match_height_constraints_first: bool,
+    #[props(default)] min_touch_target: Option<f32>,
+    #[props(default)] overlay: Option<Paint>,
+    #[props(default)] sticky: bool,
+    #[props(default)] unbounded_width: bool,
+    #[props(default)] semantics: Option<Semantics>,
+    #[props(into, default)] accessible_name: Option<String>,
+    #[props(into, default)] descendant_key: Option<String>,
+    #[props(into, default)] active_descendant: Option<String>,
+    #[props(default)] border_width: Option<f32>,
+    #[props(default)] border_color: Option<Paint>,
+    #[props(default)] elevation: Option<f32>,
+    #[props(default)] fill_max_width: bool,
+    #[props(default)] fill_max_height: bool,
+    /// What the view shows: a URL, or a document given as text.
+    #[props(into)]
+    source: compose_rust::ui::WebSource,
+    /// Whether the view shows. A hidden view keeps its page.
+    #[props(default = true)]
+    visible: bool,
+    #[props(default)] handle: Option<compose_rust::web_view::WebViewHandle>,
+    #[props(default)] config: compose_rust::ui::WebViewConfig,
+    /// Called before the page goes to another address. Consuming the navigation stops it.
+    #[props(default)]
+    on_navigation_starting: Option<EventHandler<compose_rust::web_view::WebNavigation>>,
+    /// Called when the page asks for a new window, with the address and whether the
+    /// reader asked. No window is opened: the application decides what the request means.
+    #[props(default)]
+    on_new_window_requested: Option<EventHandler<(String, bool)>>,
+    /// Called when a page finished loading, with its address and whether it loaded.
+    #[props(default)]
+    on_load_finished: Option<EventHandler<(String, bool)>>,
+    #[props(default)] on_title_changed: Option<EventHandler<String>>,
+    /// Called with the JSON text the page posted to the application.
+    #[props(default)]
+    on_message: Option<EventHandler<String>>,
+    /// Called when the page asks for something under one of `config.schemes`. The request
+    /// carries the responder that answers it; dropping it unanswered fails the request.
+    #[props(default)]
+    on_resource_requested: Option<EventHandler<compose_rust::web_view::WebResourceRequest>>,
+    /// Called with the number of a request the page gave up on.
+    #[props(default)]
+    on_resource_cancelled: Option<EventHandler<u32>>,
+    /// Called with the number `evaluate_javascript` returned and what the script gave,
+    /// as JSON text, or why it failed.
+    #[props(default)]
+    on_script_result: Option<EventHandler<(u32, Result<String, String>)>>,
+    /// Called when the keyboard focus walks out of the page with Tab, with which way.
+    #[props(default)]
+    on_focus_leaving: Option<EventHandler<compose_rust::web_view::WebFocusDirection>>,
+    /// Called when the view takes the keyboard focus (true) or loses it.
+    #[props(default)]
+    on_focus_change: Option<EventHandler<bool>>,
+    /// Called when the page's process ended, with why.
+    #[props(default)]
+    on_process_gone: Option<EventHandler<String>>,
+    /// Called when no web view can be made here, with why. The children are drawn then.
+    #[props(default)]
+    on_unavailable: Option<EventHandler<compose_rust::web_view::WebViewUnavailable>>,
+    children: Element,
+) -> Element {
+    use compose_rust::ui::WebSource;
+    use compose_rust::web_view::WebEvent;
+    use std::hash::{Hash, Hasher};
+
+    // As the root of a widget tree in an HTML page (`WidgetView { app: WebView, .. }`) the
+    // view is a replaced element of that page: it takes the size the stylesheet gives the
+    // box, and on a side the stylesheet leaves `auto` it is 300 by 150, as an `iframe` is.
+    let (width, height) = match crate::html_widget::root_box() {
+        Some(((box_width, box_height), (auto_width, auto_height))) => (
+            width.or(Some(if auto_width { 300.0 } else { box_width })),
+            height.or(Some(if auto_height { 150.0 } else { box_height })),
+        ),
+        None => (width, height),
+    };
+
+    let (url, html, base_url) = match source {
+        WebSource::Url(url) => (Some(url), None, None),
+        WebSource::Html { html, base_url } => (None, Some(html), base_url),
+    };
+    // The Renderer cannot see the Rust profile, so the Host decides: a release build never
+    // opens the page's developer tools.
+    let dev_tools = cfg!(debug_assertions) && config.dev_tools;
+    let create_key = {
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        dev_tools.hash(&mut hasher);
+        config.profile.hash(&mut hasher);
+        config.document_start_scripts.hash(&mut hasher);
+        config.user_agent_suffix.hash(&mut hasher);
+        config.schemes.hash(&mut hasher);
+        config.allowed_origins.hash(&mut hasher);
+        config.file_root.hash(&mut hasher);
+        hasher.finish() as i64
+    };
+    // Heard whenever requests are answered, so the Host knows which requests the page let
+    // go of and drops their answers, with or without the application listening.
+    let hears_cancelled = on_resource_requested.is_some() || on_resource_cancelled.is_some();
+    // Heard whenever the view has a handle, which may be awaiting a script's answer with
+    // `eval_js`, with or without the application listening for results itself.
+    let hears_script_result = on_script_result.is_some() || handle.is_some();
+    rsx! {
+        webview {
+            weight: opt_dp(weight.filter(|_| weight_fill)),
+            weight_unfilled: opt_dp(weight.filter(|_| !weight_fill)),
+            width: opt_dp(width),
+            height: opt_dp(height),
+            padding: opt_dp(padding),
+            padding_role: opt_role(padding_role),
+            background: opt_paint(background),
+            shape_role: opt_role(shape_role),
+            corner_radius: opt_dp(corner_radius),
+            corner_curve: opt_dp(corner_curve),
+            size_in: size_in.map(SizeIn::attribute),
+            backdrop: backdrop.map(Backdrop::attribute),
+            mask: mask.map(AttributeValue::any_value),
+            size_motion: size_motion.map(AttributeValue::any_value),
+            aspect_ratio: aspect_ratio_attr(aspect_ratio, match_height_constraints_first),
+            min_touch_target: opt_dp(min_touch_target),
+            overlay: opt_paint(overlay),
+            sticky: sticky.then_some(true),
+            unbounded_width: unbounded_width.then_some(true),
+            semantics: semantics.map(Semantics::attribute),
+            accessible_name,
+            descendant_key,
+            active_descendant,
+            border_width: opt_dp(border_width),
+            border_color: opt_paint(border_color),
+            elevation: opt_dp(elevation),
+            fill_max_width,
+            fill_max_height,
+            web_handle: handle.map(AttributeValue::any_value),
+            web_create_key: create_key,
+            native_visible: (!visible).then_some(false),
+            web_url: url,
+            web_html: html,
+            web_base_url: base_url,
+            web_dev_tools: dev_tools.then_some(true),
+            web_profile: config.profile.clone().filter(|name| !name.is_empty()),
+            web_document_start_scripts: web_string_list(&config.document_start_scripts),
+            web_user_agent_suffix: config.user_agent_suffix.clone(),
+            web_schemes: web_string_list(&config.schemes),
+            web_allowed_origins: web_string_list(&config.allowed_origins),
+            web_file_root: config.file_root.as_ref().map(|root| root.to_string_lossy().into_owned()),
+            onwebnavigationstarting: web_listener(on_navigation_starting.is_some(), move |event| {
+                if let (WebEvent::Navigation(navigation), Some(handler)) = (event, on_navigation_starting) {
+                    handler.call(navigation);
+                }
+            }),
+            onwebnewwindowrequested: web_listener(on_new_window_requested.is_some(), move |event| {
+                if let (WebEvent::NewWindow { url, user_initiated }, Some(handler)) =
+                    (event, on_new_window_requested)
+                {
+                    handler.call((url, user_initiated));
+                }
+            }),
+            onwebloadfinished: web_listener(on_load_finished.is_some(), move |event| {
+                if let (WebEvent::LoadFinished { url, success }, Some(handler)) = (event, on_load_finished) {
+                    handler.call((url, success));
+                }
+            }),
+            onwebtitlechanged: web_listener(on_title_changed.is_some(), move |event| {
+                if let (WebEvent::Title(title), Some(handler)) = (event, on_title_changed) {
+                    handler.call(title);
+                }
+            }),
+            onwebmessage: web_listener(on_message.is_some(), move |event| {
+                if let (WebEvent::Message(json), Some(handler)) = (event, on_message) {
+                    handler.call(json);
+                }
+            }),
+            onwebresourcerequested: web_listener(on_resource_requested.is_some(), move |event| {
+                if let (WebEvent::Resource(request), Some(handler)) = (event, on_resource_requested) {
+                    handler.call(request);
+                }
+            }),
+            onwebresourcecancelled: web_listener(hears_cancelled, move |event| {
+                if let (WebEvent::Cancelled(request), Some(handler)) = (event, on_resource_cancelled) {
+                    handler.call(request);
+                }
+            }),
+            onwebscriptresult: web_listener(hears_script_result, move |event| {
+                if let (WebEvent::ScriptResult(request, result), Some(handler)) = (event, on_script_result) {
+                    handler.call((request, result));
+                }
+            }),
+            onwebfocusleaving: web_listener(on_focus_leaving.is_some(), move |event| {
+                if let (WebEvent::FocusLeaving(direction), Some(handler)) = (event, on_focus_leaving) {
+                    handler.call(direction);
+                }
+            }),
+            onwebprocessgone: web_listener(on_process_gone.is_some(), move |event| {
+                if let (WebEvent::ProcessGone(reason), Some(handler)) = (event, on_process_gone) {
+                    handler.call(reason);
+                }
+            }),
+            onwebviewunavailable: web_listener(on_unavailable.is_some(), move |event| {
+                if let (WebEvent::Unavailable(unavailable), Some(handler)) = (event, on_unavailable) {
+                    handler.call(unavailable);
+                }
+            }),
+            onnativeviewfocus: optional_listener(on_focus_change, |focused: &bool| *focused),
+            {children}
         }
     }
 }
@@ -2455,6 +5096,10 @@ pub fn Image(
 #[component]
 pub fn Icon(
     #[props(default)] weight: Option<f32>,
+    /// With `false`, `weight` takes up to its share of the room left without stretching a
+    /// shorter child to fill it, as Compose's `weight(w, fill = false)`.
+    #[props(default = true)]
+    weight_fill: bool,
     #[props(default)] width: Option<f32>,
     #[props(default)] height: Option<f32>,
     #[props(default)] padding: Option<f32>,
@@ -2463,19 +5108,48 @@ pub fn Icon(
     #[props(default)] shape_role: Option<ShapeRole>,
     #[props(default)] corner_radius: Option<f32>,
     #[props(default)] corner_curve: Option<f32>,
+    #[props(default)] size_in: Option<SizeIn>,
+    /// What the application drew behind the node, blurred, desaturated and tinted
+    /// inside its outline. Left out, nothing is sent.
+    #[props(default)]
+    backdrop: Option<Backdrop>,
+    /// A registered brush the node and its children are seen through, as CSS
+    /// `mask-image`: where the brush is clear, so is the node. Left out, nothing is sent.
+    #[props(default)]
+    mask: Option<compose_rust::ui::Mask>,
+    /// Moves the node's size to the size it is laid out at, while its children keep
+    /// theirs and are cut by the moving bounds. Left out, a change of size is at once.
+    #[props(default)]
+    size_motion: Option<compose_rust::ui::SizeMotion>,
+    #[props(default)] aspect_ratio: Option<f32>,
+    #[props(default)] match_height_constraints_first: bool,
+    #[props(default)] min_touch_target: Option<f32>,
+    #[props(default)] overlay: Option<Paint>,
+    #[props(default)] sticky: bool,
+    #[props(default)] unbounded_width: bool,
     #[props(default)] semantics: Option<Semantics>,
     #[props(into, default)] accessible_name: Option<String>,
+    #[props(into, default)] descendant_key: Option<String>,
+    #[props(into, default)] active_descendant: Option<String>,
     #[props(default)] border_width: Option<f32>,
     #[props(default)] border_color: Option<Paint>,
     #[props(default)] elevation: Option<f32>,
     #[props(default)] fill_max_width: bool,
     #[props(default)] fill_max_height: bool,
+    /// A registered icon, drawn as its asset says.
+    #[props(default)]
     asset_id: u32,
+    /// An SVG the application registered as `AssetKind::Svg`, drawn in the icon slot at
+    /// the size a role icon has and in `color`: every fill and stroke takes that colour and
+    /// keeps its own alpha. Given, it takes the place of `asset_id`.
+    #[props(default)]
+    icon_asset: Option<u32>,
     #[props(default)] color: Option<Paint>,
 ) -> Element {
     rsx! {
         icon {
-            weight: opt_dp(weight),
+            weight: opt_dp(weight.filter(|_| weight_fill)),
+            weight_unfilled: opt_dp(weight.filter(|_| !weight_fill)),
             width: opt_dp(width),
             height: opt_dp(height),
             padding: opt_dp(padding),
@@ -2484,15 +5158,135 @@ pub fn Icon(
             shape_role: opt_role(shape_role),
             corner_radius: opt_dp(corner_radius),
             corner_curve: opt_dp(corner_curve),
+            size_in: size_in.map(SizeIn::attribute),
+            backdrop: backdrop.map(Backdrop::attribute),
+            mask: mask.map(AttributeValue::any_value),
+            size_motion: size_motion.map(AttributeValue::any_value),
+            aspect_ratio: aspect_ratio_attr(aspect_ratio, match_height_constraints_first),
+            min_touch_target: opt_dp(min_touch_target),
+            overlay: opt_paint(overlay),
+            sticky: sticky.then_some(true),
+            unbounded_width: unbounded_width.then_some(true),
             semantics: semantics.map(Semantics::attribute),
             accessible_name,
+            descendant_key,
+            active_descendant,
             border_width: opt_dp(border_width),
             border_color: opt_paint(border_color),
             elevation: opt_dp(elevation),
             fill_max_width,
             fill_max_height,
-            asset: i64::from(asset_id),
+            asset: icon_asset.is_none().then_some(i64::from(asset_id)),
+            icon_asset: icon_asset.map(i64::from),
             color: color.map_or(0, |paint| paint.to_bits() as i64),
+        }
+    }
+}
+
+/// A place in the window for a platform view the application made: a web view, a video
+/// surface or a map, as an `NSView`, an `HWND` or an X11 window.
+///
+/// Make the view against the handle the window reported
+/// (`dioxus_compose::native_view::native_parent`), then hand it over as `handle`. The
+/// Renderer puts it over this node's rectangle and keeps it there as the layout moves and
+/// scrolls, cuts it to what the node's ancestors and anything drawn above it leave
+/// showing, and hands keyboard focus to it and back. It never destroys the view: once the
+/// node is gone, or `NativeHandle::NONE` has replaced the handle, and the frame saying so
+/// has been applied, the view is the application's to destroy.
+///
+/// The node has no size of its own. Give it one with `width`, `height`, a fill or a
+/// weight; what its background draws shows only where the view does not cover it.
+#[component]
+pub fn NativeView(
+    /// The platform view. Left out, or `NativeHandle::NONE`, the node holds none. A
+    /// handle that did not change is not handed over again.
+    #[props(default)]
+    handle: compose_rust::NativeHandle,
+    /// Whether the view shows. A hidden view stays in the window with everything it
+    /// holds, so showing it again shows the same page; only removing the node takes it
+    /// out.
+    #[props(default = true)]
+    visible: bool,
+    /// Called when the view takes the keyboard focus (true) or loses it (false): a click
+    /// in it, a focus request, the window going to the background and coming back. Left
+    /// out, the Renderer is not asked to report it.
+    #[props(default)]
+    on_focus_change: Option<EventHandler<bool>>,
+    #[props(default)] weight: Option<f32>,
+    /// With `false`, `weight` takes up to its share of the room left without stretching a
+    /// shorter child to fill it, as Compose's `weight(w, fill = false)`.
+    #[props(default = true)]
+    weight_fill: bool,
+    #[props(default)] width: Option<f32>,
+    #[props(default)] height: Option<f32>,
+    #[props(default)] padding: Option<f32>,
+    #[props(default)] padding_role: Option<SpaceRole>,
+    #[props(default)] background: Option<Paint>,
+    #[props(default)] shape_role: Option<ShapeRole>,
+    #[props(default)] corner_radius: Option<f32>,
+    #[props(default)] corner_curve: Option<f32>,
+    #[props(default)] size_in: Option<SizeIn>,
+    /// What the application drew behind the node, blurred, desaturated and tinted
+    /// inside its outline. Left out, nothing is sent.
+    #[props(default)]
+    backdrop: Option<Backdrop>,
+    /// A registered brush the node and its children are seen through, as CSS
+    /// `mask-image`: where the brush is clear, so is the node. Left out, nothing is sent.
+    #[props(default)]
+    mask: Option<compose_rust::ui::Mask>,
+    /// Moves the node's size to the size it is laid out at, while its children keep
+    /// theirs and are cut by the moving bounds. Left out, a change of size is at once.
+    #[props(default)]
+    size_motion: Option<compose_rust::ui::SizeMotion>,
+    #[props(default)] aspect_ratio: Option<f32>,
+    #[props(default)] match_height_constraints_first: bool,
+    #[props(default)] min_touch_target: Option<f32>,
+    #[props(default)] overlay: Option<Paint>,
+    #[props(default)] sticky: bool,
+    #[props(default)] unbounded_width: bool,
+    #[props(default)] semantics: Option<Semantics>,
+    #[props(into, default)] accessible_name: Option<String>,
+    #[props(into, default)] descendant_key: Option<String>,
+    #[props(into, default)] active_descendant: Option<String>,
+    #[props(default)] border_width: Option<f32>,
+    #[props(default)] border_color: Option<Paint>,
+    #[props(default)] elevation: Option<f32>,
+    #[props(default)] fill_max_width: bool,
+    #[props(default)] fill_max_height: bool,
+) -> Element {
+    rsx! {
+        nativeview {
+            handle: handle.0 as i64,
+            native_visible: (!visible).then_some(false),
+            onnativeviewfocus: optional_listener(on_focus_change, |focused: &bool| *focused),
+            weight: opt_dp(weight.filter(|_| weight_fill)),
+            weight_unfilled: opt_dp(weight.filter(|_| !weight_fill)),
+            width: opt_dp(width),
+            height: opt_dp(height),
+            padding: opt_dp(padding),
+            padding_role: opt_role(padding_role),
+            background: opt_paint(background),
+            shape_role: opt_role(shape_role),
+            corner_radius: opt_dp(corner_radius),
+            corner_curve: opt_dp(corner_curve),
+            size_in: size_in.map(SizeIn::attribute),
+            backdrop: backdrop.map(Backdrop::attribute),
+            mask: mask.map(AttributeValue::any_value),
+            size_motion: size_motion.map(AttributeValue::any_value),
+            aspect_ratio: aspect_ratio_attr(aspect_ratio, match_height_constraints_first),
+            min_touch_target: opt_dp(min_touch_target),
+            overlay: opt_paint(overlay),
+            sticky: sticky.then_some(true),
+            unbounded_width: unbounded_width.then_some(true),
+            semantics: semantics.map(Semantics::attribute),
+            accessible_name,
+            descendant_key,
+            active_descendant,
+            border_width: opt_dp(border_width),
+            border_color: opt_paint(border_color),
+            elevation: opt_dp(elevation),
+            fill_max_width,
+            fill_max_height,
         }
     }
 }
@@ -2509,6 +5303,10 @@ pub fn Icon(
 #[component]
 pub fn DatePicker(
     #[props(default)] weight: Option<f32>,
+    /// With `false`, `weight` takes up to its share of the room left without stretching a
+    /// shorter child to fill it, as Compose's `weight(w, fill = false)`.
+    #[props(default = true)]
+    weight_fill: bool,
     #[props(default)] width: Option<f32>,
     #[props(default)] height: Option<f32>,
     #[props(default)] padding: Option<f32>,
@@ -2517,8 +5315,29 @@ pub fn DatePicker(
     #[props(default)] shape_role: Option<ShapeRole>,
     #[props(default)] corner_radius: Option<f32>,
     #[props(default)] corner_curve: Option<f32>,
+    #[props(default)] size_in: Option<SizeIn>,
+    /// What the application drew behind the node, blurred, desaturated and tinted
+    /// inside its outline. Left out, nothing is sent.
+    #[props(default)]
+    backdrop: Option<Backdrop>,
+    /// A registered brush the node and its children are seen through, as CSS
+    /// `mask-image`: where the brush is clear, so is the node. Left out, nothing is sent.
+    #[props(default)]
+    mask: Option<compose_rust::ui::Mask>,
+    /// Moves the node's size to the size it is laid out at, while its children keep
+    /// theirs and are cut by the moving bounds. Left out, a change of size is at once.
+    #[props(default)]
+    size_motion: Option<compose_rust::ui::SizeMotion>,
+    #[props(default)] aspect_ratio: Option<f32>,
+    #[props(default)] match_height_constraints_first: bool,
+    #[props(default)] min_touch_target: Option<f32>,
+    #[props(default)] overlay: Option<Paint>,
+    #[props(default)] sticky: bool,
+    #[props(default)] unbounded_width: bool,
     #[props(default)] semantics: Option<Semantics>,
     #[props(into, default)] accessible_name: Option<String>,
+    #[props(into, default)] descendant_key: Option<String>,
+    #[props(into, default)] active_descendant: Option<String>,
     #[props(default)] border_width: Option<f32>,
     #[props(default)] border_color: Option<Paint>,
     #[props(default)] elevation: Option<f32>,
@@ -2533,7 +5352,8 @@ pub fn DatePicker(
 ) -> Element {
     rsx! {
         datepicker {
-            weight: opt_dp(weight),
+            weight: opt_dp(weight.filter(|_| weight_fill)),
+            weight_unfilled: opt_dp(weight.filter(|_| !weight_fill)),
             width: opt_dp(width),
             height: opt_dp(height),
             padding: opt_dp(padding),
@@ -2542,8 +5362,19 @@ pub fn DatePicker(
             shape_role: opt_role(shape_role),
             corner_radius: opt_dp(corner_radius),
             corner_curve: opt_dp(corner_curve),
+            size_in: size_in.map(SizeIn::attribute),
+            backdrop: backdrop.map(Backdrop::attribute),
+            mask: mask.map(AttributeValue::any_value),
+            size_motion: size_motion.map(AttributeValue::any_value),
+            aspect_ratio: aspect_ratio_attr(aspect_ratio, match_height_constraints_first),
+            min_touch_target: opt_dp(min_touch_target),
+            overlay: opt_paint(overlay),
+            sticky: sticky.then_some(true),
+            unbounded_width: unbounded_width.then_some(true),
             semantics: semantics.map(Semantics::attribute),
             accessible_name,
+            descendant_key,
+            active_descendant,
             border_width: opt_dp(border_width),
             border_color: opt_paint(border_color),
             elevation: opt_dp(elevation),
@@ -2565,6 +5396,10 @@ pub fn DatePicker(
 #[component]
 pub fn TimePicker(
     #[props(default)] weight: Option<f32>,
+    /// With `false`, `weight` takes up to its share of the room left without stretching a
+    /// shorter child to fill it, as Compose's `weight(w, fill = false)`.
+    #[props(default = true)]
+    weight_fill: bool,
     #[props(default)] width: Option<f32>,
     #[props(default)] height: Option<f32>,
     #[props(default)] padding: Option<f32>,
@@ -2573,8 +5408,29 @@ pub fn TimePicker(
     #[props(default)] shape_role: Option<ShapeRole>,
     #[props(default)] corner_radius: Option<f32>,
     #[props(default)] corner_curve: Option<f32>,
+    #[props(default)] size_in: Option<SizeIn>,
+    /// What the application drew behind the node, blurred, desaturated and tinted
+    /// inside its outline. Left out, nothing is sent.
+    #[props(default)]
+    backdrop: Option<Backdrop>,
+    /// A registered brush the node and its children are seen through, as CSS
+    /// `mask-image`: where the brush is clear, so is the node. Left out, nothing is sent.
+    #[props(default)]
+    mask: Option<compose_rust::ui::Mask>,
+    /// Moves the node's size to the size it is laid out at, while its children keep
+    /// theirs and are cut by the moving bounds. Left out, a change of size is at once.
+    #[props(default)]
+    size_motion: Option<compose_rust::ui::SizeMotion>,
+    #[props(default)] aspect_ratio: Option<f32>,
+    #[props(default)] match_height_constraints_first: bool,
+    #[props(default)] min_touch_target: Option<f32>,
+    #[props(default)] overlay: Option<Paint>,
+    #[props(default)] sticky: bool,
+    #[props(default)] unbounded_width: bool,
     #[props(default)] semantics: Option<Semantics>,
     #[props(into, default)] accessible_name: Option<String>,
+    #[props(into, default)] descendant_key: Option<String>,
+    #[props(into, default)] active_descendant: Option<String>,
     #[props(default)] border_width: Option<f32>,
     #[props(default)] border_color: Option<Paint>,
     #[props(default)] elevation: Option<f32>,
@@ -2589,7 +5445,8 @@ pub fn TimePicker(
 ) -> Element {
     rsx! {
         timepicker {
-            weight: opt_dp(weight),
+            weight: opt_dp(weight.filter(|_| weight_fill)),
+            weight_unfilled: opt_dp(weight.filter(|_| !weight_fill)),
             width: opt_dp(width),
             height: opt_dp(height),
             padding: opt_dp(padding),
@@ -2598,8 +5455,19 @@ pub fn TimePicker(
             shape_role: opt_role(shape_role),
             corner_radius: opt_dp(corner_radius),
             corner_curve: opt_dp(corner_curve),
+            size_in: size_in.map(SizeIn::attribute),
+            backdrop: backdrop.map(Backdrop::attribute),
+            mask: mask.map(AttributeValue::any_value),
+            size_motion: size_motion.map(AttributeValue::any_value),
+            aspect_ratio: aspect_ratio_attr(aspect_ratio, match_height_constraints_first),
+            min_touch_target: opt_dp(min_touch_target),
+            overlay: opt_paint(overlay),
+            sticky: sticky.then_some(true),
+            unbounded_width: unbounded_width.then_some(true),
             semantics: semantics.map(Semantics::attribute),
             accessible_name,
+            descendant_key,
+            active_descendant,
             border_width: opt_dp(border_width),
             border_color: opt_paint(border_color),
             elevation: opt_dp(elevation),
@@ -2626,6 +5494,10 @@ pub fn Dropdown(
     #[props(default)]
     bare: bool,
     #[props(default)] weight: Option<f32>,
+    /// With `false`, `weight` takes up to its share of the room left without stretching a
+    /// shorter child to fill it, as Compose's `weight(w, fill = false)`.
+    #[props(default = true)]
+    weight_fill: bool,
     #[props(default)] width: Option<f32>,
     #[props(default)] height: Option<f32>,
     #[props(default)] padding: Option<f32>,
@@ -2634,8 +5506,29 @@ pub fn Dropdown(
     #[props(default)] shape_role: Option<ShapeRole>,
     #[props(default)] corner_radius: Option<f32>,
     #[props(default)] corner_curve: Option<f32>,
+    #[props(default)] size_in: Option<SizeIn>,
+    /// What the application drew behind the node, blurred, desaturated and tinted
+    /// inside its outline. Left out, nothing is sent.
+    #[props(default)]
+    backdrop: Option<Backdrop>,
+    /// A registered brush the node and its children are seen through, as CSS
+    /// `mask-image`: where the brush is clear, so is the node. Left out, nothing is sent.
+    #[props(default)]
+    mask: Option<compose_rust::ui::Mask>,
+    /// Moves the node's size to the size it is laid out at, while its children keep
+    /// theirs and are cut by the moving bounds. Left out, a change of size is at once.
+    #[props(default)]
+    size_motion: Option<compose_rust::ui::SizeMotion>,
+    #[props(default)] aspect_ratio: Option<f32>,
+    #[props(default)] match_height_constraints_first: bool,
+    #[props(default)] min_touch_target: Option<f32>,
+    #[props(default)] overlay: Option<Paint>,
+    #[props(default)] sticky: bool,
+    #[props(default)] unbounded_width: bool,
     #[props(default)] semantics: Option<Semantics>,
     #[props(into, default)] accessible_name: Option<String>,
+    #[props(into, default)] descendant_key: Option<String>,
+    #[props(into, default)] active_descendant: Option<String>,
     #[props(default)] border_width: Option<f32>,
     #[props(default)] border_color: Option<Paint>,
     #[props(default)] elevation: Option<f32>,
@@ -2649,7 +5542,8 @@ pub fn Dropdown(
     rsx! {
         dropdown {
             bare: bare.then_some(true),
-            weight: opt_dp(weight),
+            weight: opt_dp(weight.filter(|_| weight_fill)),
+            weight_unfilled: opt_dp(weight.filter(|_| !weight_fill)),
             width: opt_dp(width),
             height: opt_dp(height),
             padding: opt_dp(padding),
@@ -2658,8 +5552,19 @@ pub fn Dropdown(
             shape_role: opt_role(shape_role),
             corner_radius: opt_dp(corner_radius),
             corner_curve: opt_dp(corner_curve),
+            size_in: size_in.map(SizeIn::attribute),
+            backdrop: backdrop.map(Backdrop::attribute),
+            mask: mask.map(AttributeValue::any_value),
+            size_motion: size_motion.map(AttributeValue::any_value),
+            aspect_ratio: aspect_ratio_attr(aspect_ratio, match_height_constraints_first),
+            min_touch_target: opt_dp(min_touch_target),
+            overlay: opt_paint(overlay),
+            sticky: sticky.then_some(true),
+            unbounded_width: unbounded_width.then_some(true),
             semantics: semantics.map(Semantics::attribute),
             accessible_name,
+            descendant_key,
+            active_descendant,
             border_width: opt_dp(border_width),
             border_color: opt_paint(border_color),
             elevation: opt_dp(elevation),
@@ -2689,10 +5594,33 @@ pub fn Checkbox(
     /// The check mark. Left out, the design system's.
     #[props(default)]
     check_color: Option<Paint>,
+    /// The box's border, in every state alike. Left out, the design system's.
+    #[props(default)]
+    outline_color: Option<Paint>,
+    /// The width of the box's border in dp, in every state. Zero is no border. Left out,
+    /// the design system's width.
+    #[props(default)]
+    outline_width: Option<f32>,
+    /// Whether the mixed box is filled. `false` leaves the inside as an unchecked box's
+    /// and draws the border and the bar in the checked fill colour. Left out, filled.
+    #[props(default)]
+    mixed_fill: Option<bool>,
+    /// The bar the mixed box draws: its thickness, its inset from the inner edge of the
+    /// border on each side, and its corner radius, in dp. Left out, the design system's.
+    #[props(default)]
+    mixed_bar: Option<(f32, f32, f32)>,
+    /// The mixed state: the box stands for a set of which only some are checked. It wins
+    /// over `checked`, the box is drawn with a dash, and a press asks for checked.
+    #[props(default)]
+    indeterminate: bool,
     /// The length of the box's side in dp. Left out, the design system's.
     #[props(default)]
     size: Option<f32>,
     #[props(default)] weight: Option<f32>,
+    /// With `false`, `weight` takes up to its share of the room left without stretching a
+    /// shorter child to fill it, as Compose's `weight(w, fill = false)`.
+    #[props(default = true)]
+    weight_fill: bool,
     #[props(default)] width: Option<f32>,
     #[props(default)] height: Option<f32>,
     #[props(default)] padding: Option<f32>,
@@ -2701,8 +5629,29 @@ pub fn Checkbox(
     #[props(default)] shape_role: Option<ShapeRole>,
     #[props(default)] corner_radius: Option<f32>,
     #[props(default)] corner_curve: Option<f32>,
+    #[props(default)] size_in: Option<SizeIn>,
+    /// What the application drew behind the node, blurred, desaturated and tinted
+    /// inside its outline. Left out, nothing is sent.
+    #[props(default)]
+    backdrop: Option<Backdrop>,
+    /// A registered brush the node and its children are seen through, as CSS
+    /// `mask-image`: where the brush is clear, so is the node. Left out, nothing is sent.
+    #[props(default)]
+    mask: Option<compose_rust::ui::Mask>,
+    /// Moves the node's size to the size it is laid out at, while its children keep
+    /// theirs and are cut by the moving bounds. Left out, a change of size is at once.
+    #[props(default)]
+    size_motion: Option<compose_rust::ui::SizeMotion>,
+    #[props(default)] aspect_ratio: Option<f32>,
+    #[props(default)] match_height_constraints_first: bool,
+    #[props(default)] min_touch_target: Option<f32>,
+    #[props(default)] overlay: Option<Paint>,
+    #[props(default)] sticky: bool,
+    #[props(default)] unbounded_width: bool,
     #[props(default)] semantics: Option<Semantics>,
     #[props(into, default)] accessible_name: Option<String>,
+    #[props(into, default)] descendant_key: Option<String>,
+    #[props(into, default)] active_descendant: Option<String>,
     #[props(default)] border_width: Option<f32>,
     #[props(default)] border_color: Option<Paint>,
     #[props(default)] elevation: Option<f32>,
@@ -2714,10 +5663,22 @@ pub fn Checkbox(
 ) -> Element {
     rsx! {
         checkbox {
+            indeterminate: indeterminate.then_some(true),
             container_color: opt_paint(container_color),
             check_color: opt_paint(check_color),
+            outline_color: opt_paint(outline_color),
+            outline_width: opt_dp(outline_width),
+            mixed_fill: mixed_fill.filter(|filled| !*filled),
+            mixed_bar: mixed_bar.map(|(thickness, inset, radius)| {
+                let mut bytes = Vec::with_capacity(12);
+                for value in [thickness, inset, radius] {
+                    bytes.extend_from_slice(&value.to_bits().to_le_bytes());
+                }
+                AttributeValue::any_value(crate::renderer::PropertyBytes(bytes))
+            }),
             control_size: size.map(|side| AttributeValue::any_value((side, side))),
-            weight: opt_dp(weight),
+            weight: opt_dp(weight.filter(|_| weight_fill)),
+            weight_unfilled: opt_dp(weight.filter(|_| !weight_fill)),
             width: opt_dp(width),
             height: opt_dp(height),
             padding: opt_dp(padding),
@@ -2726,8 +5687,19 @@ pub fn Checkbox(
             shape_role: opt_role(shape_role),
             corner_radius: opt_dp(corner_radius),
             corner_curve: opt_dp(corner_curve),
+            size_in: size_in.map(SizeIn::attribute),
+            backdrop: backdrop.map(Backdrop::attribute),
+            mask: mask.map(AttributeValue::any_value),
+            size_motion: size_motion.map(AttributeValue::any_value),
+            aspect_ratio: aspect_ratio_attr(aspect_ratio, match_height_constraints_first),
+            min_touch_target: opt_dp(min_touch_target),
+            overlay: opt_paint(overlay),
+            sticky: sticky.then_some(true),
+            unbounded_width: unbounded_width.then_some(true),
             semantics: semantics.map(Semantics::attribute),
             accessible_name,
+            descendant_key,
+            active_descendant,
             border_width: opt_dp(border_width),
             border_color: opt_paint(border_color),
             elevation: opt_dp(elevation),
@@ -2760,6 +5732,10 @@ pub fn RadioButton(
     #[props(default)]
     size: Option<f32>,
     #[props(default)] weight: Option<f32>,
+    /// With `false`, `weight` takes up to its share of the room left without stretching a
+    /// shorter child to fill it, as Compose's `weight(w, fill = false)`.
+    #[props(default = true)]
+    weight_fill: bool,
     #[props(default)] width: Option<f32>,
     #[props(default)] height: Option<f32>,
     #[props(default)] padding: Option<f32>,
@@ -2768,8 +5744,29 @@ pub fn RadioButton(
     #[props(default)] shape_role: Option<ShapeRole>,
     #[props(default)] corner_radius: Option<f32>,
     #[props(default)] corner_curve: Option<f32>,
+    #[props(default)] size_in: Option<SizeIn>,
+    /// What the application drew behind the node, blurred, desaturated and tinted
+    /// inside its outline. Left out, nothing is sent.
+    #[props(default)]
+    backdrop: Option<Backdrop>,
+    /// A registered brush the node and its children are seen through, as CSS
+    /// `mask-image`: where the brush is clear, so is the node. Left out, nothing is sent.
+    #[props(default)]
+    mask: Option<compose_rust::ui::Mask>,
+    /// Moves the node's size to the size it is laid out at, while its children keep
+    /// theirs and are cut by the moving bounds. Left out, a change of size is at once.
+    #[props(default)]
+    size_motion: Option<compose_rust::ui::SizeMotion>,
+    #[props(default)] aspect_ratio: Option<f32>,
+    #[props(default)] match_height_constraints_first: bool,
+    #[props(default)] min_touch_target: Option<f32>,
+    #[props(default)] overlay: Option<Paint>,
+    #[props(default)] sticky: bool,
+    #[props(default)] unbounded_width: bool,
     #[props(default)] semantics: Option<Semantics>,
     #[props(into, default)] accessible_name: Option<String>,
+    #[props(into, default)] descendant_key: Option<String>,
+    #[props(into, default)] active_descendant: Option<String>,
     #[props(default)] border_width: Option<f32>,
     #[props(default)] border_color: Option<Paint>,
     #[props(default)] elevation: Option<f32>,
@@ -2784,7 +5781,8 @@ pub fn RadioButton(
             container_color: opt_paint(ring_color),
             check_color: opt_paint(dot_color),
             control_size: size.map(|side| AttributeValue::any_value((side, side))),
-            weight: opt_dp(weight),
+            weight: opt_dp(weight.filter(|_| weight_fill)),
+            weight_unfilled: opt_dp(weight.filter(|_| !weight_fill)),
             width: opt_dp(width),
             height: opt_dp(height),
             padding: opt_dp(padding),
@@ -2793,8 +5791,19 @@ pub fn RadioButton(
             shape_role: opt_role(shape_role),
             corner_radius: opt_dp(corner_radius),
             corner_curve: opt_dp(corner_curve),
+            size_in: size_in.map(SizeIn::attribute),
+            backdrop: backdrop.map(Backdrop::attribute),
+            mask: mask.map(AttributeValue::any_value),
+            size_motion: size_motion.map(AttributeValue::any_value),
+            aspect_ratio: aspect_ratio_attr(aspect_ratio, match_height_constraints_first),
+            min_touch_target: opt_dp(min_touch_target),
+            overlay: opt_paint(overlay),
+            sticky: sticky.then_some(true),
+            unbounded_width: unbounded_width.then_some(true),
             semantics: semantics.map(Semantics::attribute),
             accessible_name,
+            descendant_key,
+            active_descendant,
             border_width: opt_dp(border_width),
             border_color: opt_paint(border_color),
             elevation: opt_dp(elevation),
@@ -2818,11 +5827,23 @@ pub fn Switch(
     /// The thumb that travels along the track. Left out, the design system's.
     #[props(default)]
     thumb_color: Option<Paint>,
+    /// How high the thumb is lifted, in dp: a soft shadow under it that travels with it.
+    /// Left out, the design system's; 0 is no shadow.
+    #[props(default)]
+    thumb_elevation: Option<f32>,
+    /// A line around the track in both states: its width in dp and its paint. Left out,
+    /// the design system's; a width of 0 is none.
+    #[props(default)]
+    track_border: Option<(f32, Paint)>,
     /// The track's width and height in dp; the thumb scales with the height. Left out, the
     /// design system's.
     #[props(default)]
     size: Option<(f32, f32)>,
     #[props(default)] weight: Option<f32>,
+    /// With `false`, `weight` takes up to its share of the room left without stretching a
+    /// shorter child to fill it, as Compose's `weight(w, fill = false)`.
+    #[props(default = true)]
+    weight_fill: bool,
     #[props(default)] width: Option<f32>,
     #[props(default)] height: Option<f32>,
     #[props(default)] padding: Option<f32>,
@@ -2831,8 +5852,29 @@ pub fn Switch(
     #[props(default)] shape_role: Option<ShapeRole>,
     #[props(default)] corner_radius: Option<f32>,
     #[props(default)] corner_curve: Option<f32>,
+    #[props(default)] size_in: Option<SizeIn>,
+    /// What the application drew behind the node, blurred, desaturated and tinted
+    /// inside its outline. Left out, nothing is sent.
+    #[props(default)]
+    backdrop: Option<Backdrop>,
+    /// A registered brush the node and its children are seen through, as CSS
+    /// `mask-image`: where the brush is clear, so is the node. Left out, nothing is sent.
+    #[props(default)]
+    mask: Option<compose_rust::ui::Mask>,
+    /// Moves the node's size to the size it is laid out at, while its children keep
+    /// theirs and are cut by the moving bounds. Left out, a change of size is at once.
+    #[props(default)]
+    size_motion: Option<compose_rust::ui::SizeMotion>,
+    #[props(default)] aspect_ratio: Option<f32>,
+    #[props(default)] match_height_constraints_first: bool,
+    #[props(default)] min_touch_target: Option<f32>,
+    #[props(default)] overlay: Option<Paint>,
+    #[props(default)] sticky: bool,
+    #[props(default)] unbounded_width: bool,
     #[props(default)] semantics: Option<Semantics>,
     #[props(into, default)] accessible_name: Option<String>,
+    #[props(into, default)] descendant_key: Option<String>,
+    #[props(into, default)] active_descendant: Option<String>,
     #[props(default)] border_width: Option<f32>,
     #[props(default)] border_color: Option<Paint>,
     #[props(default)] elevation: Option<f32>,
@@ -2846,8 +5888,11 @@ pub fn Switch(
         switch {
             track_color: opt_paint(track_color),
             thumb_color: opt_paint(thumb_color),
+            thumb_elevation: opt_dp(thumb_elevation),
+            track_border: track_border.map(AttributeValue::any_value),
             control_size: size.map(AttributeValue::any_value),
-            weight: opt_dp(weight),
+            weight: opt_dp(weight.filter(|_| weight_fill)),
+            weight_unfilled: opt_dp(weight.filter(|_| !weight_fill)),
             width: opt_dp(width),
             height: opt_dp(height),
             padding: opt_dp(padding),
@@ -2856,8 +5901,19 @@ pub fn Switch(
             shape_role: opt_role(shape_role),
             corner_radius: opt_dp(corner_radius),
             corner_curve: opt_dp(corner_curve),
+            size_in: size_in.map(SizeIn::attribute),
+            backdrop: backdrop.map(Backdrop::attribute),
+            mask: mask.map(AttributeValue::any_value),
+            size_motion: size_motion.map(AttributeValue::any_value),
+            aspect_ratio: aspect_ratio_attr(aspect_ratio, match_height_constraints_first),
+            min_touch_target: opt_dp(min_touch_target),
+            overlay: opt_paint(overlay),
+            sticky: sticky.then_some(true),
+            unbounded_width: unbounded_width.then_some(true),
             semantics: semantics.map(Semantics::attribute),
             accessible_name,
+            descendant_key,
+            active_descendant,
             border_width: opt_dp(border_width),
             border_color: opt_paint(border_color),
             elevation: opt_dp(elevation),
@@ -2892,6 +5948,10 @@ pub fn Slider(
     #[props(default)]
     thumb_size: Option<f32>,
     #[props(default)] weight: Option<f32>,
+    /// With `false`, `weight` takes up to its share of the room left without stretching a
+    /// shorter child to fill it, as Compose's `weight(w, fill = false)`.
+    #[props(default = true)]
+    weight_fill: bool,
     #[props(default)] width: Option<f32>,
     #[props(default)] height: Option<f32>,
     #[props(default)] padding: Option<f32>,
@@ -2907,8 +5967,29 @@ pub fn Slider(
     #[props(default)] shape_role: Option<ShapeRole>,
     #[props(default)] corner_radius: Option<f32>,
     #[props(default)] corner_curve: Option<f32>,
+    #[props(default)] size_in: Option<SizeIn>,
+    /// What the application drew behind the node, blurred, desaturated and tinted
+    /// inside its outline. Left out, nothing is sent.
+    #[props(default)]
+    backdrop: Option<Backdrop>,
+    /// A registered brush the node and its children are seen through, as CSS
+    /// `mask-image`: where the brush is clear, so is the node. Left out, nothing is sent.
+    #[props(default)]
+    mask: Option<compose_rust::ui::Mask>,
+    /// Moves the node's size to the size it is laid out at, while its children keep
+    /// theirs and are cut by the moving bounds. Left out, a change of size is at once.
+    #[props(default)]
+    size_motion: Option<compose_rust::ui::SizeMotion>,
+    #[props(default)] aspect_ratio: Option<f32>,
+    #[props(default)] match_height_constraints_first: bool,
+    #[props(default)] min_touch_target: Option<f32>,
+    #[props(default)] overlay: Option<Paint>,
+    #[props(default)] sticky: bool,
+    #[props(default)] unbounded_width: bool,
     #[props(default)] semantics: Option<Semantics>,
     #[props(into, default)] accessible_name: Option<String>,
+    #[props(into, default)] descendant_key: Option<String>,
+    #[props(into, default)] active_descendant: Option<String>,
     #[props(default)] border_width: Option<f32>,
     #[props(default)] border_color: Option<Paint>,
     #[props(default)] elevation: Option<f32>,
@@ -2927,7 +6008,8 @@ pub fn Slider(
             thumb_color: opt_paint(thumb_color),
             active_track_color: opt_paint(active_track_color),
             thumb_size: opt_dp(thumb_size),
-            weight: opt_dp(weight),
+            weight: opt_dp(weight.filter(|_| weight_fill)),
+            weight_unfilled: opt_dp(weight.filter(|_| !weight_fill)),
             width: opt_dp(width),
             height: opt_dp(height),
             padding: opt_dp(padding),
@@ -2937,8 +6019,19 @@ pub fn Slider(
             shape_role: opt_role(shape_role),
             corner_radius: opt_dp(corner_radius),
             corner_curve: opt_dp(corner_curve),
+            size_in: size_in.map(SizeIn::attribute),
+            backdrop: backdrop.map(Backdrop::attribute),
+            mask: mask.map(AttributeValue::any_value),
+            size_motion: size_motion.map(AttributeValue::any_value),
+            aspect_ratio: aspect_ratio_attr(aspect_ratio, match_height_constraints_first),
+            min_touch_target: opt_dp(min_touch_target),
+            overlay: opt_paint(overlay),
+            sticky: sticky.then_some(true),
+            unbounded_width: unbounded_width.then_some(true),
             semantics: semantics.map(Semantics::attribute),
             accessible_name,
+            descendant_key,
+            active_descendant,
             border_width: opt_dp(border_width),
             border_color: opt_paint(border_color),
             elevation: opt_dp(elevation),
@@ -2962,6 +6055,10 @@ pub fn Slider(
 #[component]
 pub fn ProgressIndicator(
     #[props(default)] weight: Option<f32>,
+    /// With `false`, `weight` takes up to its share of the room left without stretching a
+    /// shorter child to fill it, as Compose's `weight(w, fill = false)`.
+    #[props(default = true)]
+    weight_fill: bool,
     #[props(default)] width: Option<f32>,
     #[props(default)] height: Option<f32>,
     #[props(default)] padding: Option<f32>,
@@ -2970,8 +6067,29 @@ pub fn ProgressIndicator(
     #[props(default)] shape_role: Option<ShapeRole>,
     #[props(default)] corner_radius: Option<f32>,
     #[props(default)] corner_curve: Option<f32>,
+    #[props(default)] size_in: Option<SizeIn>,
+    /// What the application drew behind the node, blurred, desaturated and tinted
+    /// inside its outline. Left out, nothing is sent.
+    #[props(default)]
+    backdrop: Option<Backdrop>,
+    /// A registered brush the node and its children are seen through, as CSS
+    /// `mask-image`: where the brush is clear, so is the node. Left out, nothing is sent.
+    #[props(default)]
+    mask: Option<compose_rust::ui::Mask>,
+    /// Moves the node's size to the size it is laid out at, while its children keep
+    /// theirs and are cut by the moving bounds. Left out, a change of size is at once.
+    #[props(default)]
+    size_motion: Option<compose_rust::ui::SizeMotion>,
+    #[props(default)] aspect_ratio: Option<f32>,
+    #[props(default)] match_height_constraints_first: bool,
+    #[props(default)] min_touch_target: Option<f32>,
+    #[props(default)] overlay: Option<Paint>,
+    #[props(default)] sticky: bool,
+    #[props(default)] unbounded_width: bool,
     #[props(default)] semantics: Option<Semantics>,
     #[props(into, default)] accessible_name: Option<String>,
+    #[props(into, default)] descendant_key: Option<String>,
+    #[props(into, default)] active_descendant: Option<String>,
     #[props(default)] border_width: Option<f32>,
     #[props(default)] border_color: Option<Paint>,
     #[props(default)] elevation: Option<f32>,
@@ -2983,7 +6101,8 @@ pub fn ProgressIndicator(
 ) -> Element {
     rsx! {
         progressindicator {
-            weight: opt_dp(weight),
+            weight: opt_dp(weight.filter(|_| weight_fill)),
+            weight_unfilled: opt_dp(weight.filter(|_| !weight_fill)),
             width: opt_dp(width),
             height: opt_dp(height),
             padding: opt_dp(padding),
@@ -2992,8 +6111,19 @@ pub fn ProgressIndicator(
             shape_role: opt_role(shape_role),
             corner_radius: opt_dp(corner_radius),
             corner_curve: opt_dp(corner_curve),
+            size_in: size_in.map(SizeIn::attribute),
+            backdrop: backdrop.map(Backdrop::attribute),
+            mask: mask.map(AttributeValue::any_value),
+            size_motion: size_motion.map(AttributeValue::any_value),
+            aspect_ratio: aspect_ratio_attr(aspect_ratio, match_height_constraints_first),
+            min_touch_target: opt_dp(min_touch_target),
+            overlay: opt_paint(overlay),
+            sticky: sticky.then_some(true),
+            unbounded_width: unbounded_width.then_some(true),
             semantics: semantics.map(Semantics::attribute),
             accessible_name,
+            descendant_key,
+            active_descendant,
             border_width: opt_dp(border_width),
             border_color: opt_paint(border_color),
             elevation: opt_dp(elevation),
@@ -3011,6 +6141,10 @@ pub fn ProgressIndicator(
 #[component]
 pub fn Divider(
     #[props(default)] weight: Option<f32>,
+    /// With `false`, `weight` takes up to its share of the room left without stretching a
+    /// shorter child to fill it, as Compose's `weight(w, fill = false)`.
+    #[props(default = true)]
+    weight_fill: bool,
     #[props(default)] width: Option<f32>,
     #[props(default)] height: Option<f32>,
     #[props(default)] padding: Option<f32>,
@@ -3019,8 +6153,29 @@ pub fn Divider(
     #[props(default)] shape_role: Option<ShapeRole>,
     #[props(default)] corner_radius: Option<f32>,
     #[props(default)] corner_curve: Option<f32>,
+    #[props(default)] size_in: Option<SizeIn>,
+    /// What the application drew behind the node, blurred, desaturated and tinted
+    /// inside its outline. Left out, nothing is sent.
+    #[props(default)]
+    backdrop: Option<Backdrop>,
+    /// A registered brush the node and its children are seen through, as CSS
+    /// `mask-image`: where the brush is clear, so is the node. Left out, nothing is sent.
+    #[props(default)]
+    mask: Option<compose_rust::ui::Mask>,
+    /// Moves the node's size to the size it is laid out at, while its children keep
+    /// theirs and are cut by the moving bounds. Left out, a change of size is at once.
+    #[props(default)]
+    size_motion: Option<compose_rust::ui::SizeMotion>,
+    #[props(default)] aspect_ratio: Option<f32>,
+    #[props(default)] match_height_constraints_first: bool,
+    #[props(default)] min_touch_target: Option<f32>,
+    #[props(default)] overlay: Option<Paint>,
+    #[props(default)] sticky: bool,
+    #[props(default)] unbounded_width: bool,
     #[props(default)] semantics: Option<Semantics>,
     #[props(into, default)] accessible_name: Option<String>,
+    #[props(into, default)] descendant_key: Option<String>,
+    #[props(into, default)] active_descendant: Option<String>,
     #[props(default)] border_width: Option<f32>,
     #[props(default)] border_color: Option<Paint>,
     #[props(default)] elevation: Option<f32>,
@@ -3030,7 +6185,8 @@ pub fn Divider(
 ) -> Element {
     rsx! {
         divider {
-            weight: opt_dp(weight),
+            weight: opt_dp(weight.filter(|_| weight_fill)),
+            weight_unfilled: opt_dp(weight.filter(|_| !weight_fill)),
             width: opt_dp(width),
             height: opt_dp(height),
             padding: opt_dp(padding),
@@ -3039,8 +6195,19 @@ pub fn Divider(
             shape_role: opt_role(shape_role),
             corner_radius: opt_dp(corner_radius),
             corner_curve: opt_dp(corner_curve),
+            size_in: size_in.map(SizeIn::attribute),
+            backdrop: backdrop.map(Backdrop::attribute),
+            mask: mask.map(AttributeValue::any_value),
+            size_motion: size_motion.map(AttributeValue::any_value),
+            aspect_ratio: aspect_ratio_attr(aspect_ratio, match_height_constraints_first),
+            min_touch_target: opt_dp(min_touch_target),
+            overlay: opt_paint(overlay),
+            sticky: sticky.then_some(true),
+            unbounded_width: unbounded_width.then_some(true),
             semantics: semantics.map(Semantics::attribute),
             accessible_name,
+            descendant_key,
+            active_descendant,
             border_width: opt_dp(border_width),
             border_color: opt_paint(border_color),
             elevation: opt_dp(elevation),
@@ -3078,12 +6245,16 @@ fn is_on(value: f64) -> bool {
 /// selection in the Renderer and reports it by firing that destination's own `on_click`.
 #[component]
 pub fn Navigation(
-    /// What the destinations become in a compact window: the put-away sidebar, or nothing
-    /// at all so the screen reaches them its own way. Left out, or `Default`, the design
-    /// system's answer.
+    /// What the destinations become in a compact window: the put-away sidebar, a pill
+    /// floating over the bottom of the page (`Floating`), or nothing at all so the screen
+    /// reaches them its own way. Left out, or `Default`, the design system's answer.
     #[props(default)]
     compact: Option<CompactNavigation>,
     #[props(default)] weight: Option<f32>,
+    /// With `false`, `weight` takes up to its share of the room left without stretching a
+    /// shorter child to fill it, as Compose's `weight(w, fill = false)`.
+    #[props(default = true)]
+    weight_fill: bool,
     #[props(default)] width: Option<f32>,
     #[props(default)] height: Option<f32>,
     #[props(default)] padding: Option<f32>,
@@ -3092,8 +6263,29 @@ pub fn Navigation(
     #[props(default)] shape_role: Option<ShapeRole>,
     #[props(default)] corner_radius: Option<f32>,
     #[props(default)] corner_curve: Option<f32>,
+    #[props(default)] size_in: Option<SizeIn>,
+    /// What the application drew behind the node, blurred, desaturated and tinted
+    /// inside its outline. Left out, nothing is sent.
+    #[props(default)]
+    backdrop: Option<Backdrop>,
+    /// A registered brush the node and its children are seen through, as CSS
+    /// `mask-image`: where the brush is clear, so is the node. Left out, nothing is sent.
+    #[props(default)]
+    mask: Option<compose_rust::ui::Mask>,
+    /// Moves the node's size to the size it is laid out at, while its children keep
+    /// theirs and are cut by the moving bounds. Left out, a change of size is at once.
+    #[props(default)]
+    size_motion: Option<compose_rust::ui::SizeMotion>,
+    #[props(default)] aspect_ratio: Option<f32>,
+    #[props(default)] match_height_constraints_first: bool,
+    #[props(default)] min_touch_target: Option<f32>,
+    #[props(default)] overlay: Option<Paint>,
+    #[props(default)] sticky: bool,
+    #[props(default)] unbounded_width: bool,
     #[props(default)] semantics: Option<Semantics>,
     #[props(into, default)] accessible_name: Option<String>,
+    #[props(into, default)] descendant_key: Option<String>,
+    #[props(into, default)] active_descendant: Option<String>,
     #[props(default)] border_width: Option<f32>,
     #[props(default)] border_color: Option<Paint>,
     #[props(default)] elevation: Option<f32>,
@@ -3116,7 +6308,8 @@ pub fn Navigation(
             compact_navigation: compact
                 .filter(|compact| *compact != CompactNavigation::Default)
                 .map(|compact| i64::from(u16::from(compact))),
-            weight: opt_dp(weight),
+            weight: opt_dp(weight.filter(|_| weight_fill)),
+            weight_unfilled: opt_dp(weight.filter(|_| !weight_fill)),
             width: opt_dp(width),
             height: opt_dp(height),
             padding: opt_dp(padding),
@@ -3125,8 +6318,19 @@ pub fn Navigation(
             shape_role: opt_role(shape_role),
             corner_radius: opt_dp(corner_radius),
             corner_curve: opt_dp(corner_curve),
+            size_in: size_in.map(SizeIn::attribute),
+            backdrop: backdrop.map(Backdrop::attribute),
+            mask: mask.map(AttributeValue::any_value),
+            size_motion: size_motion.map(AttributeValue::any_value),
+            aspect_ratio: aspect_ratio_attr(aspect_ratio, match_height_constraints_first),
+            min_touch_target: opt_dp(min_touch_target),
+            overlay: opt_paint(overlay),
+            sticky: sticky.then_some(true),
+            unbounded_width: unbounded_width.then_some(true),
             semantics: semantics.map(Semantics::attribute),
             accessible_name,
+            descendant_key,
+            active_descendant,
             border_width: opt_dp(border_width),
             border_color: opt_paint(border_color),
             elevation: opt_dp(elevation),
@@ -3159,6 +6363,10 @@ pub fn Navigation(
 #[component]
 pub fn NavigationItem(
     #[props(default)] weight: Option<f32>,
+    /// With `false`, `weight` takes up to its share of the room left without stretching a
+    /// shorter child to fill it, as Compose's `weight(w, fill = false)`.
+    #[props(default = true)]
+    weight_fill: bool,
     #[props(default)] width: Option<f32>,
     #[props(default)] height: Option<f32>,
     #[props(default)] padding: Option<f32>,
@@ -3167,8 +6375,29 @@ pub fn NavigationItem(
     #[props(default)] shape_role: Option<ShapeRole>,
     #[props(default)] corner_radius: Option<f32>,
     #[props(default)] corner_curve: Option<f32>,
+    #[props(default)] size_in: Option<SizeIn>,
+    /// What the application drew behind the node, blurred, desaturated and tinted
+    /// inside its outline. Left out, nothing is sent.
+    #[props(default)]
+    backdrop: Option<Backdrop>,
+    /// A registered brush the node and its children are seen through, as CSS
+    /// `mask-image`: where the brush is clear, so is the node. Left out, nothing is sent.
+    #[props(default)]
+    mask: Option<compose_rust::ui::Mask>,
+    /// Moves the node's size to the size it is laid out at, while its children keep
+    /// theirs and are cut by the moving bounds. Left out, a change of size is at once.
+    #[props(default)]
+    size_motion: Option<compose_rust::ui::SizeMotion>,
+    #[props(default)] aspect_ratio: Option<f32>,
+    #[props(default)] match_height_constraints_first: bool,
+    #[props(default)] min_touch_target: Option<f32>,
+    #[props(default)] overlay: Option<Paint>,
+    #[props(default)] sticky: bool,
+    #[props(default)] unbounded_width: bool,
     #[props(default)] semantics: Option<Semantics>,
     #[props(into, default)] accessible_name: Option<String>,
+    #[props(into, default)] descendant_key: Option<String>,
+    #[props(into, default)] active_descendant: Option<String>,
     #[props(default)] border_width: Option<f32>,
     #[props(default)] border_color: Option<Paint>,
     #[props(default)] elevation: Option<f32>,
@@ -3196,7 +6425,8 @@ pub fn NavigationItem(
 ) -> Element {
     rsx! {
         navigationitem {
-            weight: opt_dp(weight),
+            weight: opt_dp(weight.filter(|_| weight_fill)),
+            weight_unfilled: opt_dp(weight.filter(|_| !weight_fill)),
             width: opt_dp(width),
             height: opt_dp(height),
             padding: opt_dp(padding),
@@ -3205,8 +6435,19 @@ pub fn NavigationItem(
             shape_role: opt_role(shape_role),
             corner_radius: opt_dp(corner_radius),
             corner_curve: opt_dp(corner_curve),
+            size_in: size_in.map(SizeIn::attribute),
+            backdrop: backdrop.map(Backdrop::attribute),
+            mask: mask.map(AttributeValue::any_value),
+            size_motion: size_motion.map(AttributeValue::any_value),
+            aspect_ratio: aspect_ratio_attr(aspect_ratio, match_height_constraints_first),
+            min_touch_target: opt_dp(min_touch_target),
+            overlay: opt_paint(overlay),
+            sticky: sticky.then_some(true),
+            unbounded_width: unbounded_width.then_some(true),
             semantics: semantics.map(Semantics::attribute),
             accessible_name,
+            descendant_key,
+            active_descendant,
             border_width: opt_dp(border_width),
             border_color: opt_paint(border_color),
             elevation: opt_dp(elevation),
@@ -3232,18 +6473,46 @@ pub fn NavigationItem(
 ///
 /// Which edge it comes from is the Renderer's decision, made from the width it measured:
 /// up from the bottom in a narrow window, in from the side in a wide one. There is no
-/// property that could ask for one of them, for the same reason there is none that can ask
-/// a date picker for a wheel.
+/// property that could ask for one edge, for the same reason there is none that can ask
+/// a date picker for a wheel. `presentation` can ask for no edge at all: a modal in the
+/// centre of the window.
 #[component]
 pub fn Sheet(
     /// The colour that dims the window behind it. Left out, the design system's.
     #[props(default)]
     scrim: Option<Paint>,
+    /// Whether the sheet enters from an edge (`SheetPresentation::Edge`) or appears in the
+    /// centre of the window (`SheetPresentation::Centered`). Left out, or `Edge`, nothing
+    /// is sent and it is an edge sheet.
+    #[props(default)]
+    presentation: Option<compose_rust::SheetPresentation>,
+    /// The widest a centred sheet grows, in dp. Left out, or 0, the design system's
+    /// (560 dp). An edge sheet takes its width from its edge and ignores it.
+    #[props(default)]
+    max_width: Option<u32>,
     /// The most of the window's height a bottom sheet may take, from 0 to 1. A value above
     /// 1 is taken as 1, and one of 0 or less as not given. Left out, the design system's.
     #[props(default)]
     max_height_fraction: Option<f32>,
+    /// Whether a bottom sheet draws its drag handle. Left out, the design system decides.
+    #[props(default)]
+    sheet_handle: Option<bool>,
+    /// The heights a bottom sheet may rest at: `SheetDetents::MEDIUM` is half the window,
+    /// `SheetDetents::LARGE` nearly all of it, and `MEDIUM | LARGE` opens at half and is
+    /// pulled up to nearly all. Which one it is at is the Renderer's and is never reported.
+    /// Left out, or `SheetDetents::NONE`, nothing is sent and the sheet has the one height
+    /// the design system gives it.
+    #[props(default)]
+    detents: compose_rust::SheetDetents,
+    /// Whether pulling a bottom sheet down closes it. Escape, the platform's back and a
+    /// press outside ask to close it either way. Left out, nothing is sent and it does.
+    #[props(default)]
+    drag_to_dismiss: Option<bool>,
     #[props(default)] weight: Option<f32>,
+    /// With `false`, `weight` takes up to its share of the room left without stretching a
+    /// shorter child to fill it, as Compose's `weight(w, fill = false)`.
+    #[props(default = true)]
+    weight_fill: bool,
     #[props(default)] width: Option<f32>,
     #[props(default)] height: Option<f32>,
     #[props(default)] padding: Option<f32>,
@@ -3252,8 +6521,29 @@ pub fn Sheet(
     #[props(default)] shape_role: Option<ShapeRole>,
     #[props(default)] corner_radius: Option<f32>,
     #[props(default)] corner_curve: Option<f32>,
+    #[props(default)] size_in: Option<SizeIn>,
+    /// What the application drew behind the node, blurred, desaturated and tinted
+    /// inside its outline. Left out, nothing is sent.
+    #[props(default)]
+    backdrop: Option<Backdrop>,
+    /// A registered brush the node and its children are seen through, as CSS
+    /// `mask-image`: where the brush is clear, so is the node. Left out, nothing is sent.
+    #[props(default)]
+    mask: Option<compose_rust::ui::Mask>,
+    /// Moves the node's size to the size it is laid out at, while its children keep
+    /// theirs and are cut by the moving bounds. Left out, a change of size is at once.
+    #[props(default)]
+    size_motion: Option<compose_rust::ui::SizeMotion>,
+    #[props(default)] aspect_ratio: Option<f32>,
+    #[props(default)] match_height_constraints_first: bool,
+    #[props(default)] min_touch_target: Option<f32>,
+    #[props(default)] overlay: Option<Paint>,
+    #[props(default)] sticky: bool,
+    #[props(default)] unbounded_width: bool,
     #[props(default)] semantics: Option<Semantics>,
     #[props(into, default)] accessible_name: Option<String>,
+    #[props(into, default)] descendant_key: Option<String>,
+    #[props(into, default)] active_descendant: Option<String>,
     #[props(default)] border_width: Option<f32>,
     #[props(default)] border_color: Option<Paint>,
     #[props(default)] elevation: Option<f32>,
@@ -3266,12 +6556,21 @@ pub fn Sheet(
     rsx! {
         sheet {
             scrim: opt_paint(scrim),
+            presentation: presentation
+                .filter(|presentation| *presentation != compose_rust::SheetPresentation::Edge)
+                .map(|presentation| i64::from(u16::from(presentation))),
+            max_width: max_width.filter(|dp| *dp > 0).map(i64::from),
             max_height_fraction: opt_dp(
                 max_height_fraction
                     .filter(|fraction| *fraction > 0.0)
                     .map(|fraction| fraction.min(1.0)),
             ),
-            weight: opt_dp(weight),
+            sheet_handle,
+            sheet_detents: (detents != compose_rust::SheetDetents::NONE)
+                .then(|| i64::from(detents.bits())),
+            sheet_drag_to_dismiss: drag_to_dismiss,
+            weight: opt_dp(weight.filter(|_| weight_fill)),
+            weight_unfilled: opt_dp(weight.filter(|_| !weight_fill)),
             width: opt_dp(width),
             height: opt_dp(height),
             padding: opt_dp(padding),
@@ -3280,8 +6579,19 @@ pub fn Sheet(
             shape_role: opt_role(shape_role),
             corner_radius: opt_dp(corner_radius),
             corner_curve: opt_dp(corner_curve),
+            size_in: size_in.map(SizeIn::attribute),
+            backdrop: backdrop.map(Backdrop::attribute),
+            mask: mask.map(AttributeValue::any_value),
+            size_motion: size_motion.map(AttributeValue::any_value),
+            aspect_ratio: aspect_ratio_attr(aspect_ratio, match_height_constraints_first),
+            min_touch_target: opt_dp(min_touch_target),
+            overlay: opt_paint(overlay),
+            sticky: sticky.then_some(true),
+            unbounded_width: unbounded_width.then_some(true),
             semantics: semantics.map(Semantics::attribute),
             accessible_name,
+            descendant_key,
+            active_descendant,
             border_width: opt_dp(border_width),
             border_color: opt_paint(border_color),
             elevation: opt_dp(elevation),
@@ -3392,6 +6702,10 @@ pub fn LazyGrid(
     #[props(default)]
     on_scroll_changed: Option<EventHandler<ScrollChange>>,
     #[props(default)] weight: Option<f32>,
+    /// With `false`, `weight` takes up to its share of the room left without stretching a
+    /// shorter child to fill it, as Compose's `weight(w, fill = false)`.
+    #[props(default = true)]
+    weight_fill: bool,
     #[props(default)] width: Option<f32>,
     #[props(default)] height: Option<f32>,
     #[props(default)] padding: Option<f32>,
@@ -3400,8 +6714,29 @@ pub fn LazyGrid(
     #[props(default)] shape_role: Option<ShapeRole>,
     #[props(default)] corner_radius: Option<f32>,
     #[props(default)] corner_curve: Option<f32>,
+    #[props(default)] size_in: Option<SizeIn>,
+    /// What the application drew behind the node, blurred, desaturated and tinted
+    /// inside its outline. Left out, nothing is sent.
+    #[props(default)]
+    backdrop: Option<Backdrop>,
+    /// A registered brush the node and its children are seen through, as CSS
+    /// `mask-image`: where the brush is clear, so is the node. Left out, nothing is sent.
+    #[props(default)]
+    mask: Option<compose_rust::ui::Mask>,
+    /// Moves the node's size to the size it is laid out at, while its children keep
+    /// theirs and are cut by the moving bounds. Left out, a change of size is at once.
+    #[props(default)]
+    size_motion: Option<compose_rust::ui::SizeMotion>,
+    #[props(default)] aspect_ratio: Option<f32>,
+    #[props(default)] match_height_constraints_first: bool,
+    #[props(default)] min_touch_target: Option<f32>,
+    #[props(default)] overlay: Option<Paint>,
+    #[props(default)] sticky: bool,
+    #[props(default)] unbounded_width: bool,
     #[props(default)] semantics: Option<Semantics>,
     #[props(into, default)] accessible_name: Option<String>,
+    #[props(into, default)] descendant_key: Option<String>,
+    #[props(into, default)] active_descendant: Option<String>,
     #[props(default)] border_width: Option<f32>,
     #[props(default)] border_color: Option<Paint>,
     #[props(default)] elevation: Option<f32>,
@@ -3416,6 +6751,15 @@ pub fn LazyGrid(
     item_count: usize,
     #[props(default)] key_of: Option<Callback<usize, String>>,
     item: Callback<usize, Element>,
+    /// The phases of the scrolls inside this node that `on_nested_scroll` hears. Left out,
+    /// or empty, the node hears none.
+    #[props(default)]
+    nested_scroll_kinds: Option<NestedScrollKinds>,
+    /// Called for each step, in the phases `nested_scroll_kinds` names, of this node's own
+    /// scroll and of every scroll inside it. Calling `consume` on the step takes that much
+    /// of it before it is applied.
+    #[props(default)]
+    on_nested_scroll: Option<EventHandler<NestedScroll>>,
 ) -> Element {
     let mut range = use_signal(|| (0_usize, 0_usize));
     let (start, count) = range();
@@ -3423,8 +6767,11 @@ pub fn LazyGrid(
     let last = first.saturating_add(count).min(item_count);
     rsx! {
         lazygrid {
+            nested_scroll_kinds: nested_scroll_kinds.map(|kinds| i64::from(kinds.bits())),
+            onnestedscroll: optional_listener(on_nested_scroll, NestedScroll::clone),
             onscrollchanged: optional_listener(on_scroll_changed, |change: &ScrollChange| *change),
-            weight: opt_dp(weight),
+            weight: opt_dp(weight.filter(|_| weight_fill)),
+            weight_unfilled: opt_dp(weight.filter(|_| !weight_fill)),
             width: opt_dp(width),
             height: opt_dp(height),
             padding: opt_dp(padding),
@@ -3433,8 +6780,19 @@ pub fn LazyGrid(
             shape_role: opt_role(shape_role),
             corner_radius: opt_dp(corner_radius),
             corner_curve: opt_dp(corner_curve),
+            size_in: size_in.map(SizeIn::attribute),
+            backdrop: backdrop.map(Backdrop::attribute),
+            mask: mask.map(AttributeValue::any_value),
+            size_motion: size_motion.map(AttributeValue::any_value),
+            aspect_ratio: aspect_ratio_attr(aspect_ratio, match_height_constraints_first),
+            min_touch_target: opt_dp(min_touch_target),
+            overlay: opt_paint(overlay),
+            sticky: sticky.then_some(true),
+            unbounded_width: unbounded_width.then_some(true),
             semantics: semantics.map(Semantics::attribute),
             accessible_name,
+            descendant_key,
+            active_descendant,
             border_width: opt_dp(border_width),
             border_color: opt_paint(border_color),
             elevation: opt_dp(elevation),
@@ -3470,6 +6828,10 @@ pub fn LazyGrid(
 #[component]
 pub fn FileDropTarget(
     #[props(default)] weight: Option<f32>,
+    /// With `false`, `weight` takes up to its share of the room left without stretching a
+    /// shorter child to fill it, as Compose's `weight(w, fill = false)`.
+    #[props(default = true)]
+    weight_fill: bool,
     #[props(default)] width: Option<f32>,
     #[props(default)] height: Option<f32>,
     #[props(default)] padding: Option<f32>,
@@ -3478,8 +6840,29 @@ pub fn FileDropTarget(
     #[props(default)] shape_role: Option<ShapeRole>,
     #[props(default)] corner_radius: Option<f32>,
     #[props(default)] corner_curve: Option<f32>,
+    #[props(default)] size_in: Option<SizeIn>,
+    /// What the application drew behind the node, blurred, desaturated and tinted
+    /// inside its outline. Left out, nothing is sent.
+    #[props(default)]
+    backdrop: Option<Backdrop>,
+    /// A registered brush the node and its children are seen through, as CSS
+    /// `mask-image`: where the brush is clear, so is the node. Left out, nothing is sent.
+    #[props(default)]
+    mask: Option<compose_rust::ui::Mask>,
+    /// Moves the node's size to the size it is laid out at, while its children keep
+    /// theirs and are cut by the moving bounds. Left out, a change of size is at once.
+    #[props(default)]
+    size_motion: Option<compose_rust::ui::SizeMotion>,
+    #[props(default)] aspect_ratio: Option<f32>,
+    #[props(default)] match_height_constraints_first: bool,
+    #[props(default)] min_touch_target: Option<f32>,
+    #[props(default)] overlay: Option<Paint>,
+    #[props(default)] sticky: bool,
+    #[props(default)] unbounded_width: bool,
     #[props(default)] semantics: Option<Semantics>,
     #[props(into, default)] accessible_name: Option<String>,
+    #[props(into, default)] descendant_key: Option<String>,
+    #[props(into, default)] active_descendant: Option<String>,
     #[props(default)] border_width: Option<f32>,
     #[props(default)] border_color: Option<Paint>,
     #[props(default)] elevation: Option<f32>,
@@ -3491,6 +6874,11 @@ pub fn FileDropTarget(
     /// does not need to know.
     #[props(default)]
     on_files_entered: EventHandler<()>,
+    /// The files that came over this node left it without being dropped here: onto
+    /// another node or empty space, out of the window, or because the drag was
+    /// cancelled. Every `on_files_entered` is followed by this or by `on_files_dropped`.
+    #[props(default)]
+    on_files_left: EventHandler<()>,
     /// Files were let go here.
     #[props(default)]
     on_files_dropped: EventHandler<FileDrop>,
@@ -3498,7 +6886,8 @@ pub fn FileDropTarget(
 ) -> Element {
     rsx! {
         filedroptarget {
-            weight: opt_dp(weight),
+            weight: opt_dp(weight.filter(|_| weight_fill)),
+            weight_unfilled: opt_dp(weight.filter(|_| !weight_fill)),
             width: opt_dp(width),
             height: opt_dp(height),
             padding: opt_dp(padding),
@@ -3507,8 +6896,19 @@ pub fn FileDropTarget(
             shape_role: opt_role(shape_role),
             corner_radius: opt_dp(corner_radius),
             corner_curve: opt_dp(corner_curve),
+            size_in: size_in.map(SizeIn::attribute),
+            backdrop: backdrop.map(Backdrop::attribute),
+            mask: mask.map(AttributeValue::any_value),
+            size_motion: size_motion.map(AttributeValue::any_value),
+            aspect_ratio: aspect_ratio_attr(aspect_ratio, match_height_constraints_first),
+            min_touch_target: opt_dp(min_touch_target),
+            overlay: opt_paint(overlay),
+            sticky: sticky.then_some(true),
+            unbounded_width: unbounded_width.then_some(true),
             semantics: semantics.map(Semantics::attribute),
             accessible_name,
+            descendant_key,
+            active_descendant,
             border_width: opt_dp(border_width),
             border_color: opt_paint(border_color),
             elevation: opt_dp(elevation),
@@ -3516,6 +6916,7 @@ pub fn FileDropTarget(
             fill_max_height,
             alignment: opt_role(alignment),
             onfilesentered: move |_: dioxus_core::Event<()>| on_files_entered.call(()),
+            onfilesleft: move |_: dioxus_core::Event<()>| on_files_left.call(()),
             onfilesdropped: move |event: dioxus_core::Event<FileDrop>| {
                 on_files_dropped.call(event.data().as_ref().clone());
             },
@@ -3541,10 +6942,26 @@ pub fn FileDropTarget(
 #[component]
 pub fn Chip(
     #[props(default)] weight: Option<f32>,
+    /// With `false`, `weight` takes up to its share of the room left without stretching a
+    /// shorter child to fill it, as Compose's `weight(w, fill = false)`.
+    #[props(default = true)]
+    weight_fill: bool,
     #[props(default)] width: Option<f32>,
     #[props(default)] height: Option<f32>,
     #[props(default)] padding: Option<f32>,
     #[props(default)] padding_role: Option<SpaceRole>,
+    /// What the application drew behind the chip, blurred, desaturated and tinted
+    /// inside its outline. Left out, nothing is sent.
+    #[props(default)]
+    backdrop: Option<Backdrop>,
+    /// A registered brush the node and its children are seen through, as CSS
+    /// `mask-image`: where the brush is clear, so is the node. Left out, nothing is sent.
+    #[props(default)]
+    mask: Option<compose_rust::ui::Mask>,
+    /// Moves the node's size to the size it is laid out at, while its children keep
+    /// theirs and are cut by the moving bounds. Left out, a change of size is at once.
+    #[props(default)]
+    size_motion: Option<compose_rust::ui::SizeMotion>,
     #[props(default)] fill_max_width: bool,
     #[props(into)] text: String,
     /// The meaning of a glyph before the label, never a picture.
@@ -3552,19 +6969,29 @@ pub fn Chip(
     icon: Option<IconRole>,
     #[props(default)] selected: bool,
     #[props(default = true)] enabled: bool,
+    /// The line height as a multiple of the font size, as CSS's unitless `line-height`.
+    /// Where both this and `line_height` are set, this one is used. Left out, nothing is
+    /// sent.
+    #[props(default)]
+    line_height_em: Option<f32>,
     #[props(default)] on_click: EventHandler<()>,
 ) -> Element {
     rsx! {
         chip {
-            weight: opt_dp(weight),
+            weight: opt_dp(weight.filter(|_| weight_fill)),
+            weight_unfilled: opt_dp(weight.filter(|_| !weight_fill)),
             width: opt_dp(width),
             height: opt_dp(height),
             padding: opt_dp(padding),
             padding_role: opt_role(padding_role),
+            backdrop: backdrop.map(Backdrop::attribute),
+            mask: mask.map(AttributeValue::any_value),
+            size_motion: size_motion.map(AttributeValue::any_value),
             fill_max_width,
             text,
             icon: opt_role(icon),
             checked: selected,
+            line_height_em: line_height_em.map(f64::from),
             enabled,
             onclick: move |_| on_click.call(()),
         }
@@ -3622,6 +7049,10 @@ pub fn FloatingAction(
 #[component]
 pub fn Badge(
     #[props(default)] weight: Option<f32>,
+    /// With `false`, `weight` takes up to its share of the room left without stretching a
+    /// shorter child to fill it, as Compose's `weight(w, fill = false)`.
+    #[props(default = true)]
+    weight_fill: bool,
     #[props(default)] width: Option<f32>,
     #[props(default)] height: Option<f32>,
     #[props(default)] padding: Option<f32>,
@@ -3630,8 +7061,29 @@ pub fn Badge(
     #[props(default)] shape_role: Option<ShapeRole>,
     #[props(default)] corner_radius: Option<f32>,
     #[props(default)] corner_curve: Option<f32>,
+    #[props(default)] size_in: Option<SizeIn>,
+    /// What the application drew behind the node, blurred, desaturated and tinted
+    /// inside its outline. Left out, nothing is sent.
+    #[props(default)]
+    backdrop: Option<Backdrop>,
+    /// A registered brush the node and its children are seen through, as CSS
+    /// `mask-image`: where the brush is clear, so is the node. Left out, nothing is sent.
+    #[props(default)]
+    mask: Option<compose_rust::ui::Mask>,
+    /// Moves the node's size to the size it is laid out at, while its children keep
+    /// theirs and are cut by the moving bounds. Left out, a change of size is at once.
+    #[props(default)]
+    size_motion: Option<compose_rust::ui::SizeMotion>,
+    #[props(default)] aspect_ratio: Option<f32>,
+    #[props(default)] match_height_constraints_first: bool,
+    #[props(default)] min_touch_target: Option<f32>,
+    #[props(default)] overlay: Option<Paint>,
+    #[props(default)] sticky: bool,
+    #[props(default)] unbounded_width: bool,
     #[props(default)] semantics: Option<Semantics>,
     #[props(into, default)] accessible_name: Option<String>,
+    #[props(into, default)] descendant_key: Option<String>,
+    #[props(into, default)] active_descendant: Option<String>,
     #[props(default)] border_width: Option<f32>,
     #[props(default)] border_color: Option<Paint>,
     #[props(default)] elevation: Option<f32>,
@@ -3651,7 +7103,8 @@ pub fn Badge(
 ) -> Element {
     rsx! {
         badge {
-            weight: opt_dp(weight),
+            weight: opt_dp(weight.filter(|_| weight_fill)),
+            weight_unfilled: opt_dp(weight.filter(|_| !weight_fill)),
             width: opt_dp(width),
             height: opt_dp(height),
             padding: opt_dp(padding),
@@ -3660,8 +7113,19 @@ pub fn Badge(
             shape_role: opt_role(shape_role),
             corner_radius: opt_dp(corner_radius),
             corner_curve: opt_dp(corner_curve),
+            size_in: size_in.map(SizeIn::attribute),
+            backdrop: backdrop.map(Backdrop::attribute),
+            mask: mask.map(AttributeValue::any_value),
+            size_motion: size_motion.map(AttributeValue::any_value),
+            aspect_ratio: aspect_ratio_attr(aspect_ratio, match_height_constraints_first),
+            min_touch_target: opt_dp(min_touch_target),
+            overlay: opt_paint(overlay),
+            sticky: sticky.then_some(true),
+            unbounded_width: unbounded_width.then_some(true),
             semantics: semantics.map(Semantics::attribute),
             accessible_name,
+            descendant_key,
+            active_descendant,
             border_width: opt_dp(border_width),
             border_color: opt_paint(border_color),
             elevation: opt_dp(elevation),
@@ -3692,6 +7156,10 @@ pub fn Badge(
 #[component]
 pub fn SelectionContainer(
     #[props(default)] weight: Option<f32>,
+    /// With `false`, `weight` takes up to its share of the room left without stretching a
+    /// shorter child to fill it, as Compose's `weight(w, fill = false)`.
+    #[props(default = true)]
+    weight_fill: bool,
     #[props(default)] width: Option<f32>,
     #[props(default)] height: Option<f32>,
     #[props(default)] padding: Option<f32>,
@@ -3700,8 +7168,29 @@ pub fn SelectionContainer(
     #[props(default)] shape_role: Option<ShapeRole>,
     #[props(default)] corner_radius: Option<f32>,
     #[props(default)] corner_curve: Option<f32>,
+    #[props(default)] size_in: Option<SizeIn>,
+    /// What the application drew behind the node, blurred, desaturated and tinted
+    /// inside its outline. Left out, nothing is sent.
+    #[props(default)]
+    backdrop: Option<Backdrop>,
+    /// A registered brush the node and its children are seen through, as CSS
+    /// `mask-image`: where the brush is clear, so is the node. Left out, nothing is sent.
+    #[props(default)]
+    mask: Option<compose_rust::ui::Mask>,
+    /// Moves the node's size to the size it is laid out at, while its children keep
+    /// theirs and are cut by the moving bounds. Left out, a change of size is at once.
+    #[props(default)]
+    size_motion: Option<compose_rust::ui::SizeMotion>,
+    #[props(default)] aspect_ratio: Option<f32>,
+    #[props(default)] match_height_constraints_first: bool,
+    #[props(default)] min_touch_target: Option<f32>,
+    #[props(default)] overlay: Option<Paint>,
+    #[props(default)] sticky: bool,
+    #[props(default)] unbounded_width: bool,
     #[props(default)] semantics: Option<Semantics>,
     #[props(into, default)] accessible_name: Option<String>,
+    #[props(into, default)] descendant_key: Option<String>,
+    #[props(into, default)] active_descendant: Option<String>,
     #[props(default)] border_width: Option<f32>,
     #[props(default)] border_color: Option<Paint>,
     #[props(default)] elevation: Option<f32>,
@@ -3723,14 +7212,64 @@ pub fn SelectionContainer(
     /// own handling.
     #[props(default)]
     on_pointer: EventHandler<PointerEvent>,
+    /// Called when a pointer enters this node. Subscribes to `PointerKinds::ENTER`.
+    #[props(default)]
+    on_pointer_enter: Option<EventHandler<PointerEvent>>,
+    /// Called when a pointer leaves this node. Subscribes to `PointerKinds::LEAVE`.
+    #[props(default)]
+    on_pointer_leave: Option<EventHandler<PointerEvent>>,
+    /// Called when a pointer moves within this node. Subscribes to `PointerKinds::MOVE`.
+    #[props(default)]
+    on_pointer_move: Option<EventHandler<PointerEvent>>,
+    /// Called on a long-press pointer down on this node. Subscribes to `PointerKinds::DOWN`.
+    #[props(default)]
+    on_long_press: Option<EventHandler<PointerEvent>>,
+    /// Called on a secondary click or context menu gesture. Subscribes to `PointerKinds::CONTEXT_MENU`.
+    #[props(default)]
+    on_context_menu: Option<EventHandler<PointerEvent>>,
+    /// Called when a pointer drag begins on this node. Subscribes to `PointerKinds::DOWN`.
+    #[props(default)]
+    on_drag_start: Option<EventHandler<PointerEvent>>,
+    /// Called as a pointer moves during a drag on this node. Subscribes to `PointerKinds::MOVE`.
+    #[props(default)]
+    on_drag_move: Option<EventHandler<PointerEvent>>,
+    /// Called when a pointer drag ends or cancels on this node. Subscribes to `PointerKinds::UP | PointerKinds::CANCEL`.
+    #[props(default)]
+    on_drag_end: Option<EventHandler<PointerEvent>>,
+    /// Called on wheel or trackpad scroll over this node. Subscribes to `PointerKinds::WHEEL`.
+    #[props(default)]
+    on_scroll: Option<EventHandler<PointerEvent>>,
+    /// The phases of the scrolls inside this node that `on_nested_scroll` hears. Left out,
+    /// or empty, the node hears none.
+    #[props(default)]
+    nested_scroll_kinds: Option<NestedScrollKinds>,
+    /// Called for each step, in the phases `nested_scroll_kinds` names, of this node's own
+    /// scroll and of every scroll inside it. Calling `consume` on the step takes that much
+    /// of it before it is applied.
+    #[props(default)]
+    on_nested_scroll: Option<EventHandler<NestedScroll>>,
 ) -> Element {
+    let pointer_gestures = PointerGestures {
+        on_pointer_enter,
+        on_pointer_leave,
+        on_pointer_move,
+        on_long_press,
+        on_context_menu,
+        on_drag_start,
+        on_drag_move,
+        on_drag_end,
+        on_scroll,
+    };
     rsx! {
         selectioncontainer {
+            nested_scroll_kinds: nested_scroll_kinds.map(|kinds| i64::from(kinds.bits())),
+            onnestedscroll: optional_listener(on_nested_scroll, NestedScroll::clone),
             cursor: opt_role(cursor),
             user_select: opt_role(user_select),
-            pointer_kinds: pointer_kinds.filter(|kinds| *kinds != PointerKinds::NONE).map(|kinds| i64::from(kinds.bits())),
-            onpointer: move |event: dioxus_core::Event<PointerEvent>| on_pointer.call((*event.data()).clone()),
-            weight: opt_dp(weight),
+            pointer_kinds: pointer_gestures.kinds(pointer_kinds),
+            onpointer: move |event: dioxus_core::Event<PointerEvent>| pointer_gestures.dispatch(on_pointer, (*event.data()).clone()),
+            weight: opt_dp(weight.filter(|_| weight_fill)),
+            weight_unfilled: opt_dp(weight.filter(|_| !weight_fill)),
             width: opt_dp(width),
             height: opt_dp(height),
             padding: opt_dp(padding),
@@ -3739,8 +7278,19 @@ pub fn SelectionContainer(
             shape_role: opt_role(shape_role),
             corner_radius: opt_dp(corner_radius),
             corner_curve: opt_dp(corner_curve),
+            size_in: size_in.map(SizeIn::attribute),
+            backdrop: backdrop.map(Backdrop::attribute),
+            mask: mask.map(AttributeValue::any_value),
+            size_motion: size_motion.map(AttributeValue::any_value),
+            aspect_ratio: aspect_ratio_attr(aspect_ratio, match_height_constraints_first),
+            min_touch_target: opt_dp(min_touch_target),
+            overlay: opt_paint(overlay),
+            sticky: sticky.then_some(true),
+            unbounded_width: unbounded_width.then_some(true),
             semantics: semantics.map(Semantics::attribute),
             accessible_name,
+            descendant_key,
+            active_descendant,
             border_width: opt_dp(border_width),
             border_color: opt_paint(border_color),
             elevation: opt_dp(elevation),
@@ -3786,6 +7336,10 @@ pub fn SelectionContainer(
 #[component]
 pub fn SplitPane(
     #[props(default)] weight: Option<f32>,
+    /// With `false`, `weight` takes up to its share of the room left without stretching a
+    /// shorter child to fill it, as Compose's `weight(w, fill = false)`.
+    #[props(default = true)]
+    weight_fill: bool,
     #[props(default)] width: Option<f32>,
     #[props(default)] height: Option<f32>,
     #[props(default)] padding: Option<f32>,
@@ -3794,8 +7348,29 @@ pub fn SplitPane(
     #[props(default)] shape_role: Option<ShapeRole>,
     #[props(default)] corner_radius: Option<f32>,
     #[props(default)] corner_curve: Option<f32>,
+    #[props(default)] size_in: Option<SizeIn>,
+    /// What the application drew behind the node, blurred, desaturated and tinted
+    /// inside its outline. Left out, nothing is sent.
+    #[props(default)]
+    backdrop: Option<Backdrop>,
+    /// A registered brush the node and its children are seen through, as CSS
+    /// `mask-image`: where the brush is clear, so is the node. Left out, nothing is sent.
+    #[props(default)]
+    mask: Option<compose_rust::ui::Mask>,
+    /// Moves the node's size to the size it is laid out at, while its children keep
+    /// theirs and are cut by the moving bounds. Left out, a change of size is at once.
+    #[props(default)]
+    size_motion: Option<compose_rust::ui::SizeMotion>,
+    #[props(default)] aspect_ratio: Option<f32>,
+    #[props(default)] match_height_constraints_first: bool,
+    #[props(default)] min_touch_target: Option<f32>,
+    #[props(default)] overlay: Option<Paint>,
+    #[props(default)] sticky: bool,
+    #[props(default)] unbounded_width: bool,
     #[props(default)] semantics: Option<Semantics>,
     #[props(into, default)] accessible_name: Option<String>,
+    #[props(into, default)] descendant_key: Option<String>,
+    #[props(into, default)] active_descendant: Option<String>,
     #[props(default)] border_width: Option<f32>,
     #[props(default)] border_color: Option<Paint>,
     #[props(default)] elevation: Option<f32>,
@@ -3834,7 +7409,8 @@ pub fn SplitPane(
 ) -> Element {
     rsx! {
         splitpane {
-            weight: opt_dp(weight),
+            weight: opt_dp(weight.filter(|_| weight_fill)),
+            weight_unfilled: opt_dp(weight.filter(|_| !weight_fill)),
             width: opt_dp(width),
             height: opt_dp(height),
             padding: opt_dp(padding),
@@ -3843,8 +7419,19 @@ pub fn SplitPane(
             shape_role: opt_role(shape_role),
             corner_radius: opt_dp(corner_radius),
             corner_curve: opt_dp(corner_curve),
+            size_in: size_in.map(SizeIn::attribute),
+            backdrop: backdrop.map(Backdrop::attribute),
+            mask: mask.map(AttributeValue::any_value),
+            size_motion: size_motion.map(AttributeValue::any_value),
+            aspect_ratio: aspect_ratio_attr(aspect_ratio, match_height_constraints_first),
+            min_touch_target: opt_dp(min_touch_target),
+            overlay: opt_paint(overlay),
+            sticky: sticky.then_some(true),
+            unbounded_width: unbounded_width.then_some(true),
             semantics: semantics.map(Semantics::attribute),
             accessible_name,
+            descendant_key,
+            active_descendant,
             border_width: opt_dp(border_width),
             border_color: opt_paint(border_color),
             elevation: opt_dp(elevation),
@@ -3911,6 +7498,14 @@ pub fn CodeEditor(
     /// The space between the gutter and the text, in dp.
     #[props(default)]
     text_inset: Option<f32>,
+    /// The width of the fold column, in dp, while folds or fixed gutter columns are shown.
+    /// Left out, the column is one row wide.
+    #[props(default)]
+    fold_column_width: Option<f32>,
+    /// Whether Tab inserts spaces to the next tab stop (`true`) or a tab character
+    /// (`false`). Left out, it inserts spaces.
+    #[props(default)]
+    insert_spaces: Option<bool>,
     /// The colours of the editor's own parts. A part not named keeps the design system's.
     #[props(default)]
     colors: compose_rust::code::CodeEditorColors,
@@ -3960,6 +7555,19 @@ pub fn CodeEditor(
     /// broken and nothing is sent.
     #[props(default)]
     word_wrap: Option<compose_rust::code::WordWrap>,
+    /// Room above the first line and below the last, in dp, as `(top, bottom)`. It lies
+    /// inside the scrolled content, so it scrolls away with the text, while the gutter and
+    /// its divider still fill the view. Left out, or both 0, nothing is sent.
+    #[props(default)]
+    content_padding_dp: Option<(f32, f32)>,
+    /// Room above the first line alone, in dp: `content_padding_dp` with no room below.
+    /// `content_padding_dp` takes its place when both are given.
+    #[props(default)]
+    content_padding_top_dp: Option<f32>,
+    /// Keeps the fold column and the change bar column in the gutter whether or not the
+    /// file has folds or changes, so the text starts at the same place in every file.
+    #[props(default)]
+    fixed_gutter_columns: bool,
     /// Called once for every grouped edit asked of the handle with
     /// [`crate::CodeEditorHandle::edit_group`], with whether it went in whole or why it
     /// stayed out. Left out, the Renderer is not asked to report it.
@@ -3984,7 +7592,16 @@ pub fn CodeEditor(
     /// list. An empty list sends nothing.
     #[props(default)]
     font: compose_rust::fonts::FontRefs,
+    /// The OpenType features the editor's text asks its font for, such as `liga` 0 and
+    /// `calt` 0 to draw `->` as two glyphs. The line numbers keep the design system's.
+    /// Left out, or empty, nothing is sent.
+    #[props(into, default)]
+    font_feature_settings: FontFeatures,
     #[props(default)] weight: Option<f32>,
+    /// With `false`, `weight` takes up to its share of the room left without stretching a
+    /// shorter child to fill it, as Compose's `weight(w, fill = false)`.
+    #[props(default = true)]
+    weight_fill: bool,
     #[props(default)] width: Option<f32>,
     #[props(default)] height: Option<f32>,
     #[props(default)] padding: Option<f32>,
@@ -3993,8 +7610,29 @@ pub fn CodeEditor(
     #[props(default)] shape_role: Option<ShapeRole>,
     #[props(default)] corner_radius: Option<f32>,
     #[props(default)] corner_curve: Option<f32>,
+    #[props(default)] size_in: Option<SizeIn>,
+    /// What the application drew behind the node, blurred, desaturated and tinted
+    /// inside its outline. Left out, nothing is sent.
+    #[props(default)]
+    backdrop: Option<Backdrop>,
+    /// A registered brush the node and its children are seen through, as CSS
+    /// `mask-image`: where the brush is clear, so is the node. Left out, nothing is sent.
+    #[props(default)]
+    mask: Option<compose_rust::ui::Mask>,
+    /// Moves the node's size to the size it is laid out at, while its children keep
+    /// theirs and are cut by the moving bounds. Left out, a change of size is at once.
+    #[props(default)]
+    size_motion: Option<compose_rust::ui::SizeMotion>,
+    #[props(default)] aspect_ratio: Option<f32>,
+    #[props(default)] match_height_constraints_first: bool,
+    #[props(default)] min_touch_target: Option<f32>,
+    #[props(default)] overlay: Option<Paint>,
+    #[props(default)] sticky: bool,
+    #[props(default)] unbounded_width: bool,
     #[props(default)] semantics: Option<Semantics>,
     #[props(into, default)] accessible_name: Option<String>,
+    #[props(into, default)] descendant_key: Option<String>,
+    #[props(into, default)] active_descendant: Option<String>,
     #[props(default)] border_width: Option<f32>,
     #[props(default)] border_color: Option<Paint>,
     #[props(default)] elevation: Option<f32>,
@@ -4052,14 +7690,27 @@ pub fn CodeEditor(
     /// An input method started (true) or ended (false) a composition.
     #[props(default)]
     on_composition_change: EventHandler<bool>,
+    /// The phases of the scrolls inside this node that `on_nested_scroll` hears. Left out,
+    /// or empty, the node hears none.
+    #[props(default)]
+    nested_scroll_kinds: Option<NestedScrollKinds>,
+    /// Called for each step, in the phases `nested_scroll_kinds` names, of this node's own
+    /// scroll and of every scroll inside it. Calling `consume` on the step takes that much
+    /// of it before it is applied.
+    #[props(default)]
+    on_nested_scroll: Option<EventHandler<NestedScroll>>,
 ) -> Element {
     rsx! {
         codeeditor {
+            nested_scroll_kinds: nested_scroll_kinds.map(|kinds| i64::from(kinds.bits())),
+            onnestedscroll: optional_listener(on_nested_scroll, NestedScroll::clone),
             onscrollchanged: optional_listener(on_scroll_changed, |change: &ScrollChange| *change),
             line_numbers,
             gutter_min_width_dp: opt_dp(gutter_min_width),
             gutter_padding_dp: opt_dp(gutter_padding),
             text_inset_dp: opt_dp(text_inset),
+            fold_column_width_dp: opt_dp(fold_column_width),
+            insert_spaces,
             code_editor_colors: (!colors.is_empty()).then(|| AttributeValue::any_value(colors)),
             oncodemetrics: optional_listener(on_code_metrics, |metrics: &compose_rust::code::CodeMetrics| *metrics),
             oncodescrolled: optional_listener(on_code_scrolled, |scroll: &compose_rust::code::CodeScroll| *scroll),
@@ -4070,13 +7721,21 @@ pub fn CodeEditor(
             minimap: opt_role(minimap),
             view_zones: (!view_zones.is_empty()).then(|| AttributeValue::any_value(view_zones)),
             word_wrap: word_wrap.map(compose_rust::code::WordWrap::to_value),
+            content_padding_dp: content_padding_dp
+                .or(content_padding_top_dp.map(|top| (top, 0.0)))
+                .map(|(top, bottom)| compose_rust::code::ContentPadding::new(top, bottom))
+                .filter(|padding| !padding.is_empty())
+                .map(AttributeValue::any_value),
+            fixed_gutter_columns: fixed_gutter_columns.then_some(true),
             oneditgroupresult: optional_listener(on_edit_group_result, |result: &compose_rust::code::EditGroupResult| *result),
             onselectionschange: optional_listener(on_selections_change, |change: &compose_rust::code::SelectionsChange| change.clone()),
             type_role: opt_role(type_role),
             font_size: opt_dp(font_size),
             line_height: opt_dp(line_height),
             font: (!font.is_empty()).then(|| AttributeValue::any_value(font)),
-            weight: opt_dp(weight),
+            font_feature_settings: font_feature_settings.attribute(),
+            weight: opt_dp(weight.filter(|_| weight_fill)),
+            weight_unfilled: opt_dp(weight.filter(|_| !weight_fill)),
             width: opt_dp(width),
             height: opt_dp(height),
             padding: opt_dp(padding),
@@ -4085,8 +7744,19 @@ pub fn CodeEditor(
             shape_role: opt_role(shape_role),
             corner_radius: opt_dp(corner_radius),
             corner_curve: opt_dp(corner_curve),
+            size_in: size_in.map(SizeIn::attribute),
+            backdrop: backdrop.map(Backdrop::attribute),
+            mask: mask.map(AttributeValue::any_value),
+            size_motion: size_motion.map(AttributeValue::any_value),
+            aspect_ratio: aspect_ratio_attr(aspect_ratio, match_height_constraints_first),
+            min_touch_target: opt_dp(min_touch_target),
+            overlay: opt_paint(overlay),
+            sticky: sticky.then_some(true),
+            unbounded_width: unbounded_width.then_some(true),
             semantics: semantics.map(Semantics::attribute),
             accessible_name,
+            descendant_key,
+            active_descendant,
             border_width: opt_dp(border_width),
             border_color: opt_paint(border_color),
             elevation: opt_dp(elevation),
@@ -4237,6 +7907,10 @@ pub fn Table(
     #[props(default)]
     source: u64,
     #[props(default)] weight: Option<f32>,
+    /// With `false`, `weight` takes up to its share of the room left without stretching a
+    /// shorter child to fill it, as Compose's `weight(w, fill = false)`.
+    #[props(default = true)]
+    weight_fill: bool,
     #[props(default)] fill_max_width: bool,
     #[props(default)] fill_max_height: bool,
 ) -> Element {
@@ -4305,6 +7979,7 @@ pub fn Table(
     rsx! {
         Column {
             weight,
+            weight_fill,
             fill_max_width,
             fill_max_height,
             if sticky_header {

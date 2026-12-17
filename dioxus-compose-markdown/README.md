@@ -106,16 +106,19 @@ languages of it is a large binary.
 
 1. **A reference definition after its use.** The proposal was taken: the link is plain
    text while streaming and the block is built again once, at `finish()`.
-2. **What counts as the open block.** A top-level block. A long list or table is one
-   block until something follows it.
+2. **What counts as the open block.** A top-level block, and inside a list or a table, the
+   last item or row: finished items and rows freeze, so a delta on item 300 of a list or
+   row 500 of a table costs what it costs on item or row 2 (owner, 2026-11-23).
 3. **Who owns the fold state.** The Host, in a `Signal<BTreeSet<usize>>` of code block
    positions that the application may own (`Markdown { expanded }`) so it survives a lazy
    list's window. Without one the document keeps its own.
-4. **The web.** No highlighting there, keeping the rule that highlighting never runs on
-   the UI thread without an exception.
+4. **The web.** A browser build has no worker thread, so the highlighter runs inline on
+   the UI thread there, with the same bounded cache. That is an exception to the rule that
+   highlighting never runs on the UI thread, and it is still waiting on the owner's answer.
 5. **Table columns.** Each cell takes an equal share of the row (`weight`), as proposed.
-6. **Headings for assistive technology.** Not addressed here: there is no semantics
-   property in the schema to carry a heading level, and adding one is a schema change.
+6. **Headings for assistive technology.** Every heading carries
+   `Semantics::new(SemanticsRole::Heading)`, so a screen reader announces it as a heading
+   (owner, 2026-11-23).
 7. **Bare addresses.** pulldown-cmark does not link `https://...` written without angle
    brackets, so this crate does, the way GitHub does: `http://` and `https://` only, never
    inside code or an existing link, never right after `](` (which is a link still being
