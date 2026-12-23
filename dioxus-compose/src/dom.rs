@@ -68,6 +68,7 @@ pub use pointer::{
     AppRegion, Cursor, PointerInput, PointerKind, PointerSubscription, PointerType, UserSelect,
     WheelMode,
 };
+pub(crate) use pointer::PressFocus;
 pub use scroll::ScrollPosition;
 pub(crate) use scroll::ScrollRequest;
 pub(crate) use semantics::NodeSemantics;
@@ -1965,6 +1966,7 @@ impl HtmlDom {
     /// `get_scroll_size`, and sends `scroll` to the element's own handler. Like a
     /// browser's `scroll` on an element, it does not bubble.
     pub fn scroll_changed(&mut self, node: NodeId, position: ScrollPosition) {
+        self.pointer.forget_touch();
         let previous = self.scrolls.borrow_mut().reported.insert(node, position);
         if previous != Some(position)
             && self.layout_state.positions.values().any(|&pos| {
@@ -2967,6 +2969,14 @@ impl RenderedElementBacking for MountedElement {
     }
 }
 
+/// Whether an element of the kind of `node` can take the focus: one with a `tabindex` of any
+/// value, or a control. Whether it is disabled is not asked.
+fn can_take_focus(node: &blitz_dom::Node) -> bool {
+    node.attr(local("tabindex"))
+        .is_some_and(|value| value.trim().parse::<i32>().is_ok())
+        || is_focusable_control(node)
+}
+
 fn is_tab_focusable(doc: &BaseDocument, _id: NodeId, node: &blitz_dom::Node) -> bool {
     if let Some(tabindex) = node
         .attr(local("tabindex"))
@@ -2974,16 +2984,19 @@ fn is_tab_focusable(doc: &BaseDocument, _id: NodeId, node: &blitz_dom::Node) -> 
     {
         return tabindex >= 0;
     }
+    let _ = doc;
+    is_focusable_control(node)
+}
+
+/// Whether `node` is an element that takes the focus without a `tabindex`.
+fn is_focusable_control(node: &blitz_dom::Node) -> bool {
     match form::tag(node) {
         Some("input") => !node
             .attr(local("type"))
             .is_some_and(|t| t.eq_ignore_ascii_case("hidden")),
         Some("button" | "select" | "textarea") => true,
         Some("a") => node.attr(local("href")).is_some(),
-        _ => {
-            let _ = doc;
-            false
-        }
+        _ => false,
     }
 }
 

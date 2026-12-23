@@ -1006,7 +1006,7 @@ fn widget_attr_name() -> LocalName {
 }
 
 /// The token of the widget an element stands for, if it is the place of one.
-fn widget_token(node: &Node) -> Option<u32> {
+pub(crate) fn widget_token(node: &Node) -> Option<u32> {
     node.attr(widget_attr_name())?.parse().ok()
 }
 
