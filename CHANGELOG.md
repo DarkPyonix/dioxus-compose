@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+### HTML: a press moves the focus
+
+Pressing an element that can take the focus focuses it, as in a browser, whether or not it
+has a `click` or pointer handler: one with a `tabindex` of any value, a control, or a link
+with `href`, or the nearest such element around the press. A press on anything else ends the
+page's focus. `prevent_default` in `onmousedown` or `onpointerdown` keeps the focus where it
+is. A finger moves it when it is lifted, so scrolling does not raise the keyboard. Before,
+only a clickable box took the focus from a press, so a `div` with a `tabindex` and an
+`onkeydown` never heard a key after a click in it.
+
 ### HTML: blitz-dom 0.3.0-beta.7
 
 The HTML and CSS path runs on blitz-dom 0.3.0-beta.7 (with blitz-html and blitz-traits of
