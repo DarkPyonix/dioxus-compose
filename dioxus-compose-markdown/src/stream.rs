@@ -1845,6 +1845,57 @@ mod tests {
         assert_send::<MarkdownStream>();
     }
 
+    /// The most bytes any of 50 deltas has parsed again, on `open` after `prefix`.
+    fn parsed_per_delta(prefix: &str, open: &str) -> usize {
+        let mut stream = MarkdownStream::default();
+        stream.push_delta(prefix);
+        stream.push_delta(open);
+        (0..50)
+            .map(|_| {
+                crate::parse::PARSED.with(|parsed| parsed.set(0));
+                stream.push_delta("a ");
+                crate::parse::PARSED.with(std::cell::Cell::get)
+            })
+            .max()
+            .unwrap()
+    }
+
+    #[test]
+    fn fr37_a_delta_parses_only_the_open_piece_again() {
+        let words = "word ".repeat(200);
+        let paragraphs = |count: usize| "A settled paragraph.\n\n".repeat(count);
+        let items =
+            |count: usize| -> String { (0..count).map(|i| format!("- item {i}\n")).collect() };
+        let rows = |count: usize| -> String {
+            let rows: String = (0..count).map(|i| format!("| row {i} | val |\n")).collect();
+            format!("| Key | Value |\n|---|---|\n{rows}")
+        };
+        for (what, short, long, open) in [
+            ("paragraph", paragraphs(0), paragraphs(5000), words.clone()),
+            ("list item", items(1), items(299), format!("- {words}")),
+            (
+                "table row",
+                rows(1),
+                rows(499),
+                format!("| row x | {words}"),
+            ),
+        ] {
+            let (short, long) = (
+                parsed_per_delta(&short, &open),
+                parsed_per_delta(&long, &open),
+            );
+            assert!(
+                short >= open.len(),
+                "{what}: the open piece is parsed: {short}"
+            );
+            assert!(
+                long * 10 <= short * 12,
+                "{what}: a delta parses {long} bytes after a long settled part and {short} \
+                 after a short one"
+            );
+        }
+    }
+
     #[test]
     fn a_paragraph_followed_by_an_unfinished_line_is_not_frozen() {
         let mut stream = MarkdownStream::default();
