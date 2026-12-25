@@ -438,6 +438,7 @@ impl HtmlRuntime {
             &self.bridge,
             &mut self.focused,
             &mut self.renderer_focused,
+            &mut self.leaving,
             &mut self.batch,
         );
         {
