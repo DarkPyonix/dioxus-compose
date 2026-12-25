@@ -608,14 +608,13 @@ impl HtmlDom {
                 }
             }
             PointerKind::Cancel => self.pointer.touch = None,
-            PointerKind::Move => {
+            PointerKind::Move
                 if self
                     .pointer
                     .touch
-                    .is_some_and(|(pointer, from, _)| pointer == input.pointer_id && far(from))
-                {
-                    self.pointer.touch = None;
-                }
+                    .is_some_and(|(pointer, from, _)| pointer == input.pointer_id && far(from)) =>
+            {
+                self.pointer.touch = None;
             }
             _ => {}
         }
