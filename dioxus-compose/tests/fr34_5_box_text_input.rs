@@ -10,6 +10,9 @@ use dioxus_compose::html::HtmlConfig;
 use dioxus_compose::html::prelude::*;
 use dioxus_compose::protocol::{HostEvent, Mutation, PropertyValue, decode_batch};
 use dioxus_compose::schema::{EventPayload, Key as WireKey, PropertyKind};
+use dioxus_hooks::use_signal;
+use dioxus_html::Key;
+use dioxus_signals::{Signal, WritableExt};
 
 thread_local! {
     static LOG: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
@@ -33,7 +36,7 @@ fn page() -> Element {
         div { style: "width: 400px; height: 300px",
             onkeydown: move |e| log(format!("page key {}", e.key())),
             if listens() {
-                div { key: "terminal", tabindex: "0", style: "width: 200px; height: 40px",
+                div { tabindex: "0", style: "width: 200px; height: 40px",
                     onkeydown: move |e| {
                         log(format!("key {} composing={}", e.key(), e.is_composing()));
                         if e.key() == Key::Enter {
@@ -47,7 +50,7 @@ fn page() -> Element {
                     span { "ready" }
                 }
             } else {
-                div { key: "terminal", tabindex: "0", style: "width: 200px; height: 40px",
+                div { tabindex: "0", style: "width: 200px; height: 40px",
                     onkeydown: move |e| log(format!("plain key {}", e.key())),
                     span { "ready" }
                 }
