@@ -84,7 +84,10 @@ const NOTHING: (f32, f32) = (300.0, 400.0);
 
 struct App {
     host: Host,
-    first: Vec<Mutation>,
+    /// The whole-number properties the first batch set: the node, which one, and its value.
+    set: Vec<(u32, PropertyKind, i64)>,
+    /// The page's one text field.
+    field: u32,
 }
 
 impl App {
@@ -93,22 +96,38 @@ impl App {
             stylesheets: vec![SHEET.to_string()],
             ..HtmlConfig::default()
         });
-        let first = decode_batch(host.rebuild().expect("rebuild encodes")).expect("batch decodes");
+        // The records borrow the batch, which is the host's, so what the tests ask for is kept.
+        let mut set = Vec::new();
+        let mut fields = Vec::new();
+        for record in decode_batch(host.rebuild().expect("rebuild encodes")).expect("batch decodes")
+        {
+            match record {
+                Mutation::SetProp {
+                    node_id,
+                    property,
+                    value: PropertyValue::Integer(value),
+                } => set.push((node_id, property, value)),
+                Mutation::Create {
+                    node_id,
+                    widget: WidgetKind::TextField,
+                } => fields.push(node_id),
+                _ => {}
+            }
+        }
+        assert_eq!(fields.len(), 1, "the page has one field");
         take_log();
-        Self { host, first }
+        Self {
+            host,
+            set,
+            field: fields[0],
+        }
     }
 
     fn handlers(&self, property: PropertyKind) -> Vec<(u32, u64)> {
-        self.first
+        self.set
             .iter()
-            .filter_map(|record| match record {
-                Mutation::SetProp {
-                    node_id,
-                    property: given,
-                    value: PropertyValue::Integer(value),
-                } if *given == property => Some((*node_id, *value as u64)),
-                _ => None,
-            })
+            .filter(|(_, given, _)| *given == property)
+            .map(|(node, _, value)| (*node, *value as u64))
             .collect()
     }
 
@@ -161,20 +180,8 @@ impl App {
             .0
     }
 
-    fn field(&self) -> u32 {
-        self.first
-            .iter()
-            .find_map(|record| match record {
-                Mutation::Create { node_id, widget } if *widget == WidgetKind::TextField => {
-                    Some(*node_id)
-                }
-                _ => None,
-            })
-            .expect("the page has a field")
-    }
-
     fn field_handler(&self, property: PropertyKind) -> (u32, u64) {
-        let field = self.field();
+        let field = self.field;
         self.handlers(property)
             .into_iter()
             .find(|(node, _)| *node == field)
@@ -183,7 +190,7 @@ impl App {
 
     /// The boxes that take keys, in the order of the page: the terminal, then `tabindex=-1`.
     fn key_boxes(&self) -> Vec<(u32, u64)> {
-        let field = self.field();
+        let field = self.field;
         self.handlers(PropertyKind::OnKeyDown)
             .into_iter()
             .filter(|(node, _)| *node != field)
