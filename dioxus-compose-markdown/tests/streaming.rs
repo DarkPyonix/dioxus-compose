@@ -6,7 +6,7 @@ mod support;
 mod work;
 
 use dioxus_compose::WidgetKind;
-use dioxus_compose::prelude::{ReadableExt, SyncSignal, WritableExt};
+use dioxus_compose::prelude::{ReadableExt, WritableExt};
 use dioxus_compose::protocol::Mutation;
 use dioxus_compose_markdown::{MarkdownOptions, MarkdownStream, parse};
 use std::collections::HashSet;
