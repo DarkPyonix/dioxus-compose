@@ -632,6 +632,14 @@ impl PlanBridge {
             .or_else(|| self.node_id(PlanKey::Node(node)))
     }
 
+    /// Whether the renderer says when `node` gains and loses the focus, which it does for the
+    /// text fields: they take the focus from a press by themselves.
+    pub(crate) fn reports_focus(&self, node: NodeId) -> bool {
+        self.nodes
+            .get(&PlanKey::Field(node))
+            .is_some_and(|placed| matches!(placed.kind, PlanKind::TextField(_)))
+    }
+
     /// Whether the renderer node drawn for `key` is inside the one drawn for `ancestor`.
     pub(crate) fn is_inside(&self, key: PlanKey, ancestor: PlanKey) -> bool {
         let mut current = self.nodes.get(&key).and_then(|placed| placed.parent);

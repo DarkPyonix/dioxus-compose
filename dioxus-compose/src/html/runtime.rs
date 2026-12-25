@@ -50,8 +50,8 @@ use dioxus_core::{Element, ScopeId};
 use dioxus_html::{Code, Key, Location, Modifiers};
 
 use crate::dom::{
-    HtmlConfig, HtmlDom, KeyInput, PointerInput, PointerKind, PointerType, TextInputPhase,
-    WheelMode,
+    HtmlConfig, HtmlDom, KeyInput, PointerInput, PointerKind, PointerType, PressFocus,
+    TextInputPhase, WheelMode,
 };
 use crate::html::scroll::{Report, ScrollSync};
 use crate::html::{ColorScheme, NodeId, PlanKey, Rect};
@@ -170,6 +170,15 @@ pub(crate) fn titlebar_area(window: WindowSize) -> Option<Rect> {
     ))
 }
 
+/// See [`HtmlRuntime::leaving`].
+struct LeavingField {
+    field: NodeId,
+    /// The element pressed, or `None` when the press was on nothing that takes the focus.
+    to: Option<NodeId>,
+    /// Whether the renderer has been asked.
+    asked: bool,
+}
+
 /// One HTML and CSS application, running as the Host's runtime.
 pub struct HtmlRuntime {
     /// The name the page's widgets are registered under.
@@ -185,6 +194,8 @@ pub struct HtmlRuntime {
     focused: Option<NodeId>,
     /// The renderer node that last received or reported keyboard focus.
     renderer_focused: Option<u32>,
+    /// A press that is moving the focus out of a text field, until the field reports it.
+    leaving: Option<LeavingField>,
     /// The scheme the configuration names, for an application whose theme follows the
     /// system, until the renderer has reported the system's.
     configured_scheme: ColorScheme,
@@ -325,6 +336,7 @@ impl HtmlRuntime {
             ),
             focused: None,
             renderer_focused: None,
+            leaving: None,
             configured_scheme,
             configured_reduced_motion,
             dom: HtmlDom::with_config_in(app, config, window),
@@ -426,6 +438,7 @@ impl HtmlRuntime {
             &self.bridge,
             &mut self.focused,
             &mut self.renderer_focused,
+            &mut self.leaving,
             &mut self.batch,
         );
         {
@@ -576,6 +589,7 @@ impl HtmlRuntime {
             &self.bridge,
             &mut self.focused,
             &mut self.renderer_focused,
+            &mut self.leaving,
             batch,
         );
         self.deliver_host_moments();
@@ -720,6 +734,52 @@ impl HtmlRuntime {
         self.dom.blur(node);
     }
 
+    /// Moves the focus to where a press took it.
+    ///
+    /// A text field takes the focus from a press by itself and reports it, and it reports
+    /// losing it, so nothing is asked for one and leaving one waits for its report. No other
+    /// box reports either: the page moves its own focus at once and asks the renderer again
+    /// on every press, since the renderer's focus may have left the box unannounced.
+    fn move_press_focus(&mut self, press: PressFocus) {
+        self.leaving = None;
+        let from = self.dom.explicit_focused();
+        let to = match press {
+            PressFocus::Element(node) if self.bridge.reports_focus(node) => return,
+            PressFocus::Element(node) => Some(node),
+            PressFocus::Nothing => None,
+            PressFocus::Renderer => {
+                if let Some(from) = from
+                    && !self.bridge.reports_focus(from)
+                {
+                    self.dom.blur(from);
+                    self.renderer_focused = None;
+                }
+                return;
+            }
+        };
+        if let Some(field) = from
+            && self.bridge.reports_focus(field)
+        {
+            self.leaving = Some(LeavingField {
+                field,
+                to,
+                asked: false,
+            });
+            // The request is written with the next frame, so there has to be one.
+            self.dom.mark_node_style_dirty(field);
+            return;
+        }
+        match (to, from) {
+            (Some(to), _) => {
+                self.dom.focus(to);
+                self.renderer_focused = None;
+                self.dom.mark_node_style_dirty(to);
+            }
+            (None, Some(from)) => self.dom.blur(from),
+            (None, None) => {}
+        }
+    }
+
     /// The text of a field reached the page: `input`, once per distinct text.
     fn deliver_text(&mut self, node: NodeId, text: &str) {
         self.deliver_focus(node);
@@ -769,6 +829,12 @@ impl HtmlRuntime {
             if self.focused == Some(node) {
                 self.focused = None;
             }
+            if let Some(leaving) = self.leaving.take_if(|leaving| leaving.field == node)
+                && let Some(to) = leaving.to
+            {
+                // The field went away before it could report that it lost the focus.
+                self.dom.focus(to);
+            }
             self.typed.remove(&node);
             self.edited.remove(&node);
             self.composing.remove(&node);
@@ -785,10 +851,26 @@ impl HtmlRuntime {
         bridge: &PlanBridge,
         focused: &mut Option<NodeId>,
         renderer_focused: &mut Option<u32>,
+        leaving: &mut Option<LeavingField>,
         batch: &mut Batch,
     ) {
         let dom_focused = dom.explicit_focused();
         *focused = dom_focused;
+        match leaving {
+            // The page keeps the field focused until the field says it lost the focus, so
+            // that `change`, `blur` and the new element's `focus` come in that order.
+            Some(leaving) if dom_focused == Some(leaving.field) => {
+                if !leaving.asked {
+                    leaving.asked = true;
+                    *renderer_focused = leaving.to.and_then(|node| bridge.focus_target_id(node));
+                    batch.write(compose_rust::protocol::Mutation::RequestFocus {
+                        node_id: renderer_focused.unwrap_or(0),
+                    });
+                }
+                return;
+            }
+            _ => *leaving = None,
+        }
         let desired = dom_focused.and_then(|node| bridge.focus_target_id(node));
         if desired != *renderer_focused {
             *renderer_focused = desired;
@@ -837,8 +919,14 @@ impl HtmlRuntime {
                     self.renderer_focused = None;
                 }
                 self.deliver_blur(node);
+                if let Some(leaving) = self.leaving.take_if(|leaving| leaving.field == node)
+                    && let Some(to) = leaving.to
+                {
+                    self.dom.focus(to);
+                }
             }
             (BridgeEvent::FocusGained, EventPayload::FocusGained) => {
+                self.leaving = None;
                 self.renderer_focused = Some(event.node_id);
                 self.deliver_focus(node);
             }
@@ -976,7 +1064,11 @@ impl HtmlRuntime {
                 // A handler that prevents the default consumes the event, which keeps it
                 // from the boxes around this one. The frame that restyles `:hover` and
                 // `:active` is asked for by `poll_work`, as a handler's write is.
-                return Ok(i64::from(self.dom.pointer_event(node, &input)));
+                let consumed = self.dom.pointer_event(node, &input);
+                if let Some(focus) = self.dom.take_press_focus() {
+                    self.move_press_focus(focus);
+                }
+                return Ok(i64::from(consumed));
             }
             (
                 kind @ (BridgeEvent::VerticalScroll | BridgeEvent::HorizontalScroll),

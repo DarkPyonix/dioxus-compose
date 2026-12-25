@@ -568,7 +568,7 @@ fn aligned_3d(
 fn common_axis(from: [f32; 4], to: [f32; 4]) -> Option<([f32; 3], f32, f32)> {
     let unit = |[x, y, z, _]: [f32; 4]| {
         let length = (x * x + y * y + z * z).sqrt();
-        (length > 0.0 && length.is_finite()).then(|| [x / length, y / length, z / length])
+        (length > 0.0 && length.is_finite()).then_some([x / length, y / length, z / length])
     };
     // An axis of no length turns nothing, whatever the angle.
     let turning = |function: [f32; 4]| unit(function).filter(|_| function[3] != 0.0);

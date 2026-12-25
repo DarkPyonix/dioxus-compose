@@ -89,10 +89,8 @@ fn follow(batch: &[u8], parents: &mut HashMap<u32, u32>) {
             }
             | Mutation::Move {
                 parent_id, node_id, ..
-            } => {
-                if node_id != 0 {
-                    parents.insert(node_id, parent_id);
-                }
+            } if node_id != 0 => {
+                parents.insert(node_id, parent_id);
             }
             Mutation::Remove { node_id } => {
                 parents.remove(&node_id);
