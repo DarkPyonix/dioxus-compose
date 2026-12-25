@@ -247,6 +247,9 @@ pub struct HtmlRuntime {
     /// Fields composing with an IME, each with the text it held when the composition
     /// started, so the composed part can be told apart from the text around it.
     composing: HashMap<NodeId, String>,
+    /// The key last left to the input method of a box, and that box, until the next event.
+    /// The renderer offers such a key to the boxes around it as well.
+    passed_key: Option<(NodeId, KeyInput)>,
     /// Clipboard text waiting to be delivered as a `paste` event.
     pending_pastes: Rc<RefCell<Vec<PendingPaste>>>,
     /// The clock the page's layout motions run on, which follows the renderer's frames.
@@ -352,6 +355,7 @@ impl HtmlRuntime {
             scroll,
             titlebar_follows_window: false,
             composing: HashMap::new(),
+            passed_key: None,
             pending_pastes: Rc::default(),
             clock: MotionClock::default(),
         }
@@ -796,6 +800,13 @@ impl HtmlRuntime {
         self.dom.input(node, text);
     }
 
+    /// Whether the element `outer` is around `inner`.
+    fn is_around(&self, outer: NodeId, inner: NodeId) -> bool {
+        let document = self.dom.document();
+        let parent = |node: &NodeId| document.get_node(*node).and_then(|node| node.parent);
+        std::iter::successors(parent(&inner), parent).any(|node| node == outer)
+    }
+
     /// What the IME has composed in `node` since its composition started from `base`.
     fn composed_text(&self, node: NodeId, base: &str) -> String {
         composed_part(base, &self.dom.field_text(node)).to_owned()
@@ -897,6 +908,7 @@ impl HtmlRuntime {
             return Err(ProtocolError::InvalidValueKind(0));
         }
         let node = handler.node;
+        let passed_key = self.passed_key.take();
         match (handler.event, &event.payload) {
             (BridgeEvent::Click, EventPayload::Clicked) => {
                 self.dom.click_node(node);
@@ -948,6 +960,15 @@ impl HtmlRuntime {
                     self.composing.contains_key(&node) || self.dom.text_input_composing().is_some();
                 let input = wire_key_input(*key, modifiers, *repeat, *code, text, is_composing);
                 let dom_code = input.code;
+                // A key left to an input method goes on up the renderer's tree. The page
+                // heard it at every element around the box when it bubbled there.
+                if let Some((from, passed)) = passed_key
+                    && passed == input
+                    && self.is_around(node, from)
+                {
+                    self.passed_key = Some((from, passed));
+                    return Ok(0);
+                }
                 let from_field = kind == BridgeEvent::FieldKeyDown;
                 if from_field {
                     self.deliver_focus(node);
@@ -988,7 +1009,11 @@ impl HtmlRuntime {
                 // one must not offer it again. A box the renderer runs an input method on
                 // is like a field: a key nobody prevented goes on to the input method,
                 // and one the page prevented does not, so no character arrives twice.
-                let goes_on = from_field || self.bridge.runs_input_method(node);
+                let to_input_method = self.bridge.runs_input_method(node);
+                if to_input_method && !prevented {
+                    self.passed_key = Some((node, input));
+                }
+                let goes_on = from_field || to_input_method;
                 return Ok(i64::from(prevented || !goes_on));
             }
             (
@@ -1278,12 +1303,11 @@ fn wire_modifiers(shift_key: bool, ctrl_key: bool, alt_key: bool, meta_key: bool
 /// The phase number and the text of a report from the input method running on a focusable
 /// box: 0 a composition started, 1 the composing string changed, 2 it was committed or
 /// cancelled, 3 text was committed without a composition. `None` for any other payload.
-///
-/// The pinned renderer sends no such report yet, since it runs no input method on a box,
-/// so every payload is `None`. Once it does, this reads `EventPayload::TextInput`.
 fn text_input_report<'a>(payload: &EventPayload<'a>) -> Option<(u32, &'a str)> {
-    let _ = payload;
-    None
+    match payload {
+        EventPayload::TextInput { phase, text } => Some((*phase, text)),
+        _ => None,
+    }
 }
 
 /// Converts a wire key event payload into a DOM [`KeyInput`], resolving the W3C `Code`
