@@ -41,6 +41,8 @@ jobs:
         run: |
           rustup toolchain install stable --profile minimal --component rustfmt,clippy
           rustup default stable
+          # check.sh lints the Android and browser entry points, and fails in CI without these.
+          rustup target add aarch64-linux-android wasm32-unknown-unknown
           rustc --version
           cargo --version
 

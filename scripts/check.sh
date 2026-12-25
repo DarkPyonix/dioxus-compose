@@ -68,22 +68,23 @@ cargo test -p dioxus-compose "${web[@]}" --release --test fr92_web_view fr92_dev
 # A headless or documentation build, with neither renderer feature. It has to compile, and
 # the tests that assert it does not quietly pretend to have a renderer only exist in it.
 cargo test -p dioxus-compose --no-default-features
-# The Android entry point is behind cfg(target_os = "android"), so nothing above compiles
-# it. Skipped where the target is missing, because adding it is a download and this gate is
-# meant to run anywhere.
-if rustup target list --installed | grep -qx aarch64-linux-android; then
+# Runs the stage for a target when has-target.sh says so, and stops when it may not be skipped.
+need_target() {
+    local answer=0
+    "$repo_root/scripts/has-target.sh" "$1" || answer=$?
+    [[ $answer -ne 2 ]] || exit 1
+    return "$answer"
+}
+# The Android entry point is behind cfg(target_os = "android"), so nothing above compiles it.
+if need_target aarch64-linux-android; then
     cargo clippy -p dioxus-compose --target aarch64-linux-android "${mock[@]}" -- -D warnings
-else
-    echo "skipping the Android target (rustup target add aarch64-linux-android)"
 fi
 # The same for the browser's entry point, which is behind cfg(target_family = "wasm"). The
 # renderer feature is off because a browser links no renderer: the page installs the
 # renderer API from the entry point it calls.
-if rustup target list --installed | grep -qx wasm32-unknown-unknown; then
+if need_target wasm32-unknown-unknown; then
     cargo clippy -p dioxus-compose --no-default-features \
         --target wasm32-unknown-unknown -- -D warnings
-else
-    echo "skipping the wasm target (rustup target add wasm32-unknown-unknown)"
 fi
 # What docs.rs does: the renderer feature is on and there is no network to fetch a renderer
 # with. The documentation still has to build.
