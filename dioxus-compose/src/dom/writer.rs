@@ -903,9 +903,7 @@ impl WriteMutations for DomWriter<'_> {
             self.state.seen_draggable = true;
             self.state.listeners_dirty = true;
         }
-        if namespace.is_none()
-            && matches!(name, "tabindex" | "href")
-            && !self.state.seen_focusable
+        if namespace.is_none() && matches!(name, "tabindex" | "href") && !self.state.seen_focusable
         {
             self.state.seen_focusable = true;
             self.state.listeners_dirty = true;

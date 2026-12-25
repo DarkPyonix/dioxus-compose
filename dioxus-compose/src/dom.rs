@@ -64,11 +64,11 @@ use crate::paint::motion::{
 #[cfg(feature = "frame-phases")]
 use crate::paint::plan::PlanStats;
 use crate::paint::plan::{ColourResolver, IncrementalPlan, Plan, PlanChange, plan_from_images};
+pub(crate) use pointer::PressFocus;
 pub use pointer::{
     AppRegion, Cursor, PointerInput, PointerKind, PointerSubscription, PointerType, UserSelect,
     WheelMode,
 };
-pub(crate) use pointer::PressFocus;
 pub use scroll::ScrollPosition;
 pub(crate) use scroll::ScrollRequest;
 pub(crate) use semantics::NodeSemantics;
