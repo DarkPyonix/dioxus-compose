@@ -709,6 +709,121 @@ fn fr55_a_host_answer_runs_in_the_tree_that_asked() {
     );
 }
 
+mod positions {
+    use super::*;
+
+    thread_local! {
+        /// The window each position answer ran in.
+        pub static ANSWERED: RefCell<Vec<u32>> = const { RefCell::new(Vec::new()) };
+        pub static SECOND_OPEN: RefCell<Option<MutableState<bool>>> = const { RefCell::new(None) };
+    }
+
+    pub fn asker() -> Element {
+        let handle = use_code_editor();
+        rsx! {
+            Column {
+                CodeEditor { text: "let a = 1;\n", handle }
+                Button {
+                    text: "where",
+                    on_click: move |_| {
+                        handle.query_position_rect(compose_rust::code::Position::new(0, 4), |_| {
+                            let window = dioxus_compose::current_window().id();
+                            ANSWERED.with(|answered| answered.borrow_mut().push(window));
+                        });
+                    },
+                }
+            }
+        }
+    }
+
+    #[Composable]
+    pub fn two_askers_shell() {
+        // The `ui` macros call by bare name, and the prelude has widgets of the same names.
+        use compose_rust::ui::Window;
+        let second = remember(|| mutable_state_of(true));
+        SECOND_OPEN.with(|slot| *slot.borrow_mut() = Some(second));
+        compose_rust::ui::Window!(|| {}, title = "First", {
+            DioxusView(asker, compose_rust::ui::Modifier.fill_max_width());
+        });
+        if second.get() {
+            compose_rust::ui::Window!(move || second.set(false), title = "Second", {
+                DioxusView(asker, compose_rust::ui::Modifier.fill_max_width());
+            });
+        }
+    }
+}
+
+/// Clicks `button` and returns the editor and the number of the position query it asks.
+fn click_and_take_query(host: &mut compose_rust::Host, (node, handler): (u32, u64)) -> (u32, u32) {
+    let (batch, _) = host
+        .dispatch(HostEvent::new(node, handler, EventPayload::Clicked))
+        .unwrap();
+    decode_batch(batch)
+        .unwrap()
+        .into_iter()
+        .find_map(|mutation| match mutation {
+            Mutation::QueryPositionRect {
+                node_id, request, ..
+            } => Some((node_id, request)),
+            _ => None,
+        })
+        .expect("the click asked for no position")
+}
+
+fn answer_query(host: &mut compose_rust::Host, (editor, request): (u32, u32)) {
+    let rect = compose_rust::code::CodeRect::new(10.0, 20.0, 2.0, 20.0);
+    host.dispatch(HostEvent::new(
+        editor,
+        0,
+        EventPayload::PositionRect {
+            request,
+            rect: Some(rect),
+        },
+    ))
+    .unwrap();
+}
+
+/// The answer to a code editor's position query runs in the tree that asked, as every other
+/// answer of the Host does, although the query is numbered after the tree has been drawn.
+#[test]
+fn fr55_a_position_answer_runs_in_the_tree_that_asked() {
+    install();
+    positions::ANSWERED.with(|answered| answered.borrow_mut().clear());
+    let mut host = compose_rust::Host::new(composition_runtime(positions::two_askers_shell));
+    host.set_window(dioxus_compose::schema::Window::new().with_windows());
+    let first = decode_batch(host.rebuild().unwrap()).unwrap();
+    let windows = window_nodes(&first);
+    assert_eq!(windows.len(), 2, "the composition opens two windows");
+    let mut buttons: Vec<(u32, u64)> = clicks(&first)
+        .into_iter()
+        .filter(|(node, _)| TREE_NODES.contains(node))
+        .collect();
+    // The first window's tree takes the first id range.
+    buttons.sort_unstable();
+    assert_eq!(buttons.len(), 2, "each tree draws its button");
+
+    for button in [buttons[1], buttons[0]] {
+        let query = click_and_take_query(&mut host, button);
+        answer_query(&mut host, query);
+    }
+    assert_eq!(
+        positions::ANSWERED.with(|answered| answered.borrow().clone()),
+        vec![windows[1], windows[0]],
+        "each answer must run in the window of the tree that asked",
+    );
+
+    // The second window closes before its answer arrives: the answer runs nowhere.
+    positions::ANSWERED.with(|answered| answered.borrow_mut().clear());
+    let query = click_and_take_query(&mut host, buttons[1]);
+    positions::SECOND_OPEN.with(|slot| slot.borrow().unwrap().set(false));
+    let _ = host.render_frame(0).unwrap();
+    answer_query(&mut host, query);
+    assert!(
+        positions::ANSWERED.with(|answered| answered.borrow().is_empty()),
+        "an answer for a closed window's tree ran somewhere else",
+    );
+}
+
 /// A callback a worker thread registers (a file dialog asked for through `FileDialogSender`)
 /// belongs to no tree, because a worker is in none. With two windows open its answer runs in
 /// the composition alone: never inside a Dioxus tree, and so never in the first window's.
