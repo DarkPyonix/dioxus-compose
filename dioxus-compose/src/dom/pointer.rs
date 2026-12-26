@@ -473,15 +473,26 @@ impl HtmlDom {
         };
         // The document root has a box only if the page drew one; its reports come from the
         // page's top box, whose space is the document's.
+        //
+        // Either way the point is where the pointer is in the window, with the content of a
+        // scrolled container where it is drawn, and the box there is looked for the same way.
         let point = match list.get(node).map(|entry| (entry.rect.x, entry.rect.y)) {
-            Some(origin) => match list.project(node, origin.0 + input.x, origin.1 + input.y) {
-                Some(point) => point,
-                None => return false,
-            },
+            Some(origin) => {
+                let scrolls = self.scrolls.borrow();
+                match list.project_scrolled(
+                    node,
+                    origin.0 + input.x,
+                    origin.1 + input.y,
+                    |container| scrolls.offset(container),
+                ) {
+                    Some(point) => point,
+                    None => return false,
+                }
+            }
             None if node == self.root => (input.x, input.y),
             None => return false,
         };
-        let hit = list.hit_test(point.0, point.1);
+        let hit = self.hit_test(point.0, point.1);
 
         let kind = input.kind;
         let pointer = input.pointer_id;
