@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### An editor's undo history can belong to its document
+
+`CodeEditor` takes `document_key`, a name for the document it shows. The undo history and the
+selection then move with the document to an editor in another window, and are there again when
+an editor comes back to it. The name has to be one document's alone: a path also names the same
+path on another computer. (DarkPyonix/compose-rust#1296)
+
 ### HTML: the pointer finds the row it is over in a scrolled container
 
 Inside a container that was scrolled, `:hover`, `:active` and the pointer listeners went to

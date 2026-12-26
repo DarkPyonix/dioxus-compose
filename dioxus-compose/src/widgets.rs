@@ -7467,6 +7467,9 @@ pub fn SplitPane(
 /// reader's caret and undo history. To open the same text afresh, give the editor a new
 /// key: a new node is a new document.
 ///
+/// `document_key` names the document, and then its undo history moves with it: to an editor in
+/// another window, or back to this one after it showed something else.
+///
 /// `syntax_spans` colour the text and `decorations` draw over it. Each run and each
 /// decoration names the version its range was written against, and the editor moves it
 /// along with whatever the reader typed since, dropping it where its text was deleted. So a
@@ -7638,6 +7641,16 @@ pub fn CodeEditor(
     #[props(default)] elevation: Option<f32>,
     #[props(default)] fill_max_width: bool,
     #[props(default)] fill_max_height: bool,
+    /// A name for the document, so its undo history and its selection belong to it rather than
+    /// to this editor. An editor in another window given the same name and the same text takes
+    /// them over, and an editor that shows another document finds them again when it comes
+    /// back. Text that changed in between starts afresh.
+    ///
+    /// One name is one document in the whole application. A path alone also names the same path
+    /// on another computer or in another folder, so put those in the name too. Left out, the
+    /// history ends with the editor.
+    #[props(into, default)]
+    document_key: Option<String>,
     /// The document the editor opens with.
     #[props(into, default)]
     text: String,
@@ -7763,6 +7776,7 @@ pub fn CodeEditor(
             fill_max_width,
             fill_max_height,
             editor: handle.map(|handle| i64::from(handle.token())),
+            document_key,
             text,
             // Left out entirely while there are none, so an editor without them sends
             // nothing for them at all.
