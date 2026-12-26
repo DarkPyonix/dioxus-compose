@@ -325,6 +325,25 @@ fn capture_registering_tree() -> Option<Box<dyn compose_rust::runtime::CallbackC
     }))
 }
 
+/// `callback`, to be run where it is asked for now, for an answer whose request is numbered
+/// later, once no runtime is current any more. Like compose-rust's own capture it runs nothing
+/// when the runtime that asked is gone.
+pub(crate) fn in_registering_tree<T: 'static>(
+    callback: impl FnOnce(T) + 'static,
+) -> Box<dyn FnOnce(T)> {
+    let Some(context) = capture_registering_tree() else {
+        return Box::new(callback);
+    };
+    Box::new(move |answer| {
+        let mut call = Some((callback, answer));
+        context.enter(&mut || {
+            if let Some((callback, answer)) = call.take() {
+                callback(answer);
+            }
+        });
+    })
+}
+
 /// Writes the window commands the trees' handles sent (`focus`, `set_theme`,
 /// `set_zoom_level`) for the composition's windows they name.
 fn flush_window_commands(batch: &mut Batch, is_window: &dyn Fn(u32) -> bool) {
