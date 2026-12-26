@@ -3,6 +3,7 @@
 
 use dioxus_compose::html::prelude::*;
 use dioxus_compose::html::{HtmlConfig, HtmlDom, LiteralColours, Plan, PlanKey, PlanNode};
+use dioxus_compose::prelude::WritableExt;
 use dioxus_hooks::use_signal;
 
 const SHEET: &str = "
