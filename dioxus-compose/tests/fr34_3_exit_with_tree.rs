@@ -16,6 +16,7 @@ const MOUNTED: &str = "mounted, ending";
 
 mod page {
     use dioxus_compose::html::prelude::*;
+    use dioxus_hooks::use_signal;
 
     pub fn empty() -> Element {
         rsx! { p { "empty" } }
