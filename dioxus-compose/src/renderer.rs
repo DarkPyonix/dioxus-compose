@@ -766,6 +766,7 @@ impl ComposeRenderer {
                     self.batch.query_position_rect(node_id, request, *position);
                 }
             }
+            EditorRequest::Focus { .. } => self.write(Mutation::RequestFocus { node_id }),
             EditorRequest::ScrollTo { offset_px, .. } => {
                 self.batch.set_scroll_offset(node_id, *offset_px);
             }

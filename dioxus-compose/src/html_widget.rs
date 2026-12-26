@@ -101,6 +101,9 @@ struct Registry {
     /// The pages that need another frame: a widget was written that the renderer has not
     /// measured, or a widget tree changed after the page was laid out.
     pending: HashSet<u32>,
+    /// The editor of each page that was asked to take the keyboard, by the page. The page
+    /// writes it with its own focus, whose change would otherwise take the keyboard back.
+    focus: HashMap<u32, u32>,
 }
 
 impl Registry {
@@ -490,6 +493,12 @@ pub(crate) fn render_islands(owner: u32, batch: &mut Batch) {
             if island.owner != owner {
                 return false;
             }
+            if let crate::hooks::EditorRequest::Focus { .. } = request {
+                if let Some(editor) = island.renderer.editor_node(token) {
+                    registry.focus.insert(owner, editor);
+                }
+                return true;
+            }
             std::mem::swap(island.renderer.batch_mut(), batch);
             island.renderer.apply_editor_request(request);
             std::mem::swap(island.renderer.batch_mut(), batch);
@@ -499,6 +508,12 @@ pub(crate) fn render_islands(owner: u32, batch: &mut Batch) {
             registry.pending.insert(owner);
         }
     });
+}
+
+/// The code editor in the page `owner` that was asked to take the keyboard since the page last
+/// drew.
+pub(crate) fn take_focus(owner: u32) -> Option<u32> {
+    REGISTRY.with_borrow_mut(|registry| registry.focus.remove(&owner))
 }
 
 /// Asks the renderer how big every attached widget is, in one call, with at most `width`

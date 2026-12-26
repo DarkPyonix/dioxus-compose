@@ -2271,6 +2271,7 @@ FR-9이 텍스트 하나에 대해 정한 것을 문서 하나로 넓힙니다. 
 - 이벤트 핸들러는 `on_change`(확정된 변경, `OnValueChange`), `on_edit_rejected`, `on_hover`, `on_save`, `on_decoration_click`이다.
 - `text`가 편집기가 든 글과 같으면 아무 레코드도 나가지 않는다. 비어 있는 `syntax_spans`와 `decorations`는 속성을 보내지 않는다.
 - `use_code_editor()`가 `CodeEditorHandle`을 준다. 핸들로 `EditCode` 명령을 보낸다(서식 맞춤, 완성 수락, 파일 다시 읽기). 핸들이 어느 편집기에도 붙어 있지 않으면 그 편집은 버려진다.
+- [리더, 2026-12-26] (#378) `CodeEditorHandle::focus()`는 그 편집기에 키보드 초점을 준다. 같은 호출이 만드는 배치에 `RequestFocus` 하나로 나가고, 같은 호출에서 만들어진 편집기에도 닿는다. 같은 배치에서 여러 번 불러도 하나만 나간다. 핸들이 어느 편집기에도 붙어 있지 않으면 버려진다.
 - 변경 범위의 열은 UTF-16 코드 단위이고 줄과 열은 0부터 센다. 이 크레이트는 단위를 바꾸지 않는다.
 
 #### 38.2 수용 기준
@@ -2281,6 +2282,7 @@ FR-9이 텍스트 하나에 대해 정한 것을 문서 하나로 넓힙니다. 
 4. `CodeChanged`, `CodeEditRejected`, `CodeHovered`, `CodeSaveRequested`, `DecorationActivated` 이벤트가 각각 해당 핸들러의 값으로 도착한다.
 5. 핸들의 편집이 `EditCode` 명령 하나로 나가고, 붙어 있지 않은 핸들의 편집은 나가지 않는다.
 6. 창에 그려 한글 조합, 큰 파일, 장식을 확인하는 것은 compose-rust 38.7의 몫이고 PR #111이 병합되고 배포된 뒤에 확인한다. 그 전에는 확인하지 않았다.
+7. [리더, 2026-12-26] `focus()`가 `RequestFocus` 하나로 나간다. 편집기만 있는 화면, HTML 페이지 안의 편집기, 같은 배치에서 만들어진 편집기에서 각각 확인한다. 붙어 있지 않은 핸들의 요청은 나가지 않는다.
 
 ### FR-53 한 프로세스의 여러 창, rsx 표면 (`Draft`)
 

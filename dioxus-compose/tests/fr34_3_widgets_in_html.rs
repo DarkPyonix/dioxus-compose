@@ -397,6 +397,89 @@ fn fr38_a_code_editor_handle_in_a_widget_tree_reaches_its_editor() {
     );
 }
 
+mod focus_page {
+    use dioxus_compose::html::prelude::*;
+    use dioxus_hooks::use_signal;
+
+    mod widget {
+        use dioxus_compose::prelude::*;
+
+        thread_local! {
+            static HANDLE: CodeEditorHandle = CodeEditorHandle::new();
+        }
+
+        pub fn handle() -> CodeEditorHandle {
+            HANDLE.with(|handle| *handle)
+        }
+
+        pub fn editor() -> Element {
+            rsx! { CodeEditor { text: "let a = 1;\n", handle: handle() } }
+        }
+    }
+
+    /// A search field with the focus, which a click on a row closes as it opens the file.
+    pub fn app() -> Element {
+        let mut open = use_signal(|| true);
+        rsx! {
+            div { style: "width: 400px",
+                if open() {
+                    input { autofocus: true, value: "" }
+                }
+                div {
+                    style: "height: 20px",
+                    onclick: move |_| {
+                        open.set(false);
+                        widget::handle().focus();
+                    },
+                    "row"
+                }
+                WidgetView { app: widget::editor, style: "display: block" }
+            }
+        }
+    }
+}
+
+/// The field that had the focus goes away in the frame that gives it to the editor. The page
+/// says nothing about its own focus then, because clearing it would take the editor's.
+#[test]
+fn fr38_a_code_editor_in_a_page_takes_the_focus_of_a_field_that_closes() {
+    install();
+    reset_window_size();
+    let focused = |mutations: &[Mutation<'_>]| -> Vec<u32> {
+        mutations
+            .iter()
+            .filter_map(|mutation| match mutation {
+                Mutation::RequestFocus { node_id } => Some(*node_id),
+                _ => None,
+            })
+            .collect()
+    };
+    let mut host = Host::html(focus_page::app, HtmlConfig::default);
+    let (row, handler, editor) = {
+        let first = decode_batch(host.rebuild().unwrap()).unwrap();
+        let (row, handler) = page_click(&first).expect("the row");
+        let editor = first
+            .iter()
+            .find_map(|mutation| match mutation {
+                Mutation::Create {
+                    node_id,
+                    widget: dioxus_compose::schema::WidgetKind::CodeEditor,
+                } => Some(*node_id),
+                _ => None,
+            })
+            .expect("the editor was created");
+        let field = focused(&first);
+        assert!(field.len() == 1 && field[0] != editor, "{field:?}");
+        (row, handler, editor)
+    };
+    for _ in 0..2 {
+        let (batch, _) = host
+            .dispatch(HostEvent::new(row, handler, EventPayload::Clicked))
+            .unwrap();
+        assert_eq!(focused(&decode_batch(batch).unwrap()), [editor]);
+    }
+}
+
 mod line_widgets {
     use dioxus_compose::prelude::*;
 
