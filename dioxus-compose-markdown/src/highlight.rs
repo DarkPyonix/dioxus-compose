@@ -658,7 +658,8 @@ mod tests {
     // test runner's clock measures the runner: colouring costs about 390 bytes a
     // millisecond in a release build (a 256 byte slice 0.86 ms at worst on the machine
     // these numbers were recorded on), and a shared CI machine ran it in 1.28 ms at best.
-    // `measure_highlighter_costs` prints the times for this machine.
+    // `fr37_21_measured_web_slice_stays_within_the_streaming_frame` (feature `measure`)
+    // measures the times on this machine and holds them to the frame.
     #[test]
     fn fr37_21_every_web_slice_stays_within_the_streaming_frame() {
         let mut varied = String::new();
@@ -888,14 +889,131 @@ mod tests {
         }
     }
 
-    /// Prints what the highlighter costs on this machine: the grammar set's load, each
-    /// language's first line (its grammar decoded and its first regexes compiled), and the
-    /// steady cost of a slice. `cargo test -p dioxus-compose-markdown --lib
-    /// measure_highlighter_costs -- --ignored --nocapture`.
-    #[test]
-    #[ignore = "prints measurements; run by hand"]
-    fn measure_highlighter_costs() {
+    /// Measures what the highlighter costs on this machine and holds the web slice to the
+    /// streaming frame: every slice of `SLICE_BYTES` over a 5000 line Rust block must
+    /// colour in 1 ms or less. It also prints the grammar set's load, each language's
+    /// first line (its grammar decoded and its first regexes compiled), the steady cost
+    /// of each slice size, and the cost of one long line.
+    ///
+    /// Wall-clock times mean something only in a release build, so this test exists only
+    /// under the `measure` feature, and CI runs it in its own step:
+    /// `cargo test --release -p dioxus-compose-markdown --features measure --lib
+    /// fr37_21_measured_web_slice -- --nocapture`.
+    /// What the reference workload takes on the reference Mac, the machine the 1 ms
+    /// streaming frame is defined on, in nanoseconds.
+    ///
+    /// Recorded on the reference Mac with `DXC_MEASURE_RECORD=1` (see the test below),
+    /// from the printed `reference workload: <nanos> ns` line. Record it again there if
+    /// the reference workload changes.
+    #[cfg(feature = "measure")]
+    const REFERENCE_WORKLOAD_NANOS: u64 = 323_125;
+
+    /// How many times each timed workload runs after its warm-up. The minimum of the runs
+    /// is kept, because noise (another process, a frequency step) only ever adds time.
+    #[cfg(feature = "measure")]
+    const MEASURE_RUNS: usize = 15;
+
+    /// A fixed, single-threaded, CPU-bound yardstick for how fast the machine running the
+    /// test is. It tokenises an embedded Rust-like corpus by hand (identifiers, numbers,
+    /// strings, comments, punctuation), which is the same kind of work the highlighter
+    /// does, but it shares no code with the highlighter: a regression in the highlighter
+    /// must not slow the yardstick too, or the bound would grow with the regression and
+    /// hide it.
+    #[cfg(feature = "measure")]
+    fn reference_workload(corpus: &[u8]) -> u64 {
+        let mut hash = 0xcbf2_9ce4_8422_2325u64;
+        let mut mix = |kind: u64, start: usize, end: usize| {
+            hash ^= kind ^ ((end - start) as u64) << 8;
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        };
+        let mut at = 0;
+        while at < corpus.len() {
+            let start = at;
+            let byte = corpus[at];
+            let kind = if byte.is_ascii_alphabetic() || byte == b'_' {
+                while at < corpus.len()
+                    && (corpus[at].is_ascii_alphanumeric() || corpus[at] == b'_')
+                {
+                    at += 1;
+                }
+                1
+            } else if byte.is_ascii_digit() {
+                while at < corpus.len()
+                    && (corpus[at].is_ascii_alphanumeric() || corpus[at] == b'.')
+                {
+                    at += 1;
+                }
+                2
+            } else if byte == b'"' {
+                at += 1;
+                while at < corpus.len() && corpus[at] != b'"' {
+                    at += if corpus[at] == b'\\' { 2 } else { 1 };
+                }
+                at = (at + 1).min(corpus.len());
+                3
+            } else if corpus[at..].starts_with(b"//") {
+                while at < corpus.len() && corpus[at] != b'\n' {
+                    at += 1;
+                }
+                4
+            } else if byte.is_ascii_whitespace() {
+                while at < corpus.len() && corpus[at].is_ascii_whitespace() {
+                    at += 1;
+                }
+                5
+            } else {
+                at += 1;
+                6
+            };
+            mix(kind, start, at);
+        }
+        hash
+    }
+
+    /// The fastest of `MEASURE_RUNS` runs of the reference workload, after one warm-up.
+    #[cfg(feature = "measure")]
+    fn time_reference_workload() -> std::time::Duration {
+        use std::hint::black_box;
         use std::time::Instant;
+        const CORPUS_LINE: &str = concat!(
+            "    let total: u64 = items.iter().map(|item| item.weight * 3 + 0x1f).sum();",
+            " // a \"quoted\" note\n",
+            "    println!(\"{total} at {}\", 1.5e3);\n",
+        );
+        let corpus = CORPUS_LINE.repeat(2000);
+        let _ = black_box(reference_workload(black_box(corpus.as_bytes())));
+        (0..MEASURE_RUNS)
+            .map(|_| {
+                let started = Instant::now();
+                let _ = black_box(reference_workload(black_box(corpus.as_bytes())));
+                started.elapsed()
+            })
+            .min()
+            .expect("MEASURE_RUNS is not zero")
+    }
+
+    ///
+    /// The 1 ms is defined on the reference Mac. Before the slices, the test times
+    /// `reference_workload` and scales the frame by this machine's time over
+    /// `REFERENCE_WORKLOAD_NANOS`, so the bound is exactly 1 ms on the reference Mac and
+    /// the same ratio on a slower or faster runner. The factor is not clamped: a faster
+    /// machine gets a tighter bound, which is the same budget relative to its speed. With
+    /// `DXC_MEASURE_RECORD=1` it prints `reference workload: <nanos> ns` for recording.
+    #[cfg(feature = "measure")]
+    #[test]
+    fn fr37_21_measured_web_slice_stays_within_the_streaming_frame() {
+        const STREAMING_FRAME: std::time::Duration = std::time::Duration::from_millis(1);
+        use std::time::Instant;
+        let recording = std::env::var("DXC_MEASURE_RECORD").is_ok_and(|value| value == "1");
+        let reference = time_reference_workload();
+        println!("reference workload: {} ns", reference.as_nanos());
+        let factor = reference.as_nanos() as f64 / REFERENCE_WORKLOAD_NANOS as f64;
+        let bound = STREAMING_FRAME.mul_f64(factor);
+        println!(
+            "runner reference workload {reference:?}, reference Mac {:?}, factor {factor:.3}, \
+             scaled bound {bound:?}",
+            std::time::Duration::from_nanos(REFERENCE_WORKLOAD_NANOS)
+        );
         let started = Instant::now();
         let set = two_face::syntax::extra_newlines();
         println!("grammar set load: {:?}", started.elapsed());
@@ -922,6 +1040,7 @@ mod tests {
         }
         let code = big_block(5000, 0);
         let _ = highlight("rust", &code);
+        let mut web_worst = None;
         for bytes in [256usize, 512, 1024, 2048, 4096] {
             let mut slices = engine::Slices::new("rust", Arc::from(code.as_str())).expect("rust");
             let (mut worst, mut total, mut count) =
@@ -938,6 +1057,9 @@ mod tests {
                 "slice {bytes} B: worst {worst:?}, mean {:?}, {count} slices",
                 total / count
             );
+            if bytes == SLICE_BYTES {
+                web_worst = Some(fastest_worst_pass(&code));
+            }
         }
         use two_face::re_exports::syntect::parsing::ParseState;
         let rust = set.find_syntax_by_token("rs").expect("rust");
@@ -954,5 +1076,40 @@ mod tests {
                 started.elapsed()
             );
         }
+        let web_worst = web_worst.expect("the slice sizes above include SLICE_BYTES");
+        if recording {
+            println!("slowest {SLICE_BYTES} B slice: {} ns", web_worst.as_nanos());
+        }
+        println!(
+            "slowest {SLICE_BYTES} B slice {web_worst:?} against the scaled bound {bound:?} \
+             ({STREAMING_FRAME:?} x {factor:.3})"
+        );
+        assert!(
+            web_worst <= bound,
+            "the slowest {SLICE_BYTES} byte slice took {web_worst:?}, longer than the \
+             {bound:?} a streaming frame allows on this machine ({STREAMING_FRAME:?} on the \
+             reference Mac, scaled by {factor:.3})"
+        );
+    }
+
+    /// The slowest `SLICE_BYTES` slice of one pass over `code`, as the fastest of
+    /// `MEASURE_RUNS` passes: each pass keeps its worst slice, and noise only ever makes a
+    /// pass slower, so the minimum is the pass least disturbed by the rest of the machine.
+    #[cfg(feature = "measure")]
+    fn fastest_worst_pass(code: &str) -> std::time::Duration {
+        use std::time::Instant;
+        (0..MEASURE_RUNS)
+            .map(|_| {
+                let mut slices = engine::Slices::new("rust", Arc::from(code)).expect("rust");
+                let mut worst = std::time::Duration::ZERO;
+                while !slices.is_done() {
+                    let started = Instant::now();
+                    slices.step(SLICE_BYTES);
+                    worst = worst.max(started.elapsed());
+                }
+                worst
+            })
+            .min()
+            .expect("MEASURE_RUNS is not zero")
     }
 }

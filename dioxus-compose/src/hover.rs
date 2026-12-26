@@ -49,15 +49,22 @@ impl HoverHandle {
 
 /// Tracks whether the pointer is over a node.
 ///
-/// ```ignore
-/// let hover = use_hover();
-/// rsx! {
-///     Row {
-///         pointer_kinds: hover.kinds(),
-///         on_pointer: hover.handler(),
-///         background: if hover.is_hovered() { Some(row_hover_paint) } else { None },
+/// ```
+/// use dioxus_compose::prelude::*;
+///
+/// fn row() -> Element {
+///     let hover = use_hover();
+///     let row_hover_paint = Paint::Role(ColorRole::SurfaceVariant);
+///     rsx! {
+///         Row {
+///             pointer_kinds: hover.kinds(),
+///             on_pointer: hover.handler(),
+///             background: if hover.is_hovered() { Some(row_hover_paint) } else { None },
+///             Text { text: "Hover me" }
+///         }
 ///     }
 /// }
+/// # dioxus_compose::Host::new(row).rebuild().unwrap();
 /// ```
 ///
 /// A touch screen sends no `Enter`, so the answer stays false there: a control that shows

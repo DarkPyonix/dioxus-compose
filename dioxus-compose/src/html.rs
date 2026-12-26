@@ -59,7 +59,7 @@
 //! [`TextAlign`] are the HTML path's own, and the crate root's are the widgets'. The code
 //! behind them is in the crate's `dom`, `layout` and `paint` modules.
 //!
-//! ```ignore
+//! ```
 //! use dioxus_compose::html::prelude::*;
 //!
 //! fn app() -> Element {
@@ -67,7 +67,7 @@
 //! }
 //!
 //! let mut dom = HtmlDom::new(app);
-//! let list = dom.layout(800.0, 600.0, 2.0);
+//! let _list = dom.layout(800.0, 600.0, 2.0);
 //! ```
 
 use crate::dom;
