@@ -89,7 +89,7 @@ const PAST_THE_ROW: (f32, f32) = (200.0, 110.0);
 struct App {
     host: Host,
     modifiers: HashMap<u32, Vec<Modifier>>,
-    numbers: HashMap<(u32, PropertyKind), i64>,
+    numbers: Vec<(u32, PropertyKind, i64)>,
 }
 
 impl App {
@@ -107,7 +107,7 @@ impl App {
         let mut app = Self {
             host,
             modifiers: HashMap::new(),
-            numbers: HashMap::new(),
+            numbers: Vec::new(),
         };
         app.apply(&first);
         app
@@ -133,7 +133,9 @@ impl App {
                     property,
                     value: PropertyValue::Integer(value),
                 } => {
-                    self.numbers.insert((node_id, property), value);
+                    self.numbers
+                        .retain(|(node, given, _)| (*node, *given) != (node_id, property));
+                    self.numbers.push((node_id, property, value));
                 }
                 _ => {}
             }
@@ -146,8 +148,8 @@ impl App {
         let found: Vec<(u32, u64)> = self
             .numbers
             .iter()
-            .filter(|((_, given), _)| *given == property)
-            .map(|((node, _), handler)| (*node, *handler as u64))
+            .filter(|(_, given, _)| *given == property)
+            .map(|(node, _, handler)| (*node, *handler as u64))
             .collect();
         assert_eq!(found.len(), 1, "one node has {property:?}: {found:?}");
         found[0]
