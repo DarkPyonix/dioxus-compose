@@ -19,6 +19,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
+use std::mem::ManuallyDrop;
 use std::pin::pin;
 use std::task::{Context, Poll};
 
@@ -81,7 +82,10 @@ struct Tree {
 
 #[derive(Default)]
 struct Registry {
-    trees: HashMap<u32, Tree>,
+    /// Dropped one by one as their handles go, never with the thread: a `VirtualDom` hands its
+    /// signals back to a thread local of its own on drop, and when the thread ends that one may
+    /// be gone first, where the panic ends the process.
+    trees: ManuallyDrop<HashMap<u32, Tree>>,
     next_id: u32,
     next_slot: u32,
     free_slots: Vec<u32>,
@@ -420,7 +424,7 @@ impl Drop for CompositionRuntime {
             let trees = registry.try_borrow_mut().ok().map(|mut registry| {
                 registry.free_slots.clear();
                 registry.next_slot = 0;
-                std::mem::take(&mut registry.trees)
+                std::mem::take(&mut *registry.trees)
             });
             // Dropped after the borrow ends, for the same reason as in `release`.
             drop(trees);

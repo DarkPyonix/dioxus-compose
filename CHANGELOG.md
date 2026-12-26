@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+### An application quits cleanly with a page open
+
+A process that ended with an `HtmlView`, a `WidgetView` or a `DioxusView` still mounted could
+end in a panic on its way out, and the system then reported a crash. It ends normally.
+
+### HTML: a transparent box that takes presses keeps its place in the order
+
+A box with a `z-index` below a list's could take the list's presses when it painted nothing
+and came later in the page, as a scrim behind an open menu does. The list gets them, as in a
+browser.
+
+### `CodeEditorHandle::focus`
+
+Gives the editor the keyboard, for an application that opened a file from a list or a search
+field. It works for an editor on its own, inside a page, and one made in the same call.
+
 ### HTML: `corner-shape` is drawn
 
 `@supports (corner-shape: squircle)` was true and the corner was still drawn as a plain arc,

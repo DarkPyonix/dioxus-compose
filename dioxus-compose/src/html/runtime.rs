@@ -443,6 +443,7 @@ impl HtmlRuntime {
             &mut self.focused,
             &mut self.renderer_focused,
             &mut self.leaving,
+            crate::html_widget::take_focus(self.owner),
             &mut self.batch,
         );
         {
@@ -594,6 +595,7 @@ impl HtmlRuntime {
             &mut self.focused,
             &mut self.renderer_focused,
             &mut self.leaving,
+            crate::html_widget::take_focus(self.owner),
             batch,
         );
         self.deliver_host_moments();
@@ -856,39 +858,53 @@ impl HtmlRuntime {
     }
 
     /// Forwards DOM focus changes (from `autofocus`, programmatic focus calls or Tab
-    /// traversal) to the renderer via `RequestFocus`.
+    /// traversal) to the renderer via `RequestFocus`. `editor` is a code editor in the page
+    /// that was asked to take the keyboard: it goes out in place of the page's own change, so a
+    /// field that is removed in the same frame does not take the keyboard from it.
     fn sync_focus(
         dom: &HtmlDom,
         bridge: &PlanBridge,
         focused: &mut Option<NodeId>,
         renderer_focused: &mut Option<u32>,
         leaving: &mut Option<LeavingField>,
+        editor: Option<u32>,
         batch: &mut Batch,
     ) {
+        let own = Self::own_focus(dom, bridge, focused, renderer_focused, leaving);
+        if let Some(node_id) = editor.or(own) {
+            batch.write(compose_rust::protocol::Mutation::RequestFocus { node_id });
+        }
+    }
+
+    /// The node the page's own focus moved to since the last frame, 0 for none.
+    fn own_focus(
+        dom: &HtmlDom,
+        bridge: &PlanBridge,
+        focused: &mut Option<NodeId>,
+        renderer_focused: &mut Option<u32>,
+        leaving: &mut Option<LeavingField>,
+    ) -> Option<u32> {
         let dom_focused = dom.explicit_focused();
         *focused = dom_focused;
         match leaving {
             // The page keeps the field focused until the field says it lost the focus, so
             // that `change`, `blur` and the new element's `focus` come in that order.
             Some(leaving) if dom_focused == Some(leaving.field) => {
-                if !leaving.asked {
-                    leaving.asked = true;
-                    *renderer_focused = leaving.to.and_then(|node| bridge.focus_target_id(node));
-                    batch.write(compose_rust::protocol::Mutation::RequestFocus {
-                        node_id: renderer_focused.unwrap_or(0),
-                    });
+                if leaving.asked {
+                    return None;
                 }
-                return;
+                leaving.asked = true;
+                *renderer_focused = leaving.to.and_then(|node| bridge.focus_target_id(node));
+                return Some(renderer_focused.unwrap_or(0));
             }
             _ => *leaving = None,
         }
         let desired = dom_focused.and_then(|node| bridge.focus_target_id(node));
-        if desired != *renderer_focused {
-            *renderer_focused = desired;
-            batch.write(compose_rust::protocol::Mutation::RequestFocus {
-                node_id: desired.unwrap_or(0),
-            });
+        if desired == *renderer_focused {
+            return None;
         }
+        *renderer_focused = desired;
+        Some(desired.unwrap_or(0))
     }
 }
 

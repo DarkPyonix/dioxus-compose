@@ -276,6 +276,14 @@ fn apply_appearance(list: &mut DisplayList, appearance_is_none: impl Fn(NodeId) 
     }
 }
 
+/// Says on each entry whether the page does something with a press on it, which the document
+/// does not know: listeners are the page's.
+fn mark_presses(list: &mut DisplayList, takes_press: impl Fn(NodeId) -> bool) {
+    for entry in &mut list.entries {
+        entry.takes_press = takes_press(entry.node);
+    }
+}
+
 /// How an [`HtmlDom`] is set up.
 pub struct HtmlConfig {
     /// Author stylesheets, applied in order after the user-agent sheet, as if each were a
@@ -403,6 +411,9 @@ pub struct HtmlDom {
     /// (listeners, clicks, keys, semantics, cursor, user-select). Holds only for a bridge
     /// whose previous plan was made at `layout_revision` `from`.
     answers_changed: AnswersChanged,
+    /// Whether a render since the last layout added or removed a listener. An entry of the
+    /// display list says whether its box takes presses, so none is reused then.
+    listeners_changed: bool,
     /// Focus requests queued from `MountedData::set_focus`.
     focus_requests: Rc<RefCell<Vec<(NodeId, bool)>>>,
     /// `showModal()` (true) and `close()` (false) calls queued from [`DialogElement`].
@@ -548,6 +559,7 @@ impl HtmlDom {
             planned_revision: None,
             planned_from: None,
             answers_changed: AnswersChanged::default(),
+            listeners_changed: false,
             focus_requests: Rc::default(),
             dialog_requests: Rc::default(),
             modal_dialogs: std::collections::HashSet::new(),
@@ -608,6 +620,7 @@ impl HtmlDom {
         if self.state.listeners_dirty {
             self.pointer.kinds.borrow_mut().take();
             self.state.listeners_dirty = false;
+            self.listeners_changed = true;
         }
         self.flush_mounts();
     }
@@ -855,6 +868,8 @@ impl HtmlDom {
         }
         let style_span = frame_phase!(StyleResolve);
         let stylesheet_dirty = std::mem::take(&mut self.state.stylesheet_dirty);
+        let listeners_changed =
+            std::mem::take(&mut self.listeners_changed) || self.state.listeners_dirty;
         // Only styles changed, on particular nodes: the boxes are the ones of the last
         // build, and an entry whose node and the nodes around it kept their styles, and
         // whose box sits where it did, can be taken from the last list.
@@ -1013,6 +1028,8 @@ impl HtmlDom {
         // Motions a renderer plays are described anew on every build, so a build that
         // describes them takes nothing from the list before.
         let reuse = styles_only
+            // An entry says whether its box takes presses.
+            && !listeners_changed
             && !described
             && was_initialized
             && self.incremental_paint
@@ -1046,6 +1063,7 @@ impl HtmlDom {
             let mut list = built.list;
             // After the last use of `playing`, which holds the motion state mutably.
             apply_appearance(&mut list, |node| self.appearance_is_none(node));
+            mark_presses(&mut list, |node| self.takes_press(node));
             if animating {
                 list.transitions = transitions(&scan, self.current.as_ref(), &list);
             }
@@ -1074,6 +1092,7 @@ impl HtmlDom {
             );
             let mut list = built.list;
             apply_appearance(&mut list, |node| self.appearance_is_none(node));
+            mark_presses(&mut list, |node| self.takes_press(node));
             let change = match built.prior {
                 PriorChanges::Taken(taken) => ListChange::Known(taken.diff(&list)),
                 PriorChanges::Whole(whole) => ListChange::Since(Some(whole)),
