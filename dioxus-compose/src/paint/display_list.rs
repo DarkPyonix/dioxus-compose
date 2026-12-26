@@ -1713,19 +1713,50 @@ impl DisplayList {
 
     /// Where the point `(x, y)`, given in the coordinates `node` was laid out in, is
     /// drawn: the opposite of [`DisplayList::local_point`]. `None` for a node not in the
-    /// list and for a point a 3D transform puts behind the viewer.
+    /// list and for a point a 3D transform puts behind the viewer. Scroll positions are
+    /// taken as zero; see [`DisplayList::project_scrolled`].
     pub fn project(&self, node: NodeId, x: f32, y: f32) -> Option<(f32, f32)> {
+        self.project_scrolled(node, x, y, |_| (0.0, 0.0))
+    }
+
+    /// Like [`DisplayList::project`], for a renderer that has scrolled containers: what is
+    /// inside one is drawn that much further up and left. `scroll_offset` is the one
+    /// [`DisplayList::hit_test_scrolled`] takes, so a point projected from a visible box is
+    /// a point that finds it.
+    pub fn project_scrolled(
+        &self,
+        node: NodeId,
+        x: f32,
+        y: f32,
+        scroll_offset: impl Fn(NodeId) -> (f32, f32),
+    ) -> Option<(f32, f32)> {
         let by_node: HashMap<NodeId, &NodeEntry> = self
             .entries
             .iter()
             .map(|entry| (entry.node, entry))
             .collect();
-        let mut current = Some(*by_node.get(&node)?);
+        let entry = *by_node.get(&node)?;
+        if !self.entries.iter().any(NodeEntry::is_transformed) {
+            let mut point = (x, y);
+            let mut container = entry.scroll_parent;
+            while let Some(id) = container {
+                let (sx, sy) = scroll_offset(id);
+                point = (point.0 - sx, point.1 - sy);
+                container = by_node.get(&id).and_then(|entry| entry.scroll_parent);
+            }
+            return Some(point);
+        }
+        let mut current = Some(entry);
         let mut point = (x, y);
         let mut seen = HashSet::new();
         while let Some(entry) = current {
             if !seen.insert(entry.node) {
                 break;
+            }
+            // The content of a box moves with its scroll position, the box itself does not.
+            if entry.node != node && entry.scroll.is_some() {
+                let (sx, sy) = scroll_offset(entry.node);
+                point = (point.0 - sx, point.1 - sy);
             }
             if let Some(map) = entry.drawn_map() {
                 point = map.apply(point.0, point.1)?;

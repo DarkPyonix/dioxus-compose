@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### HTML: the pointer finds the row it is over in a scrolled container
+
+Inside a container that was scrolled, `:hover`, `:active` and the pointer listeners went to
+the box that would have been there with nothing scrolled. They go to the one that is drawn
+there. (#374)
+
 ### An application quits cleanly with a page open
 
 A process that ended with an `HtmlView`, a `WidgetView` or a `DioxusView` still mounted could
