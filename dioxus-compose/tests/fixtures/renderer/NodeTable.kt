@@ -38,6 +38,7 @@ import dev.darkpyonix.composerust.protocol.WidgetKind
 import dev.darkpyonix.composerust.protocol.Modifier as ProtocolModifier
 import dev.darkpyonix.composerust.foundation.code.CodeEditorModel
 import dev.darkpyonix.composerust.foundation.code.CodePosition
+import dev.darkpyonix.composerust.foundation.code.DocumentHistories
 import dev.darkpyonix.composerust.foundation.codeEvents
 import dev.darkpyonix.composerust.foundation.contentPaddingDp
 import dev.darkpyonix.composerust.foundation.wordWrapRule
@@ -451,6 +452,9 @@ class NodeTable {
      * did, a list per batch, for as long as any editor exists.
      */
     private val codeNodeList = ArrayList<Node>()
+
+    /** The undo histories of the documents the application named, kept past their editors. */
+    internal val documentHistories = DocumentHistories()
     private val rootChildren = mutableStateListOf<Int>()
     private val errors = mutableListOf<TableError>()
 
@@ -755,6 +759,13 @@ class NodeTable {
     var window: Window? by mutableStateOf(null)
         private set
 
+    /**
+     * How every window of this table pulls a node carrying a `TearOffKey` out into a window of
+     * its own, or null where none can. Set by the platform's window manager; a window that
+     * provides `LocalTearOffDrag` itself overrides it.
+     */
+    var tearOffDrag: dev.darkpyonix.composerust.runtime.TearOffDrag? by mutableStateOf(null)
+
     /** The theme the window drawn for the `Window` node [windowId] uses; node 0 is the application's. */
     fun themeFor(windowId: Int): Theme? =
         if (windowId == ROOT_ID) theme else windowThemes[windowId] ?: theme
@@ -825,6 +836,7 @@ class NodeTable {
      * nothing: every event the Renderer sends is a batch.
      */
     internal fun drainEvents(into: MutableList<HostEvent>) {
+        applyWaitingCodeLists()
         // What is reported as where it ended up, the selection and the lines on screen, is
         // said once for the whole batch: several moves in it are one report.
         // By index over a kept list: collecting what an editor queued reports it and creates
@@ -850,6 +862,8 @@ class NodeTable {
         // Asked once the whole batch is in, because a batch may start an animation before
         // the record that gives it something to play on.
         animations.afterBatch(failAfterBatch)
+        applyWaitingCodeLists()
+        documentHistories.afterBatch()
         batchSerial++
         if (errors.isEmpty()) return
         for (index in errors.indices) into.add(errors[index])
@@ -873,8 +887,11 @@ class NodeTable {
         animations.clear()
         scrolls.clear()
         nodes.clear()
+        // The documents outlive their editors: the Host shows them again from what it holds.
+        for (node in codeNodeList) node.code?.let(documentHistories::remove)
         codeNodes.clear()
         codeNodeList.clear()
+        waitingCodeLists.clear()
         rootChildren.clear()
         errors.clear()
         outbox.clear()
@@ -1570,6 +1587,7 @@ class NodeTable {
             fail(TableError.UNSUPPORTED_PROPERTY, "$command on ${node.widget}")
             return null
         }
+        applyWaitingCodeLists(node)
         return node to code
     }
 
@@ -1582,6 +1600,7 @@ class NodeTable {
             TableError.UNSUPPORTED_PROPERTY,
             "EditCode on ${node.widget}",
         )
+        applyWaitingCodeLists(node)
         code.hostEdit(
             mutation.requestId,
             mutation.baseVersion,
@@ -1607,6 +1626,7 @@ class NodeTable {
         if (mutation.malformed != null) {
             val node = nodes[mutation.nodeId] ?: return
             val code = node.code ?: return
+            applyWaitingCodeLists(node)
             code.hostEditGroupUnreadable(mutation.requestId, mutation.baseVersion, null)
             collectCode(node)
             return
@@ -1628,41 +1648,27 @@ class NodeTable {
 
     /**
      * Hands a code editor what the Host just set on it. The text is compared with the
-     * document rather than applied, and the two lists are read record by record, so a bad
-     * record costs that record and nothing else.
+     * document rather than applied. The lists that name lines of the document wait in
+     * [waitingCodeLists].
      */
     private fun feedCode(node: Node, kind: PropertyKind, value: PropertyValue) {
         val code = node.code ?: return
         when (kind) {
-            PropertyKind.Text -> code.setHostText((value as? PropertyValue.Text)?.value ?: "")
-            PropertyKind.Decorations -> code.setDecorations(
-                (value as? PropertyValue.Bytes)?.value?.let { bytes ->
-                    CodeEditorRecords.decodeDecorations(bytes) { message ->
-                        fail(TableError.INVALID_CODE_EDIT, "decorations on node ${node.id}: $message")
-                    }
-                } ?: emptyList(),
-            )
-            PropertyKind.SyntaxSpans -> code.setSyntaxSpans(
-                (value as? PropertyValue.Bytes)?.value?.let { bytes ->
-                    CodeEditorRecords.decodeSyntaxSpans(bytes) { message ->
-                        fail(TableError.INVALID_CODE_EDIT, "syntax spans on node ${node.id}: $message")
-                    }
-                } ?: emptyList(),
-            )
-            PropertyKind.Folds -> code.setFolds(
-                (value as? PropertyValue.Bytes)?.value?.let { bytes ->
-                    CodeEditorRecords.decodeFolds(bytes) { message ->
-                        fail(TableError.INVALID_CODE_EDIT, "folds on node ${node.id}: $message")
-                    }
-                } ?: emptyList(),
-            )
-            PropertyKind.GutterDecorations -> code.setGutterDecorations(
-                (value as? PropertyValue.Bytes)?.value?.let { bytes ->
-                    CodeEditorRecords.decodeGutterDecorations(bytes) { message ->
-                        fail(TableError.INVALID_CODE_EDIT, "gutter decorations on node ${node.id}: $message")
-                    }
-                } ?: emptyList(),
-            )
+            PropertyKind.Text -> documentHistories.setText(code, (value as? PropertyValue.Text)?.value ?: "")
+            // An empty name is no name.
+            PropertyKind.DocumentKey ->
+                documentHistories.setKey(code, (value as? PropertyValue.Text)?.value?.takeIf { it.isNotEmpty() })
+            PropertyKind.Decorations,
+            PropertyKind.SyntaxSpans,
+            PropertyKind.Folds,
+            PropertyKind.GutterDecorations,
+            PropertyKind.ViewZones,
+            -> {
+                val list = CodeList(node, kind)
+                // Set twice in one batch, the last one counts, and it is read once.
+                if (list !in waitingCodeLists) waitingCodeLists += list
+                return
+            }
             // Read where the editor is drawn, which knows how wide it is. Here a rule that is
             // not one is said once, when it arrives.
             PropertyKind.WordWrap -> {
@@ -1672,13 +1678,6 @@ class NodeTable {
                 }
                 return
             }
-            PropertyKind.ViewZones -> code.setViewZones(
-                (value as? PropertyValue.Bytes)?.value?.let { bytes ->
-                    CodeEditorRecords.decodeViewZones(bytes) { message ->
-                        fail(TableError.INVALID_CODE_EDIT, "view zones on node ${node.id}: $message")
-                    }
-                } ?: emptyList(),
-            )
             // Read where the editor is drawn. Here it is only checked, so that a record
             // that cannot be read is said once, when it arrives.
             PropertyKind.CodeEditorColors -> {
@@ -1723,6 +1722,70 @@ class NodeTable {
                 code.hearsCaretRect = value is PropertyValue.Integer
                 return
             }
+            else -> return
+        }
+        collectCode(node)
+    }
+
+    /** A list of a code editor's that names lines of its document. */
+    private data class CodeList(val node: Node, val kind: PropertyKind)
+
+    /**
+     * The lists this batch set, not yet given to their editors. A batch says an editor's text,
+     * its document's name and its lists in any order, and a text or a name that comes after a
+     * list opens a document, which has no lists. So a list is read once the batch is in, or
+     * when a command comes for its editor, which acts on what was set before it.
+     */
+    private val waitingCodeLists = ArrayList<CodeList>()
+
+    /** Gives the editor of [only], or every editor, the lists that wait for it. */
+    internal fun applyWaitingCodeLists(only: Node? = null) {
+        if (waitingCodeLists.isEmpty()) return
+        val lists = waitingCodeLists.filter { only == null || it.node === only }
+        waitingCodeLists.removeAll(lists)
+        for (list in lists) if (!list.node.removed) applyCodeList(list.node, list.kind)
+    }
+
+    /** Reads the list [kind] of [node] record by record: a bad record costs that record and nothing else. */
+    private fun applyCodeList(node: Node, kind: PropertyKind) {
+        val code = node.code ?: return
+        val value = node.props[kind]
+        when (kind) {
+            PropertyKind.Decorations -> code.setDecorations(
+                (value as? PropertyValue.Bytes)?.value?.let { bytes ->
+                    CodeEditorRecords.decodeDecorations(bytes) { message ->
+                        fail(TableError.INVALID_CODE_EDIT, "decorations on node ${node.id}: $message")
+                    }
+                } ?: emptyList(),
+            )
+            PropertyKind.SyntaxSpans -> code.setSyntaxSpans(
+                (value as? PropertyValue.Bytes)?.value?.let { bytes ->
+                    CodeEditorRecords.decodeSyntaxSpans(bytes) { message ->
+                        fail(TableError.INVALID_CODE_EDIT, "syntax spans on node ${node.id}: $message")
+                    }
+                } ?: emptyList(),
+            )
+            PropertyKind.Folds -> code.setFolds(
+                (value as? PropertyValue.Bytes)?.value?.let { bytes ->
+                    CodeEditorRecords.decodeFolds(bytes) { message ->
+                        fail(TableError.INVALID_CODE_EDIT, "folds on node ${node.id}: $message")
+                    }
+                } ?: emptyList(),
+            )
+            PropertyKind.GutterDecorations -> code.setGutterDecorations(
+                (value as? PropertyValue.Bytes)?.value?.let { bytes ->
+                    CodeEditorRecords.decodeGutterDecorations(bytes) { message ->
+                        fail(TableError.INVALID_CODE_EDIT, "gutter decorations on node ${node.id}: $message")
+                    }
+                } ?: emptyList(),
+            )
+            PropertyKind.ViewZones -> code.setViewZones(
+                (value as? PropertyValue.Bytes)?.value?.let { bytes ->
+                    CodeEditorRecords.decodeViewZones(bytes) { message ->
+                        fail(TableError.INVALID_CODE_EDIT, "view zones on node ${node.id}: $message")
+                    }
+                } ?: emptyList(),
+            )
             else -> return
         }
         collectCode(node)
@@ -2097,6 +2160,7 @@ class NodeTable {
         node.removed = true
         if (codeNodes.remove(nodeId) != null) {
             codeNodeList.remove(node)
+            node.code?.let(documentHistories::remove)
             // A query the editor had not answered yet is answered now, with nothing on
             // screen: it never will be otherwise.
             for (request in node.code?.abandonQueries().orEmpty()) {
@@ -2261,7 +2325,7 @@ class NodeTable {
 
         /** The widgets that can take text from the input method without being a text field. */
         internal val BOX_TEXT_INPUT_WIDGETS: Set<WidgetKind> =
-            setOf(WidgetKind.Box, WidgetKind.Column, WidgetKind.Row)
+            setOf(WidgetKind.Box, WidgetKind.Column, WidgetKind.Row, WidgetKind.AbsoluteBox)
 
         internal fun supportsProperty(widget: WidgetKind, property: PropertyKind): Boolean =
             when (property) {
@@ -2760,6 +2824,8 @@ class NodeTable {
                 // Room that scrolls with the text, and a gutter whose columns stay put.
                 PropertyKind.ContentPaddingDp,
                 PropertyKind.FixedGutterColumns,
+                // The name its document's undo history is kept under.
+                PropertyKind.DocumentKey,
                 -> widget == WidgetKind.CodeEditor
 
                 PropertyKind.OnCompositionChange ->
