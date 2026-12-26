@@ -1000,6 +1000,7 @@ impl Painter<'_, '_> {
             pointer_events: true,
             takes_press: false,
             radii: None,
+            corner_shape: 1.0,
             shadows: Vec::new(),
             clip: placed.clip,
             clips_children: false,
@@ -1220,7 +1221,11 @@ impl Painter<'_, '_> {
         }
 
         entry.outline = outline(style);
-        entry.radii = corner_radii(style, entry.rect.width, entry.rect.height);
+        let corner_shape = corner_shape(style);
+        if corner_shape.is_finite() {
+            entry.radii = corner_radii(style, entry.rect.width, entry.rect.height);
+            entry.corner_shape = corner_shape;
+        }
 
         entry.shadows = style
             .slow_clone_box_shadow()
@@ -1614,6 +1619,20 @@ fn border_line(style: BorderStyle) -> BorderLine {
         BorderStyle::Outset => BorderLine::Outset,
         BorderStyle::None | BorderStyle::Hidden => BorderLine::None,
     }
+}
+
+/// The `superellipse()` parameter all four corners share: 1 for `round`, infinity for
+/// `square`.
+///
+/// The renderer curves the corners of a box all alike and only outwards, so corners that
+/// differ from each other, and the straight and inward shapes below 1 (`bevel`, `scoop`,
+/// `notch`), are drawn as `round`.
+fn corner_shape(style: &ComputedValues) -> f32 {
+    let shape = style.slow_clone_corner_top_left_shape();
+    let alike = shape == style.slow_clone_corner_top_right_shape()
+        && shape == style.slow_clone_corner_bottom_right_shape()
+        && shape == style.slow_clone_corner_bottom_left_shape();
+    if alike && shape.k > 1.0 { shape.k } else { 1.0 }
 }
 
 /// The four corner radii, percentages resolved against the border box and reduced the way
