@@ -191,6 +191,80 @@ div { width: 40px; height: 40px; background-color: rgb(0, 0, 255); }
     assert_eq!(square.modifier(ModifierSlot::CornerEach), None);
 }
 
+/// The boxes differ in `corner-shape`, on a 26px radius.
+fn corner_shapes() -> (BaseDocument, Plan) {
+    plan_html(
+        r#"<!DOCTYPE html><html><head><style>
+html, body { margin: 0; }
+div { width: 200px; height: 100px; background-color: rgb(0, 0, 255); border-radius: 26px; }
+#squircle { corner-shape: squircle; border: 2px solid rgb(0, 0, 0); overflow: hidden; }
+#round { corner-shape: round; }
+#square { corner-shape: square; }
+#bevel { corner-shape: bevel; }
+#mixed { corner-shape: squircle round; }
+</style></head><body><div id="squircle"></div><div id="round"></div><div id="square"></div><div
+id="bevel"></div><div id="mixed"></div></body></html>"#,
+    )
+}
+
+/// The radius and the smoothing a node's corners are drawn with.
+fn corner_of(node: &PlanNode) -> (Option<f32>, Option<f32>) {
+    let radius = match node.modifier(ModifierSlot::Shape) {
+        Some(PlanModifier::Shape { radius }) => Some(*radius),
+        _ => None,
+    };
+    let smoothing = match node.modifier(ModifierSlot::CornerCurve) {
+        Some(PlanModifier::CornerCurve(smoothing)) => Some(*smoothing),
+        _ => None,
+    };
+    assert_eq!(node.modifier(ModifierSlot::CornerEach), None, "{node:#?}");
+    (radius, smoothing)
+}
+
+/// `squircle` is `superellipse(2)`: the arc with the same depth on the diagonal has
+/// (1 - 0.5^(1/4)) / (1 - 0.5^(1/2)) = 0.5432 of the radius, and smoothing 1/0.5432 - 1 =
+/// 0.8409 makes its ends reach the CSS radius. `overflow: hidden` cuts the content to the
+/// same curve, on the radius less the 2px border.
+#[test]
+fn fr34_corner_shape_squircle_sends_the_curve() {
+    let (doc, plan) = corner_shapes();
+    let near = |(radius, smoothing): (Option<f32>, Option<f32>), css_radius: f32| {
+        let (radius, smoothing) = (radius.expect("a radius"), smoothing.expect("a curve"));
+        assert!((radius - 0.543_2 * css_radius).abs() < 0.01, "{radius}");
+        assert!((smoothing - 0.840_9).abs() < 0.001, "{smoothing}");
+    };
+    let squircle = key(&doc, "squircle");
+    near(corner_of(node(&plan, squircle)), 26.0);
+    let PlanKey::Node(id) = squircle else {
+        panic!("a box is drawn as its own node: {squircle:?}");
+    };
+    near(corner_of(node(&plan, PlanKey::ClipContent(id))), 24.0);
+
+    assert_eq!(
+        corner_of(node(&plan, key(&doc, "round"))),
+        (Some(26.0), None)
+    );
+}
+
+#[test]
+fn fr34_corner_shape_square_has_no_radius() {
+    let (doc, plan) = corner_shapes();
+    assert_eq!(corner_of(node(&plan, key(&doc, "square"))), (None, None));
+}
+
+/// A shape that is not drawn, and corners that differ from each other, are `round`.
+#[test]
+fn fr34_corner_shape_not_drawn_is_round() {
+    let (doc, plan) = corner_shapes();
+    for id in ["bevel", "mixed"] {
+        assert_eq!(
+            corner_of(node(&plan, key(&doc, id))),
+            (Some(26.0), None),
+            "{id}"
+        );
+    }
+}
+
 /// #outer is at (100, 50) on the page and #inner at (30, 20) inside it, so (130, 70) on
 /// the page. In the plan #inner is #outer's child, 30 and 20 from #outer's corner.
 #[test]

@@ -29,6 +29,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::marker::PhantomData;
+use std::mem::ManuallyDrop;
 use std::pin::pin;
 use std::rc::Rc;
 use std::task::Context;
@@ -90,13 +91,19 @@ struct Island {
 
 #[derive(Default)]
 struct Registry {
-    islands: HashMap<u32, Island>,
+    /// Dropped one by one as their handles go, never with the thread: a `VirtualDom` hands its
+    /// signals back to a thread local of its own on drop, and when the thread ends that one may
+    /// be gone first, where the panic ends the process.
+    islands: ManuallyDrop<HashMap<u32, Island>>,
     next_token: u32,
     next_slot: u32,
     free_slots: Vec<u32>,
     /// The pages that need another frame: a widget was written that the renderer has not
     /// measured, or a widget tree changed after the page was laid out.
     pending: HashSet<u32>,
+    /// The editor of each page that was asked to take the keyboard, by the page. The page
+    /// writes it with its own focus, whose change would otherwise take the keyboard back.
+    focus: HashMap<u32, u32>,
 }
 
 impl Registry {
@@ -486,6 +493,12 @@ pub(crate) fn render_islands(owner: u32, batch: &mut Batch) {
             if island.owner != owner {
                 return false;
             }
+            if let crate::hooks::EditorRequest::Focus { .. } = request {
+                if let Some(editor) = island.renderer.editor_node(token) {
+                    registry.focus.insert(owner, editor);
+                }
+                return true;
+            }
             std::mem::swap(island.renderer.batch_mut(), batch);
             island.renderer.apply_editor_request(request);
             std::mem::swap(island.renderer.batch_mut(), batch);
@@ -497,6 +510,12 @@ pub(crate) fn render_islands(owner: u32, batch: &mut Batch) {
     });
 }
 
+/// The code editor in the page `owner` that was asked to take the keyboard since the page last
+/// drew.
+pub(crate) fn take_focus(owner: u32) -> Option<u32> {
+    REGISTRY.with_borrow_mut(|registry| registry.focus.remove(&owner))
+}
+
 /// Asks the renderer how big every attached widget is, in one call, with at most `width`
 /// dp of room, and returns the page nodes whose measured size changed. A widget that was
 /// written in an earlier call is applied by now; one that was written in this call is not
@@ -505,7 +524,7 @@ pub(crate) fn refresh(owner: u32, width: f32) -> Vec<NodeId> {
     REGISTRY.with_borrow_mut(|registry| {
         let mut requests = MeasureRequests::new();
         let mut tokens = Vec::new();
-        for (&token, island) in &registry.islands {
+        for (&token, island) in registry.islands.iter() {
             if let (true, true, Some(root)) = (island.owner == owner, island.attached, island.root)
             {
                 let _ = requests.node(

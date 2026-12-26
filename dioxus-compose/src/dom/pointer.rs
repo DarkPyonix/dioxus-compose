@@ -473,15 +473,26 @@ impl HtmlDom {
         };
         // The document root has a box only if the page drew one; its reports come from the
         // page's top box, whose space is the document's.
+        //
+        // Either way the point is where the pointer is in the window, with the content of a
+        // scrolled container where it is drawn, and the box there is looked for the same way.
         let point = match list.get(node).map(|entry| (entry.rect.x, entry.rect.y)) {
-            Some(origin) => match list.project(node, origin.0 + input.x, origin.1 + input.y) {
-                Some(point) => point,
-                None => return false,
-            },
+            Some(origin) => {
+                let scrolls = self.scrolls.borrow();
+                match list.project_scrolled(
+                    node,
+                    origin.0 + input.x,
+                    origin.1 + input.y,
+                    |container| scrolls.offset(container),
+                ) {
+                    Some(point) => point,
+                    None => return false,
+                }
+            }
             None if node == self.root => (input.x, input.y),
             None => return false,
         };
-        let hit = list.hit_test(point.0, point.1);
+        let hit = self.hit_test(point.0, point.1);
 
         let kind = input.kind;
         let pointer = input.pointer_id;
@@ -933,6 +944,17 @@ impl HtmlDom {
         if *self.pointer.has_author_user_select.borrow() != Some(false) {
             self.pointer.author.borrow_mut().take();
         }
+    }
+
+    /// Whether the page does something with a press on `node` itself: it takes clicks, or has
+    /// a pointer listener of its own.
+    pub(crate) fn takes_press(&self, node: NodeId) -> bool {
+        self.is_click_target(node)
+            || self
+                .state
+                .listeners(node)
+                .iter()
+                .any(|event| kinds_for(event) != 0)
     }
 
     /// The kinds of report `node` takes, 0 when it is not subscribed.

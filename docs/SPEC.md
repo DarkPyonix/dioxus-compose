@@ -1931,6 +1931,11 @@ if design.is_apple() {
    - 테스트 `fr34_aria_role_label_and_state_reach_the_renderer_as_semantics`, `fr34_semantics_name_comes_from_text_without_a_label`, `fr34_semantics_click_action_dispatches_onclick`, `fr34_semantics_unchanged_frame_sends_nothing`. VoiceOver로 읽히는 이름과 AXPress는 native-image 빌드에서 §7의 수동 체크리스트로 확인한다.
    - [리더, 2026-11-23] **모달과 콤보 상자(compose-rust FR-71 기준 9, 10).** `role`의 `combobox`, `listbox`, `option`은 compose-rust의 `ComboBox`(20), `ListBox`(21), `Option`(22) 역할이 된다. `aria-modal="true"`인 요소와 `showModal()`로 연 `<dialog>`는 의미 상태의 모달 비트(14)를 싣는다. 그래서 그 요소가 열려 있는 동안 그 부트리 밖은 접근성 트리에서 빠진다. `showModal()` 없이 `open` 속성만으로 연 `<dialog>`는 모달이 아니다(HTML에서의 뜻과 같다). 페이지는 스크립트를 돌리지 않으므로, `showModal()`과 `close()`는 `onmounted`가 준 요소(`MountedData`)와 `HtmlDom`에서 부른다. `aria-activedescendant="id"`는 같은 문서에서 그 `id`를 가진 요소가 된 노드의 번호를 `ActiveDescendant`(속성 219)로 보낸다. 그 `id`의 요소가 없거나 노드가 되지 않았으면 속성을 보내지 않는다(지운다). 값이 바뀌면 그 노드의 속성 레코드 하나만 나간다. Compose 위젯으로 쓴 화면에서는 렌더러 노드 번호가 앱에 오지 않으므로, 옵션 위젯이 `descendant_key`로 자기 이름을 정하고 콤보 상자 위젯이 `active_descendant`로 그 이름을 가리킨다(리더 결정 2026-11-25, owner-questions-pA.md 선택지 A). 이름은 HTML의 `id`처럼 풀리고, 같은 규칙(그 이름의 위젯이 없으면 지운다, 바뀔 때만 레코드 하나)을 따른다. 테스트 `fr34_aria_combobox_listbox_option_roles_reach_the_renderer`, `fr34_aria_modal_sets_the_modal_bit`, `fr34_aria_activedescendant_sends_the_option_node`, `fr34_aria_activedescendant_change_sends_one_record`, `fr15_active_descendant_names_the_keyed_widget`, `fr15_active_descendant_change_sends_one_record`. 플랫폼에서 읽히는 모습은 compose-rust FR-71의 손 확인(#141)을 따른다.
 9. [leader, provisional] (darkpyonix leader, 2026-11-15) **SVG `<img>`의 `currentColor`(#273).** `<img>`가 가리키는 SVG 안의 `currentColor`는 그 요소의 계산된 CSS `color`로 그려진다. `color`가 바뀌면(규칙, 클래스, 전환) 다음 배치에서 새 색으로 다시 그려진다. `currentColor`가 없는 SVG와 SVG가 아닌 이미지는 지금과 같다. 색마다 렌더러에 등록하는 자산은 상한이 있어, 색 애니메이션이 자산을 끝없이 늘리지 않는다. 검증: `color: rgb(0,128,0)`인 요소의 SVG가 `#008000`으로 그려지고, 색이 바뀌면 새 색으로 그려진다(`fr34_svg_img_takes_current_color_from_its_element`). 색이 상한보다 많이 바뀌어도 등록된 자산 수가 상한을 넘지 않는다.
+10. [leader 승인] (darkpyonix leader, 2026-12-26, #372) **`corner-shape`(#372).** 바깥으로 볼록한 값을 그린다. `round`는 지금과 같고, `square`는 반지름 0이며, `squircle`과 1보다 큰 `superellipse(K)`는 렌더러의 `CornerCurve`로 그린다. 새 와이어는 없다.
+   - **옮기는 법.** CSS의 반지름을 그대로 쓰면 더 둥글어 보인다. 대각선에서 깊이가 같은 원호의 반지름 `r' = r (1 - 0.5^(1/2^K)) / (1 - √0.5)`를 `CornerEach`로, `min(1, r/r' - 1)`을 `CornerCurve`로 보낸다. `squircle`(K=2)이면 `r' = 0.543r`, 매끄러움 0.841이다. 계산으로 비교하면 26px에서 CSS 곡선과 가장 크게 벌어지는 곳이 0.12px이다.
+   - 배경, 테두리, 그림자, `overflow: hidden`이 같은 곡선을 따른다.
+   - **한계.** 안으로 들어가거나 곧은 값(`bevel`, `scoop`, `notch`, 1보다 작은 `superellipse`)과 네 모서리의 곡선이 서로 다른 상자는 `round`로 그린다. 이때도 `@supports`는 참이다. stylo가 속성 단위로만 켜고 끌 수 있기 때문이다.
+   - 기준: `border-radius: 26px; corner-shape: squircle`이 위의 두 값을 보내고 `round`는 `CornerCurve`를 보내지 않는다(fr34_corner_shape_squircle_sends_the_curve). `square`는 반지름을 보내지 않는다(fr34_corner_shape_square_has_no_radius). `bevel`은 `round`와 같은 레코드를 보낸다(fr34_corner_shape_not_drawn_is_round).
 
 #### FR-34.1 CSS transform 전부 (`Agreed`, 목표 M14, 10-18)
 
@@ -2271,6 +2276,7 @@ FR-9이 텍스트 하나에 대해 정한 것을 문서 하나로 넓힙니다. 
 - 이벤트 핸들러는 `on_change`(확정된 변경, `OnValueChange`), `on_edit_rejected`, `on_hover`, `on_save`, `on_decoration_click`이다.
 - `text`가 편집기가 든 글과 같으면 아무 레코드도 나가지 않는다. 비어 있는 `syntax_spans`와 `decorations`는 속성을 보내지 않는다.
 - `use_code_editor()`가 `CodeEditorHandle`을 준다. 핸들로 `EditCode` 명령을 보낸다(서식 맞춤, 완성 수락, 파일 다시 읽기). 핸들이 어느 편집기에도 붙어 있지 않으면 그 편집은 버려진다.
+- [리더, 2026-12-26] (#378) `CodeEditorHandle::focus()`는 그 편집기에 키보드 초점을 준다. 같은 호출이 만드는 배치에 `RequestFocus` 하나로 나가고, 같은 호출에서 만들어진 편집기에도 닿는다. 같은 배치에서 여러 번 불러도 하나만 나간다. 핸들이 어느 편집기에도 붙어 있지 않으면 버려진다.
 - 변경 범위의 열은 UTF-16 코드 단위이고 줄과 열은 0부터 센다. 이 크레이트는 단위를 바꾸지 않는다.
 
 #### 38.2 수용 기준
@@ -2281,6 +2287,7 @@ FR-9이 텍스트 하나에 대해 정한 것을 문서 하나로 넓힙니다. 
 4. `CodeChanged`, `CodeEditRejected`, `CodeHovered`, `CodeSaveRequested`, `DecorationActivated` 이벤트가 각각 해당 핸들러의 값으로 도착한다.
 5. 핸들의 편집이 `EditCode` 명령 하나로 나가고, 붙어 있지 않은 핸들의 편집은 나가지 않는다.
 6. 창에 그려 한글 조합, 큰 파일, 장식을 확인하는 것은 compose-rust 38.7의 몫이고 PR #111이 병합되고 배포된 뒤에 확인한다. 그 전에는 확인하지 않았다.
+7. [리더, 2026-12-26] `focus()`가 `RequestFocus` 하나로 나간다. 편집기만 있는 화면, HTML 페이지 안의 편집기, 같은 배치에서 만들어진 편집기에서 각각 확인한다. 붙어 있지 않은 핸들의 요청은 나가지 않는다.
 
 ### FR-53 한 프로세스의 여러 창, rsx 표면 (`Draft`)
 

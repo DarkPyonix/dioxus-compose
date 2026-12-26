@@ -75,6 +75,14 @@ impl Scrolls {
             .or_else(|| self.laid_out.get(&node))
             .copied()
     }
+
+    /// How far the content of `container` has moved left and up, zero before the first
+    /// report.
+    pub(crate) fn offset(&self, container: NodeId) -> (f32, f32) {
+        self.reported
+            .get(&container)
+            .map_or((0.0, 0.0), |at| (at.x as f32, at.y as f32))
+    }
 }
 
 /// The alignments `scroll_to_with_options` asked for, as the renderer's.

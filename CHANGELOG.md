@@ -2,6 +2,42 @@
 
 ## Unreleased
 
+### HTML: the pointer finds the row it is over in a scrolled container
+
+Inside a container that was scrolled, `:hover`, `:active` and the pointer listeners went to
+the box that would have been there with nothing scrolled. They go to the one that is drawn
+there. (#374)
+
+The same goes for what a box with `overflow: hidden`, or a panel of its own, holds inside a
+scrolled container: a button in a list row was missed and the row found instead, and the part
+of an inner panel that a scroll brought into view was never found.
+
+### An application quits cleanly with a page open
+
+A process that ended with an `HtmlView`, a `WidgetView` or a `DioxusView` still mounted could
+end in a panic on its way out, and the system then reported a crash. It ends normally.
+
+### HTML: a transparent box that takes presses keeps its place in the order
+
+A box with a `z-index` below a list's could take the list's presses when it painted nothing
+and came later in the page, as a scrim behind an open menu does. The list gets them, as in a
+browser.
+
+### `CodeEditorHandle::focus`
+
+Gives the editor the keyboard, for an application that opened a file from a list or a search
+field. It works for an editor on its own, inside a page, and one made in the same call.
+
+### HTML: `corner-shape` is drawn
+
+`@supports (corner-shape: squircle)` was true and the corner was still drawn as a plain arc,
+so a page that gives its squircles a larger radius looked much too round. `square`,
+`squircle` and any `superellipse()` above 1 are now drawn, on the background, the border, the
+shadow and the edge `overflow: hidden` cuts at. The other values (`bevel`, `scoop`, `notch`
+and `superellipse()` below 1), and a box whose four corners have different shapes, are still
+drawn as `round`, and `@supports` is true for them too, because the style engine can only turn
+the property on or off as a whole. (#372)
+
 ### HTML: an input method on a focusable box
 
 An element with a `tabindex` that listens for `compositionstart`, `compositionupdate` or

@@ -609,6 +609,9 @@ pub(crate) enum EditorRequest {
         token: u32,
         offset_px: f64,
     },
+    Focus {
+        token: u32,
+    },
     EditGroup {
         token: u32,
         request_id: u32,
@@ -656,6 +659,7 @@ impl EditorRequest {
             | Self::Fold { token, .. }
             | Self::QueryPosition { token, .. }
             | Self::ScrollTo { token, .. }
+            | Self::Focus { token }
             | Self::EditGroup { token, .. }
             | Self::SetSelections { token, .. }
             | Self::InsertSnippet { token, .. }
@@ -762,6 +766,20 @@ impl CodeEditorHandle {
                 range,
                 align,
             });
+        });
+    }
+
+    /// Gives the editor the keyboard, as a press on its text does. An application calls it after
+    /// opening a file from a list whose search field had the focus. Like [`edit`](Self::edit) it
+    /// goes out with the batch the current call produces, once however often it is called.
+    pub fn focus(&self) {
+        EDITS.with_borrow_mut(|edits| {
+            let asked = edits
+                .iter()
+                .any(|edit| matches!(edit, EditorRequest::Focus { token } if *token == self.token));
+            if !asked {
+                edits.push(EditorRequest::Focus { token: self.token });
+            }
         });
     }
 
