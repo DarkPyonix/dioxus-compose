@@ -998,6 +998,7 @@ impl Painter<'_, '_> {
             border: None,
             outline: None,
             pointer_events: true,
+            takes_press: false,
             radii: None,
             shadows: Vec::new(),
             clip: placed.clip,

@@ -935,6 +935,17 @@ impl HtmlDom {
         }
     }
 
+    /// Whether the page does something with a press on `node` itself: it takes clicks, or has
+    /// a pointer listener of its own.
+    pub(crate) fn takes_press(&self, node: NodeId) -> bool {
+        self.is_click_target(node)
+            || self
+                .state
+                .listeners(node)
+                .iter()
+                .any(|event| kinds_for(event) != 0)
+    }
+
     /// The kinds of report `node` takes, 0 when it is not subscribed.
     pub(crate) fn subscribed_kinds(&self, node: NodeId) -> u32 {
         if self.pointer.kinds.borrow().is_none() {
