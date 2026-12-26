@@ -581,7 +581,7 @@ fn fr34_5_font_face_applied_later_reaches_drawn_text_and_options() {
 }
 
 /// The definition of a `@custom-media` condition lives in the cascade's data, which
-/// blitz-dom lends out only with the workspace patch.
+/// blitz-dom lends out only with the patch 0006-expose-stylist.
 #[cfg(feature = "patched-blitz")]
 mod custom_media {
     use super::*;

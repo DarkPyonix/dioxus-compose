@@ -29,8 +29,6 @@ jobs:
       - uses: actions/checkout@v4
       - name: Install the pinned Rust toolchain
         run: rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal && rustup default "$RUST_TOOLCHAIN"
-      - name: Build the patched blitz-dom
-        run: ./scripts/apply-patches.sh
       - name: Check the slices and frames
         run: cargo test --release -p dioxus-compose-markdown --lib fr37_21
 
@@ -43,8 +41,6 @@ jobs:
       - uses: actions/checkout@v4
       - name: Install the pinned Rust toolchain
         run: rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal && rustup default "$RUST_TOOLCHAIN"
-      - name: Build the patched blitz-dom
-        run: ./scripts/apply-patches.sh
       - name: Build both windows
         run: >
           cargo build --release -p dioxus-compose-markdown
@@ -61,3 +57,14 @@ jobs:
             echo "| size_markdown | $markdown |"
             echo "| difference | $((markdown - plain)) |"
           } | tee -a "$GITHUB_STEP_SUMMARY"
+
+  released-blitz:
+    name: Test on the released blitz (ubuntu-latest)
+    # The published crate gets blitz without the patches, so the HTML tests run on that too.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal && rustup default "$RUST_TOOLCHAIN"
+      - name: Run the HTML tests
+        run: ./scripts/test-released-blitz.sh

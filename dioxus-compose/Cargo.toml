@@ -13,7 +13,8 @@ keywords = ["ui", "gui", "dioxus", "compose", "desktop"]
 categories = ["gui"]
 readme = "../README.md"
 # Only the library goes to crates.io: tests, benchmarks and examples need the repository.
-exclude = ["tests/", "examples/", "benches/"]
+# The patched blitz in vendor/ stays out too: a published crate takes the releases.
+exclude = ["tests/", "examples/", "benches/", "vendor/"]
 
 [lib]
 # An rlib only. The boundary's C, JNI and wasm exports are compose-rust's, and so is the
@@ -40,9 +41,9 @@ webview = ["compose-rust/webview"]
 # Calls the blitz-dom API that scripts/patches/blitz-dom-0.3.0-beta.7/ adds, so `:focus-visible`
 # follows where the focus came from, `resolve` leaves out the layout pass the HTML path
 # lays over with its own, and `@font-face` rules inside a `@media` block that names a
-# `@custom-media` condition are read against the cascade's definitions. Off by default because the release on crates.io does
-# not have that API: a consumer of the published crate gets blitz-dom as published. The
-# workspace's checks turn it on after scripts/apply-patches.sh has built the patched copy.
+# `@custom-media` condition are read against the cascade's definitions. An application that
+# takes this crate from git turns it on: the blitz in vendor/ has the API. Off by default
+# because the release on crates.io, which the published crate gets, does not.
 patched-blitz = []
 # Times the Host's frame phases (VirtualDom, style, layout, display list, plan, records,
 # batch close) and the measure calls the renderer answers inside a frame, and exposes the
@@ -68,8 +69,9 @@ dioxus-html = { version = "0.7.10", default-features = false }
 # exactly, so a later release cannot move a box without anyone noticing: the box
 # tolerances in the layout tests are measured against this release. 0.3.0 is still in
 # beta, and the pin moves to the final release once it is published.
-blitz-dom = "=0.3.0-beta.7"
-blitz-html = "=0.3.0-beta.7"
+# The two with a path are the releases with scripts/patches/ applied; see vendor/README.md.
+blitz-dom = { version = "=0.3.0-beta.7", path = "vendor/blitz-dom" }
+blitz-html = { version = "=0.3.0-beta.7", path = "vendor/blitz-html" }
 blitz-traits = "=0.3.0-beta.7"
 # The versions blitz-dom 0.3.0-beta.7 resolves. Named here because the layout pass reads
 # Parley's lines and stylo's computed values directly.

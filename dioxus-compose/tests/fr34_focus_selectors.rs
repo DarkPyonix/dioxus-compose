@@ -5,8 +5,8 @@
 //! - `:focus-within` follows it too: blitz-dom sets the state on the focused node's
 //!   ancestors itself.
 //! - blitz-dom answers `false` for `:focus-visible` whatever the focus state is. The patch
-//!   under scripts/patches/blitz-dom-0.3.0-beta.7/ makes it follow keyboard focus, and the
-//!   test for it needs the `patched-blitz` feature.
+//!   0001-focus-visible-selector makes it follow keyboard focus, and the test for it runs
+//!   only with the `patched-blitz` feature.
 //! - stylo's servo selector parser has `:has()` switched off, so a rule using it is dropped.
 //! - `color-mix()` is parsed by stylo and resolved when the colour is converted.
 
