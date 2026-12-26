@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### HTML: an input method on a focusable box
+
+An element with a `tabindex` that listens for `compositionstart`, `compositionupdate` or
+`compositionend` takes text from the platform's input method while it has the focus, though it
+is not a field. The composition arrives as those events, and text committed without one as
+`input`. A key its `onkeydown` prevents does not reach the input method, so such an element
+should prevent only the keys it handles itself and take characters from `input`.
+
 ### HTML: a press moves the focus
 
 Pressing an element that can take the focus focuses it, as in a browser, whether or not it
