@@ -785,7 +785,8 @@ impl CodeEditorHandle {
     /// the rectangle in the window's dp (the editor's scroll and the window's zoom already in
     /// it), or with `None` where the position is not on screen: scrolled away, folded,
     /// outside the document, or in an editor that is gone. Anything it changes is in the
-    /// batch that call returns.
+    /// batch that call returns. It runs in the tree that asked, so `current_window` names the
+    /// window the question came from, and not at all once that tree is gone.
     ///
     /// A handle no editor carries asks nothing, as its edits are dropped, and `on_answer` is
     /// dropped with the question without being called.
@@ -794,11 +795,13 @@ impl CodeEditorHandle {
         position: compose_rust::code::Position,
         on_answer: impl FnOnce(Option<compose_rust::code::CodeRect>) + 'static,
     ) {
+        // The question is numbered as the batch is written, when no tree is current.
+        let on_answer = crate::dioxus_view::in_registering_tree(on_answer);
         EDITS.with_borrow_mut(|edits| {
             edits.push(EditorRequest::QueryPosition {
                 token: self.token,
                 position,
-                on_answer: std::cell::RefCell::new(Some(Box::new(on_answer))),
+                on_answer: std::cell::RefCell::new(Some(on_answer)),
             });
         });
     }

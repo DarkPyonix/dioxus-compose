@@ -401,9 +401,6 @@ struct Placed {
     /// The text-input handler of a box whose element takes text input, and that element.
     /// The handler is what marks the box to the renderer.
     text_input: Option<(u64, NodeId)>,
-    /// Whether the renderer was told the box takes text input, and so runs an input
-    /// method on it while it has the focus.
-    text_input_marked: bool,
     /// The pointer subscription as sent: the handler, the DOM node, the kinds taken, the
     /// cursor and the user-select values.
     pointer: Option<PointerSent>,
@@ -611,7 +608,7 @@ impl PlanBridge {
     pub fn runs_input_method(&self, node: NodeId) -> bool {
         self.nodes
             .get(&PlanKey::Node(node))
-            .is_some_and(|placed| placed.text_input_marked)
+            .is_some_and(|placed| placed.text_input.is_some())
     }
 
     /// The scroll node every page is placed in, once a plan has been applied. A caller that
@@ -630,6 +627,14 @@ impl PlanBridge {
     pub fn focus_target_id(&self, node: NodeId) -> Option<u32> {
         self.node_id(PlanKey::Field(node))
             .or_else(|| self.node_id(PlanKey::Node(node)))
+    }
+
+    /// Whether the renderer says when `node` gains and loses the focus, which it does for the
+    /// text fields: they take the focus from a press by themselves.
+    pub(crate) fn reports_focus(&self, node: NodeId) -> bool {
+        self.nodes
+            .get(&PlanKey::Field(node))
+            .is_some_and(|placed| matches!(placed.kind, PlanKind::TextField(_)))
     }
 
     /// Whether the renderer node drawn for `key` is inside the one drawn for `ancestor`.
@@ -1450,7 +1455,6 @@ impl PlanBridge {
                 keys: None,
                 key_up: None,
                 text_input: None,
-                text_input_marked: false,
                 pointer: None,
                 shown: String::new(),
                 active_descendant: None,
@@ -2388,8 +2392,7 @@ impl PlanBridge {
                 );
                 handler = Some(handler_id);
             }
-            placed.text_input_marked =
-                write_text_input_mark(batch, placed.id, handler) && handler.is_some();
+            write_text_input_mark(batch, placed.id, handler);
         }
 
         let mut modifiers = wire_modifiers(node, &pins, pin_origin);
@@ -2705,15 +2708,13 @@ fn text_input_target(node: &PlanNode, clicks: &dyn ClickTargets) -> Option<NodeI
 
 /// Tells the renderer that the box `node_id` takes text input, reported to `handler`, or,
 /// with `None`, that it no longer does. Called only when that changes, so an unchanged
-/// frame writes nothing. Returns whether the renderer was told.
-///
-/// The pinned renderer has no property for it yet, so nothing is written, the box stays
-/// without an input method, and its keys stay with the page as they always have. Once it
-/// has one, this writes `PropertyKind::OnTextInput` with the handler id, or
-/// `PropertyValue::None`, and returns `true`.
-fn write_text_input_mark(batch: &mut Batch, node_id: u32, handler: Option<u64>) -> bool {
-    let _ = (batch, node_id, handler);
-    false
+/// frame writes nothing.
+fn write_text_input_mark(batch: &mut Batch, node_id: u32, handler: Option<u64>) {
+    batch.write(Mutation::SetProp {
+        node_id,
+        property: PropertyKind::OnTextInput,
+        value: handler.map_or(PropertyValue::None, |id| PropertyValue::Integer(id as i64)),
+    });
 }
 
 /// Whether the text field of the element `dom` is inside `node`.
@@ -3680,8 +3681,8 @@ mod text_input_tests {
         assert_eq!(handler.event, BridgeEvent::TextInput);
         assert_eq!(handler.node, terminal);
         assert!(
-            !bridge.runs_input_method(terminal),
-            "a renderer that was not told runs no input method on the box"
+            bridge.runs_input_method(terminal),
+            "the renderer runs an input method on a marked box"
         );
 
         // A frame in which the page says the same keeps the mark it gave.
@@ -3696,6 +3697,7 @@ mod text_input_tests {
         frame(&mut dom, &mut bridge);
         let terminal = dom.element_by_id("terminal").expect("the box is there");
         assert_eq!(mark(&bridge, terminal), None, "no listener, no mark");
+        assert!(!bridge.runs_input_method(terminal));
         assert_eq!(
             bridge.handler(handler_id),
             None,

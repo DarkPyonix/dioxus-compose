@@ -50,8 +50,8 @@ use dioxus_core::{Element, ScopeId};
 use dioxus_html::{Code, Key, Location, Modifiers};
 
 use crate::dom::{
-    HtmlConfig, HtmlDom, KeyInput, PointerInput, PointerKind, PointerType, TextInputPhase,
-    WheelMode,
+    HtmlConfig, HtmlDom, KeyInput, PointerInput, PointerKind, PointerType, PressFocus,
+    TextInputPhase, WheelMode,
 };
 use crate::html::scroll::{Report, ScrollSync};
 use crate::html::{ColorScheme, NodeId, PlanKey, Rect};
@@ -170,6 +170,15 @@ pub(crate) fn titlebar_area(window: WindowSize) -> Option<Rect> {
     ))
 }
 
+/// See [`HtmlRuntime::leaving`].
+struct LeavingField {
+    field: NodeId,
+    /// The element pressed, or `None` when the press was on nothing that takes the focus.
+    to: Option<NodeId>,
+    /// Whether the renderer has been asked.
+    asked: bool,
+}
+
 /// One HTML and CSS application, running as the Host's runtime.
 pub struct HtmlRuntime {
     /// The name the page's widgets are registered under.
@@ -185,6 +194,8 @@ pub struct HtmlRuntime {
     focused: Option<NodeId>,
     /// The renderer node that last received or reported keyboard focus.
     renderer_focused: Option<u32>,
+    /// A press that is moving the focus out of a text field, until the field reports it.
+    leaving: Option<LeavingField>,
     /// The scheme the configuration names, for an application whose theme follows the
     /// system, until the renderer has reported the system's.
     configured_scheme: ColorScheme,
@@ -236,6 +247,9 @@ pub struct HtmlRuntime {
     /// Fields composing with an IME, each with the text it held when the composition
     /// started, so the composed part can be told apart from the text around it.
     composing: HashMap<NodeId, String>,
+    /// The key last left to the input method of a box, and that box, until the next event.
+    /// The renderer offers such a key to the boxes around it as well.
+    passed_key: Option<(NodeId, KeyInput)>,
     /// Clipboard text waiting to be delivered as a `paste` event.
     pending_pastes: Rc<RefCell<Vec<PendingPaste>>>,
     /// The clock the page's layout motions run on, which follows the renderer's frames.
@@ -325,6 +339,7 @@ impl HtmlRuntime {
             ),
             focused: None,
             renderer_focused: None,
+            leaving: None,
             configured_scheme,
             configured_reduced_motion,
             dom: HtmlDom::with_config_in(app, config, window),
@@ -340,6 +355,7 @@ impl HtmlRuntime {
             scroll,
             titlebar_follows_window: false,
             composing: HashMap::new(),
+            passed_key: None,
             pending_pastes: Rc::default(),
             clock: MotionClock::default(),
         }
@@ -426,6 +442,7 @@ impl HtmlRuntime {
             &self.bridge,
             &mut self.focused,
             &mut self.renderer_focused,
+            &mut self.leaving,
             &mut self.batch,
         );
         {
@@ -576,6 +593,7 @@ impl HtmlRuntime {
             &self.bridge,
             &mut self.focused,
             &mut self.renderer_focused,
+            &mut self.leaving,
             batch,
         );
         self.deliver_host_moments();
@@ -720,6 +738,52 @@ impl HtmlRuntime {
         self.dom.blur(node);
     }
 
+    /// Moves the focus to where a press took it.
+    ///
+    /// A text field takes the focus from a press by itself and reports it, and it reports
+    /// losing it, so nothing is asked for one and leaving one waits for its report. No other
+    /// box reports either: the page moves its own focus at once and asks the renderer again
+    /// on every press, since the renderer's focus may have left the box unannounced.
+    fn move_press_focus(&mut self, press: PressFocus) {
+        self.leaving = None;
+        let from = self.dom.explicit_focused();
+        let to = match press {
+            PressFocus::Element(node) if self.bridge.reports_focus(node) => return,
+            PressFocus::Element(node) => Some(node),
+            PressFocus::Nothing => None,
+            PressFocus::Renderer => {
+                if let Some(from) = from
+                    && !self.bridge.reports_focus(from)
+                {
+                    self.dom.blur(from);
+                    self.renderer_focused = None;
+                }
+                return;
+            }
+        };
+        if let Some(field) = from
+            && self.bridge.reports_focus(field)
+        {
+            self.leaving = Some(LeavingField {
+                field,
+                to,
+                asked: false,
+            });
+            // The request is written with the next frame, so there has to be one.
+            self.dom.mark_node_style_dirty(field);
+            return;
+        }
+        match (to, from) {
+            (Some(to), _) => {
+                self.dom.focus(to);
+                self.renderer_focused = None;
+                self.dom.mark_node_style_dirty(to);
+            }
+            (None, Some(from)) => self.dom.blur(from),
+            (None, None) => {}
+        }
+    }
+
     /// The text of a field reached the page: `input`, once per distinct text.
     fn deliver_text(&mut self, node: NodeId, text: &str) {
         self.deliver_focus(node);
@@ -734,6 +798,13 @@ impl HtmlRuntime {
             self.dom.composition_update(node, &data);
         }
         self.dom.input(node, text);
+    }
+
+    /// Whether the element `outer` is around `inner`.
+    fn is_around(&self, outer: NodeId, inner: NodeId) -> bool {
+        let document = self.dom.document();
+        let parent = |node: &NodeId| document.get_node(*node).and_then(|node| node.parent);
+        std::iter::successors(parent(&inner), parent).any(|node| node == outer)
     }
 
     /// What the IME has composed in `node` since its composition started from `base`.
@@ -769,6 +840,12 @@ impl HtmlRuntime {
             if self.focused == Some(node) {
                 self.focused = None;
             }
+            if let Some(leaving) = self.leaving.take_if(|leaving| leaving.field == node)
+                && let Some(to) = leaving.to
+            {
+                // The field went away before it could report that it lost the focus.
+                self.dom.focus(to);
+            }
             self.typed.remove(&node);
             self.edited.remove(&node);
             self.composing.remove(&node);
@@ -785,10 +862,26 @@ impl HtmlRuntime {
         bridge: &PlanBridge,
         focused: &mut Option<NodeId>,
         renderer_focused: &mut Option<u32>,
+        leaving: &mut Option<LeavingField>,
         batch: &mut Batch,
     ) {
         let dom_focused = dom.explicit_focused();
         *focused = dom_focused;
+        match leaving {
+            // The page keeps the field focused until the field says it lost the focus, so
+            // that `change`, `blur` and the new element's `focus` come in that order.
+            Some(leaving) if dom_focused == Some(leaving.field) => {
+                if !leaving.asked {
+                    leaving.asked = true;
+                    *renderer_focused = leaving.to.and_then(|node| bridge.focus_target_id(node));
+                    batch.write(compose_rust::protocol::Mutation::RequestFocus {
+                        node_id: renderer_focused.unwrap_or(0),
+                    });
+                }
+                return;
+            }
+            _ => *leaving = None,
+        }
         let desired = dom_focused.and_then(|node| bridge.focus_target_id(node));
         if desired != *renderer_focused {
             *renderer_focused = desired;
@@ -815,6 +908,7 @@ impl HtmlRuntime {
             return Err(ProtocolError::InvalidValueKind(0));
         }
         let node = handler.node;
+        let passed_key = self.passed_key.take();
         match (handler.event, &event.payload) {
             (BridgeEvent::Click, EventPayload::Clicked) => {
                 self.dom.click_node(node);
@@ -837,8 +931,14 @@ impl HtmlRuntime {
                     self.renderer_focused = None;
                 }
                 self.deliver_blur(node);
+                if let Some(leaving) = self.leaving.take_if(|leaving| leaving.field == node)
+                    && let Some(to) = leaving.to
+                {
+                    self.dom.focus(to);
+                }
             }
             (BridgeEvent::FocusGained, EventPayload::FocusGained) => {
+                self.leaving = None;
                 self.renderer_focused = Some(event.node_id);
                 self.deliver_focus(node);
             }
@@ -860,6 +960,15 @@ impl HtmlRuntime {
                     self.composing.contains_key(&node) || self.dom.text_input_composing().is_some();
                 let input = wire_key_input(*key, modifiers, *repeat, *code, text, is_composing);
                 let dom_code = input.code;
+                // A key left to an input method goes on up the renderer's tree. The page
+                // heard it at every element around the box when it bubbled there.
+                if let Some((from, passed)) = passed_key
+                    && passed == input
+                    && self.is_around(node, from)
+                {
+                    self.passed_key = Some((from, passed));
+                    return Ok(0);
+                }
                 let from_field = kind == BridgeEvent::FieldKeyDown;
                 if from_field {
                     self.deliver_focus(node);
@@ -900,7 +1009,11 @@ impl HtmlRuntime {
                 // one must not offer it again. A box the renderer runs an input method on
                 // is like a field: a key nobody prevented goes on to the input method,
                 // and one the page prevented does not, so no character arrives twice.
-                let goes_on = from_field || self.bridge.runs_input_method(node);
+                let to_input_method = self.bridge.runs_input_method(node);
+                if to_input_method && !prevented {
+                    self.passed_key = Some((node, input));
+                }
+                let goes_on = from_field || to_input_method;
                 return Ok(i64::from(prevented || !goes_on));
             }
             (
@@ -976,7 +1089,11 @@ impl HtmlRuntime {
                 // A handler that prevents the default consumes the event, which keeps it
                 // from the boxes around this one. The frame that restyles `:hover` and
                 // `:active` is asked for by `poll_work`, as a handler's write is.
-                return Ok(i64::from(self.dom.pointer_event(node, &input)));
+                let consumed = self.dom.pointer_event(node, &input);
+                if let Some(focus) = self.dom.take_press_focus() {
+                    self.move_press_focus(focus);
+                }
+                return Ok(i64::from(consumed));
             }
             (
                 kind @ (BridgeEvent::VerticalScroll | BridgeEvent::HorizontalScroll),
@@ -1186,12 +1303,11 @@ fn wire_modifiers(shift_key: bool, ctrl_key: bool, alt_key: bool, meta_key: bool
 /// The phase number and the text of a report from the input method running on a focusable
 /// box: 0 a composition started, 1 the composing string changed, 2 it was committed or
 /// cancelled, 3 text was committed without a composition. `None` for any other payload.
-///
-/// The pinned renderer sends no such report yet, since it runs no input method on a box,
-/// so every payload is `None`. Once it does, this reads `EventPayload::TextInput`.
 fn text_input_report<'a>(payload: &EventPayload<'a>) -> Option<(u32, &'a str)> {
-    let _ = payload;
-    None
+    match payload {
+        EventPayload::TextInput { phase, text } => Some((*phase, text)),
+        _ => None,
+    }
 }
 
 /// Converts a wire key event payload into a DOM [`KeyInput`], resolving the W3C `Code`
