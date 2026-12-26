@@ -123,3 +123,121 @@ fn fr34_5_a_row_scrolled_into_view_hears_the_pointer() {
     assert_eq!(ENTERED.with(|seen| seen.borrow().clone()), [7]);
     assert_eq!(hovered(&dom), [7]);
 }
+
+/// A panel of ten rows inside a panel that scrolls too, 40 pixels below its top, and a strip
+/// of ten columns of 40 pixels that shows two and a half of them.
+const NESTED_SHEET: &str = "
+html, body { margin: 0; padding: 0; }
+#outer, #inner { width: 200px; height: 100px; overflow: auto; }
+#head { height: 40px; }
+#tail { height: 100px; }
+.row { height: 20px; background-color: rgb(0, 0, 255); }
+.row:hover { background-color: rgb(255, 0, 0); }
+#strip { display: flex; width: 100px; height: 50px; overflow: auto; }
+.column { flex: none; width: 40px; height: 50px; background-color: rgb(0, 0, 255); }
+.column:hover { background-color: rgb(255, 0, 0); }
+";
+
+fn nested_page() -> Element {
+    rsx! {
+        div { id: "outer",
+            div { id: "head" }
+            div { id: "inner",
+                for index in 0..10 {
+                    div { id: "row{index}", class: "row" }
+                }
+            }
+            div { id: "tail" }
+        }
+    }
+}
+
+fn strip_page() -> Element {
+    rsx! {
+        div { id: "strip",
+            for index in 0..10 {
+                div { id: "column{index}", class: "column" }
+            }
+        }
+    }
+}
+
+fn load(page: fn() -> Element) -> HtmlDom {
+    let mut dom = HtmlDom::with_config(
+        page,
+        HtmlConfig {
+            stylesheets: vec![NESTED_SHEET.to_string()],
+            ..HtmlConfig::default()
+        },
+    );
+    dom.layout(400.0, 300.0, 1.0);
+    dom
+}
+
+fn scroll(dom: &mut HtmlDom, id: &str, offset: (f64, f64), content: (f64, f64), view: (f64, f64)) {
+    let node = dom.element_by_id(id).expect("the container");
+    dom.scroll_changed(
+        node,
+        ScrollPosition {
+            x: offset.0,
+            y: offset.1,
+            scroll_width: content.0,
+            scroll_height: content.1,
+            client_width: view.0,
+            client_height: view.1,
+        },
+    );
+    dom.layout(400.0, 300.0, 1.0);
+}
+
+/// 55 pixels down the window is 125 down the two contents once the outer panel has moved by 30
+/// and the inner one by 40, which is row 4: the inner panel starts at 40. With either scroll
+/// left out it would be row 2, and with both left out, row 0.
+#[test]
+fn fr34_5_both_scrolls_count_in_a_scrolled_panel_inside_another() {
+    let nested = || {
+        let mut dom = load(nested_page);
+        scroll(
+            &mut dom,
+            "outer",
+            (0.0, 30.0),
+            (200.0, 240.0),
+            (200.0, 100.0),
+        );
+        scroll(
+            &mut dom,
+            "inner",
+            (0.0, 40.0),
+            (200.0, 200.0),
+            (200.0, 100.0),
+        );
+        dom
+    };
+    let mut dom = nested();
+    root(&mut dom, PointerKind::Move, 50.0, 55.0);
+    assert_eq!(hovered(&dom), [4], "heard by the page");
+
+    let mut dom = nested();
+    root(&mut dom, PointerKind::Down, 50.0, 55.0);
+    root(&mut dom, PointerKind::Up, 50.0, 55.0);
+    assert_eq!(hovered(&dom), [4], "after a press");
+}
+
+/// 50 pixels in is column 1 of the strip, and column 3 once it has moved left by two columns.
+#[test]
+fn fr34_5_a_sideways_scroll_counts_as_well() {
+    let columns = |dom: &HtmlDom| -> Vec<usize> {
+        (0..10)
+            .filter(|index| {
+                let column = dom.element_by_id(&format!("column{index}"));
+                dom.is_hovered(column.expect("a column"))
+            })
+            .collect()
+    };
+    let mut dom = load(strip_page);
+    root(&mut dom, PointerKind::Move, 50.0, 25.0);
+    assert_eq!(columns(&dom), [1], "nothing scrolled");
+    scroll(&mut dom, "strip", (80.0, 0.0), (400.0, 50.0), (100.0, 50.0));
+    root(&mut dom, PointerKind::Move, 50.0, 25.0);
+    assert_eq!(columns(&dom), [3], "scrolled by two columns");
+}
