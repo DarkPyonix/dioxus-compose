@@ -4,6 +4,9 @@
 //! or bench that uses them installs the allocator:
 //! `#[global_allocator] static GLOBAL: Counting = Counting;`.
 
+// Each test binary and the bench compile this file, and not all of them use all of it.
+#![allow(dead_code)]
+
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 

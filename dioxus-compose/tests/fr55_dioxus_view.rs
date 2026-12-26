@@ -5,6 +5,7 @@
 use std::cell::RefCell;
 use std::ffi::c_int;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use compose_rust::runtime::{Composable, MutableState, mutable_state_of, remember};
 use dioxus_compose::boundary::{RendererApi, install_renderer_api};
@@ -49,7 +50,19 @@ unsafe extern "C" fn measure_every_node(
     0
 }
 
+/// One test at a time. What a worker thread asks for waits in one queue for the whole
+/// process, which has one Host in an application, so a test drawing a frame beside another
+/// could take that test's request into its own batch.
+static TURN: Mutex<()> = Mutex::new(());
+
+thread_local! {
+    /// Held until the test's thread ends.
+    static MY_TURN: MutexGuard<'static, ()> =
+        TURN.lock().unwrap_or_else(PoisonError::into_inner);
+}
+
 fn install() {
+    MY_TURN.with(|_| {});
     let _ = install_renderer_api(RendererApi {
         run: never_run,
         request_frame: no_frames,
@@ -701,7 +714,6 @@ fn fr55_a_host_answer_runs_in_the_tree_that_asked() {
 /// the composition alone: never inside a Dioxus tree, and so never in the first window's.
 #[test]
 fn fr55_a_worker_answer_runs_in_no_tree() {
-    use std::sync::Mutex;
     /// For each answer: whether a Dioxus runtime was current when it ran.
     static IN_A_TREE: Mutex<Vec<bool>> = Mutex::new(Vec::new());
 
