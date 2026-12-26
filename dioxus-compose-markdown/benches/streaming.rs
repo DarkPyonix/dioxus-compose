@@ -4,7 +4,7 @@
 //! The numbers go to standard error in the same `name=value` form as the dioxus-compose
 //! benches, and the assertions at the end are the budgets: a delta must cost the same
 //! with a hundred kilobytes above it as with nothing above it, give or take a fifth, and
-//! must not allocate more because of what is above it. The same holds inside a list or a
+//! must not allocate more often as what is above it grows. The same holds inside a list or a
 //! table: a delta on item 300 of a list or row 500 of a table costs what it costs on a list
 //! or table of one. "Costs the same" is counted in allocations and allocated bytes, which
 //! load on the machine cannot move. Only the frame budget is timed.
@@ -195,16 +195,28 @@ fn benchmarks(criterion: &mut Criterion) {
     // What is settled is not looked at again: a delta with 100KB above it, at item 300 of a
     // list or at row 500 of a table does the work of one with nothing above it or at item or
     // row 2.
-    for (what, short, long) in [
-        ("prefix", screen(0), screen(100 * 1024)),
-        ("list", list_screen(1), list_screen(299)),
-        ("table", table_screen(1), table_screen(499)),
+    // How often a delta allocates is compared between two lengths of the settled part: having
+    // one at all costs a few small allocations that no length adds to.
+    for (what, short, half, long) in [
+        (
+            "prefix",
+            screen(0),
+            Some(screen(50 * 1024)),
+            screen(100 * 1024),
+        ),
+        ("list", list_screen(1), None, list_screen(299)),
+        ("table", table_screen(1), None, table_screen(499)),
     ] {
         let (short, long) = (work_per_delta(short), work_per_delta(long));
+        let half = half.map_or(short, work_per_delta);
         let ratio = long.bytes as f64 / short.bytes.max(1) as f64;
         eprintln!(
             "markdown_delta_allocations_{what}_short={}",
             short.allocations
+        );
+        eprintln!(
+            "markdown_delta_allocations_{what}_half={}",
+            half.allocations
         );
         eprintln!(
             "markdown_delta_allocations_{what}_long={}",
@@ -214,9 +226,9 @@ fn benchmarks(criterion: &mut Criterion) {
         eprintln!("markdown_delta_bytes_{what}_long={}", long.bytes);
         eprintln!("markdown_delta_bytes_{what}_ratio={ratio:.3}");
         assert!(
-            long.allocations <= short.allocations && ratio <= PREFIX_RATIO_CEILING,
-            "{what}: a delta costs {long:?} with a long settled part and {short:?} with a short \
-             one; the settled part is being looked at again"
+            long.allocations <= half.allocations && ratio <= PREFIX_RATIO_CEILING,
+            "{what}: a delta costs {long:?} with a long settled part, {half:?} with a shorter one \
+             and {short:?} with the shortest; the settled part is being looked at again"
         );
     }
 
