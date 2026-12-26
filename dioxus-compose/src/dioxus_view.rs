@@ -297,20 +297,32 @@ fn poll_trees(context: &mut Context<'_>) -> bool {
     })
 }
 
-/// Runs `action` in the root scope of the oldest tree, if there is one.
-fn in_first_tree(action: &mut dyn FnMut()) -> bool {
-    REGISTRY.with_borrow(|registry| {
-        let Some(tree) = registry
-            .trees
-            .iter()
-            .min_by_key(|(id, _)| **id)
-            .map(|(_, tree)| tree)
-        else {
-            return false;
-        };
-        tree.dom.in_scope(ScopeId::ROOT, &mut *action);
-        true
-    })
+/// Where a Host-answered callback was registered: the Dioxus runtime that was current (a
+/// tree, or an HTML page or widget tree inside one), held weakly so a callback never keeps a
+/// closed window's tree alive.
+struct RegisteredIn {
+    runtime: std::rc::Weak<dioxus_core::Runtime>,
+}
+
+impl compose_rust::runtime::CallbackContext for RegisteredIn {
+    /// Runs `f` in the root scope of the runtime that registered it, where the tree's
+    /// window and contexts are. A runtime that is gone (its window closed) runs nothing: the
+    /// answer is dropped, never delivered to another tree.
+    fn enter(&self, f: &mut dyn FnMut()) {
+        if let Some(runtime) = self.runtime.upgrade() {
+            runtime.in_scope(ScopeId::ROOT, f);
+        }
+    }
+}
+
+/// Captures the Dioxus runtime a callback is being registered in, for compose-rust to run
+/// the callback there later. Outside every Dioxus runtime (the composition's own code) there
+/// is nothing to capture, and the callback runs in the composition as before.
+fn capture_registering_tree() -> Option<Box<dyn compose_rust::runtime::CallbackContext>> {
+    let runtime = dioxus_core::Runtime::try_current()?;
+    Some(Box::new(RegisteredIn {
+        runtime: std::rc::Rc::downgrade(&runtime),
+    }))
 }
 
 /// Writes the window commands the trees' handles sent (`focus`, `set_theme`,
@@ -343,6 +355,8 @@ impl CompositionRuntime {
     /// A runtime for the composable `content`, composed by [`Runtime::rebuild`].
     pub fn new(content: fn()) -> Self {
         DRIVERS.with(|drivers| drivers.set(drivers.get() + 1));
+        // Several trees answer to one Host, so a callback has to remember which one asked.
+        compose_rust::runtime::set_callback_context(capture_registering_tree);
         Self {
             composition: Recomposer::new(content),
         }
@@ -380,6 +394,9 @@ impl Drop for CompositionRuntime {
         if !last {
             return;
         }
+        // Nothing left to capture a tree for: callbacks registered from now on run as they
+        // would in a plain composition.
+        compose_rust::runtime::clear_callback_context();
         let _ = REGISTRY.try_with(|registry| {
             let trees = registry.try_borrow_mut().ok().map(|mut registry| {
                 registry.free_slots.clear();
@@ -456,15 +473,11 @@ impl Runtime for CompositionRuntime {
         }
     }
 
-    /// A message's action runs in the composition's context, and inside the root scope of
-    /// the first Dioxus tree when there is one, so an action that writes a tree's signals
-    /// or spawns its tasks finds a Dioxus runtime to do it in.
+    /// A Host-answered callback runs in the composition's context. One a Dioxus tree
+    /// registered is then entered in that tree by compose-rust, through the context
+    /// [`capture_registering_tree`] took when it was stored.
     fn run_in_context(&mut self, action: &mut dyn FnMut()) {
-        self.composition.run_in_context(&mut || {
-            if !in_first_tree(action) {
-                action();
-            }
-        });
+        self.composition.run_in_context(action);
     }
 }
 
