@@ -1910,6 +1910,9 @@ if design.is_apple() {
 
 
 **blitz-dom 패치(2026-12-11, #331).** 우리가 고친 blitz-dom 0.3.0-beta.7의 동작은 `scripts/patches/blitz-dom-0.3.0-beta.7/`의 패치로 들고 다니고, 업스트림 이슈로 추적한다. 업스트림에 들어가면 그 패치를 지운다.
+- **앱도 시험과 같은 엔진을 쓴다(#387, 리더 승인 2026-12-27).** 배포판 blitz-dom과 blitz-html에 패치를 대어 만든 결과를 `dioxus-compose/vendor/`에 두고 의존한다. dioxus-compose를 git으로 받는 앱은 `patched-blitz` feature를 켜서 시험과 같은 엔진을 쓴다. 원본은 패치 파일이다. `vendor/`는 손으로 고치지 않고, CI가 "배포판 + 패치 = `vendor/`"를 검사한다. `vendor/`에는 blitz의 라이선스 파일과 바뀐 점을 적은 글을 함께 둔다.
+- **crates.io 배포판은 그대로다.** `cargo publish`가 path를 빼므로 crates.io 사용자는 패치 없는 blitz를 받는다. 그래서 fr34 시험은 `patched-blitz` 없이 배포판 blitz로도 돈다. 패치가 있어야 통과하는 시험은 어느 패치가 필요한지 적는다.
+- **패치는 임시다(소유자 원칙 2026-12-12).** 외부 라이브러리는 최신 판을 쓴다. 판을 올릴 때마다 패치를 다시 시험하고, 필요 없어진 패치는 같은 PR에서 지운다. 남은 패치가 없으면 `vendor/`도 지운다.
 - 0006: `@custom-media` 안의 `@font-face`를 읽으려고 스타일 엔진을 드러낸다. 업스트림 https://github.com/DioxusLabs/blitz/issues/1915.
 - 0007: `border-collapse: collapse` 표의 바깥 테두리를 가장자리 셀의 바깥쪽 변에서 잡는다. 패치 전에는 첫 셀의 행 사이 간격을 네 변 모두에 써서, 아래 테두리만 있는 셀의 표에 없는 위 테두리 1px이 생겼다(185px이 186px). 업스트림 https://github.com/DioxusLabs/blitz/issues/1923. 이 모델에서 셀 자신의 상자는 테두리를 빼고(36px) 테두리는 행 사이 간격이 된다. 화면에 보이는 위치(표 높이, 행 간격, 글자 자리)는 Chromium과 같다.
 
