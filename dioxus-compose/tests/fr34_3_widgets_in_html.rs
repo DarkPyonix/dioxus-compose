@@ -399,6 +399,7 @@ fn fr38_a_code_editor_handle_in_a_widget_tree_reaches_its_editor() {
 
 mod focus_page {
     use dioxus_compose::html::prelude::*;
+    use dioxus_compose::prelude::WritableExt;
     use dioxus_hooks::use_signal;
 
     mod widget {
