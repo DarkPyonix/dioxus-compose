@@ -1,0 +1,49 @@
+diff -ruN a/src/document.rs b/src/document.rs
+--- a/src/document.rs	2026-12-11 04:15:22
++++ b/src/document.rs	2026-12-11 04:15:22
+@@ -282,6 +282,9 @@
+     /// every node is treated as damaged on every `resolve`, so the same damage
+     /// pipeline reconstructs and relays out the whole tree.
+     pub(crate) incremental_layout: bool,
++    /// Whether `resolve` leaves out its own layout pass, for an embedder that lays the
++    /// document out itself after `resolve` has restyled it and built its boxes.
++    pub(crate) skip_layout_in_resolve: bool,
+     /// The time the document was created, on the embedder's clock
+     pub(crate) time_origin: Timestamp,
+     /// The time of the current frame, set by [`resolve_frame`](Self::resolve_frame)
+@@ -565,6 +568,7 @@
+             flags: DocumentFlags::empty(),
+             style_threading: config.style_threading,
+             incremental_layout: config.incremental.unwrap_or(true),
++            skip_layout_in_resolve: false,
+             time_origin: config.time_origin,
+             frame_time: config.time_origin,
+             subdocument_depth: config.subdocument_depth,
+@@ -2042,6 +2046,13 @@
+         self.set_focus_to_at(id, timestamp);
+         self.focus_from_keyboard = previous;
+         Some(id)
++    }
++
++    /// Say whether `resolve` leaves out its own layout pass. An embedder that lays the
++    /// document out itself turns this on: `resolve` still restyles, builds boxes and
++    /// inline layout data, and clears damage, but no Taffy pass runs inside it.
++    pub fn set_skip_layout_in_resolve(&mut self, skip: bool) {
++        self.skip_layout_in_resolve = skip;
+     }
+ 
+     /// Set the `:disabled` and `:enabled` state of every form control from the document.
+diff -ruN a/src/resolve.rs b/src/resolve.rs
+--- a/src/resolve.rs
++++ b/src/resolve.rs
+@@ -132,7 +132,9 @@
+         timer.record_time("pconstruct");
+ 
+         // Next we resolve layout with the data resolved by stlist
+-        self.resolve_layout();
++        if !self.skip_layout_in_resolve {
++            self.resolve_layout();
++        }
+         self.clamp_viewport_scroll();
+         self.clamp_scroll_animation();
+         self.queue_scrollend_events();

@@ -14,10 +14,12 @@ use dioxus_compose::html::prelude::*;
 use dioxus_compose::html::{
     HtmlConfig, TextMeasureRequest, TextMeasurer, TextMetrics, WidthConstraint,
 };
-use dioxus_compose::protocol::{HostEvent, Mutation, decode_batch};
+use dioxus_compose::protocol::{HostEvent, Mutation, PropertyValue, decode_batch};
 use dioxus_compose::schema::{
-    AnimatedProperty, AnimationControl, AnimationEventKind, AnimationEvents, EventPayload,
-    FillMode, KeyframeValue, Modifier, PlayState, PlaybackDirection, Timing, TransformFunctionKind,
+    AnimatedProperty, AnimationControl, AnimationEventKind, AnimationEvents, Color,
+    ColorInterpolation, EventPayload, FillMode, KeyframeValue, Modifier, Paint, PlayState,
+    PlaybackDirection, PropertyKind, ReducedMotion, StepPosition, Timing, TransformFunctionKind,
+    WidgetKind,
 };
 use dioxus_core::Attribute;
 use dioxus_elements::{AnimationEvent, TransitionEvent};
@@ -110,11 +112,7 @@ fn clickable(batch: &[Mutation<'static>]) -> (u32, u64) {
 
 fn click(host: &mut Host, (node_id, handler_id): (u32, u64)) -> Vec<Mutation<'static>> {
     let (batch, _) = host
-        .dispatch(HostEvent {
-            node_id,
-            handler_id,
-            payload: EventPayload::Clicked,
-        })
+        .dispatch(HostEvent::new(node_id, handler_id, EventPayload::Clicked))
         .expect("the click is dispatched");
     owned(batch)
 }
@@ -210,10 +208,10 @@ fn fr34_2_the_end_of_a_transition_reaches_the_page_as_transitionend() {
     let changed = click(&mut host, target);
     let animation = started(&changed).remove(0);
 
-    host.dispatch(HostEvent {
-        node_id: target.0,
-        handler_id: 0,
-        payload: EventPayload::AnimationEvent {
+    host.dispatch(HostEvent::new(
+        target.0,
+        0,
+        EventPayload::AnimationEvent {
             animation_id: animation.animation_id,
             kind: AnimationEventKind::End,
             property: AnimatedProperty::Alpha,
@@ -222,7 +220,7 @@ fn fr34_2_the_end_of_a_transition_reaches_the_page_as_transitionend() {
             elapsed_ms: 500.0,
             time_nanos: 1,
         },
-    })
+    ))
     .expect("the event is dispatched");
     SEEN.with(|seen| {
         let seen = seen.borrow();
@@ -341,10 +339,10 @@ fn fr34_2_a_transform_animation_is_sent_in_degrees_and_its_moments_come_back() {
         (AnimationEventKind::Active, 0.0),
         (AnimationEventKind::End, 1000.0),
     ] {
-        host.dispatch(HostEvent {
-            node_id: animation.node_id,
-            handler_id: 0,
-            payload: EventPayload::AnimationEvent {
+        host.dispatch(HostEvent::new(
+            animation.node_id,
+            0,
+            EventPayload::AnimationEvent {
                 animation_id: animation.animation_id,
                 kind,
                 property: AnimatedProperty::Transform,
@@ -353,7 +351,7 @@ fn fr34_2_a_transform_animation_is_sent_in_degrees_and_its_moments_come_back() {
                 elapsed_ms,
                 time_nanos: 1,
             },
-        })
+        ))
         .expect("the event is dispatched");
     }
     SPINS.with(|spins| {
@@ -490,10 +488,10 @@ fn watched() -> Element {
 }
 
 fn renderer_says(host: &mut Host, node_id: u32, animation_id: u32, kind: AnimationEventKind) {
-    host.dispatch(HostEvent {
+    host.dispatch(HostEvent::new(
         node_id,
-        handler_id: 0,
-        payload: EventPayload::AnimationEvent {
+        0,
+        EventPayload::AnimationEvent {
             animation_id,
             kind,
             property: AnimatedProperty::Alpha,
@@ -502,7 +500,7 @@ fn renderer_says(host: &mut Host, node_id: u32, animation_id: u32, kind: Animati
             elapsed_ms: 0.0,
             time_nanos: 1,
         },
-    })
+    ))
     .expect("the event is dispatched");
 }
 
@@ -735,4 +733,716 @@ fn fr34_2_no_animationcancel_after_the_animation_ended() {
     );
     click(&mut host, target);
     assert_eq!(moments(), vec!["end pulse 0 []"]);
+}
+
+const COLOR_SEND_CSS: &str = r#"
+html, body { margin: 0; padding: 0; }
+#ink { width: 100px; height: 30px; color: rgb(255, 0, 0); transition: color 0.5s linear; }
+@keyframes glow { from { color: rgb(255, 0, 0); } to { color: rgb(0, 0, 255); } }
+#glow { width: 100px; height: 30px; animation: glow 1s linear infinite; }
+"#;
+
+fn color_send_config() -> HtmlConfig {
+    HtmlConfig {
+        stylesheets: vec![COLOR_SEND_CSS.to_string()],
+        measurer: Some(Box::new(FixedAdvance)),
+        ..HtmlConfig::default()
+    }
+}
+
+fn color_send_app() -> Element {
+    let mut presses = use_signal(|| 0u32);
+    let color = if presses() % 2 == 1 {
+        "rgb(0, 0, 255)"
+    } else {
+        "rgb(255, 0, 0)"
+    };
+    rsx! {
+        div {
+            id: "ink",
+            style: "color: {color}",
+            onclick: move |_| presses += 1,
+            ontransitionend: move |event| {
+                SEEN.with(|seen| {
+                    seen.borrow_mut().push(format!("{:?}", event.data()));
+                });
+            },
+            "Hello"
+            span { style: "color: rgb(0, 128, 0)", "Fixed" }
+        }
+        div { id: "glow", "Pulse" }
+    }
+}
+
+fn last_color_prop(batch: &[Mutation<'static>], node: u32) -> Option<PropertyValue<'static>> {
+    batch.iter().rev().find_map(|mutation| match mutation {
+        Mutation::SetProp {
+            node_id,
+            property: PropertyKind::Color,
+            value,
+        } if *node_id == node => Some(value.clone()),
+        _ => None,
+    })
+}
+
+fn text_children(batch: &[Mutation<'static>], parent: u32) -> Vec<u32> {
+    let text_nodes: Vec<u32> = batch
+        .iter()
+        .filter_map(|mutation| match mutation {
+            Mutation::Create {
+                node_id,
+                widget: WidgetKind::Text,
+            } => Some(*node_id),
+            _ => None,
+        })
+        .collect();
+    batch
+        .iter()
+        .filter_map(|mutation| match mutation {
+            Mutation::Insert {
+                parent_id, node_id, ..
+            } if *parent_id == parent && text_nodes.contains(node_id) => Some(*node_id),
+            _ => None,
+        })
+        .collect()
+}
+
+/// `color` transitions and `@keyframes` animations reach the renderer as `StartAnimation`
+/// records with `AnimatedProperty::Color` and premultiplied sRGB interpolation, setting the
+/// container's `Color` property so inheriting text children follow it without per-frame Host
+/// work.
+#[test]
+fn fr34_2_a_color_transition_and_keyframes_animation_are_sent_to_the_renderer() {
+    SEEN.with(|seen| seen.borrow_mut().clear());
+    let mut host = Host::html(color_send_app, color_send_config);
+    let first = owned(host.rebuild().unwrap());
+    let target = clickable(&first);
+
+    let initial = started(&first);
+    assert_eq!(
+        initial.len(),
+        1,
+        "one keyframes color animation: {first:#?}"
+    );
+    let glow = &initial[0];
+    assert_eq!(glow.property, AnimatedProperty::Color);
+    assert_eq!(glow.slot, 1);
+    assert_eq!(glow.duration_ms, 1000.0);
+    assert!(glow.iterations.is_infinite());
+    assert_eq!(
+        glow.interpolation,
+        Some(ColorInterpolation::SrgbPremultiplied)
+    );
+    assert_eq!(glow.keyframes.len(), 2);
+    assert_eq!(
+        glow.keyframes[0].value,
+        KeyframeValue::Paint(Paint::Literal(Color::argb(0xFFFF_0000)))
+    );
+    assert_eq!(
+        glow.keyframes[1].value,
+        KeyframeValue::Paint(Paint::Literal(Color::argb(0xFF00_00FF)))
+    );
+    assert_eq!(
+        last_color_prop(&first, glow.node_id),
+        Some(PropertyValue::Integer(
+            Paint::Literal(Color::argb(0xFFFF_0000)).to_bits() as i64
+        )),
+        "the animated container carries its steady colour: {first:#?}"
+    );
+    let glow_texts = text_children(&first, glow.node_id);
+    assert_eq!(
+        glow_texts.len(),
+        1,
+        "one text child inside #glow: {first:#?}"
+    );
+    assert_eq!(
+        last_color_prop(&first, glow_texts[0]),
+        None,
+        "inheriting text omits its own Color prop so it follows the container's animation"
+    );
+
+    let changed = click(&mut host, target);
+    let sent = started(&changed);
+    assert_eq!(sent.len(), 1, "one color transition: {changed:#?}");
+    let trans = &sent[0];
+    assert_eq!(trans.node_id, target.0);
+    assert_eq!(trans.property, AnimatedProperty::Color);
+    assert_eq!(trans.slot, 0);
+    assert_eq!(trans.duration_ms, 500.0);
+    assert_eq!(
+        trans.interpolation,
+        Some(ColorInterpolation::SrgbPremultiplied)
+    );
+    assert!(trans.keyframes[0].from_presented);
+    assert_eq!(
+        trans.keyframes[0].value,
+        KeyframeValue::Paint(Paint::Literal(Color::argb(0xFFFF_0000)))
+    );
+    assert_eq!(
+        trans.keyframes[1].value,
+        KeyframeValue::Paint(Paint::Literal(Color::argb(0xFF00_00FF)))
+    );
+    assert_eq!(
+        last_color_prop(&changed, target.0),
+        Some(PropertyValue::Integer(
+            Paint::Literal(Color::argb(0xFF00_00FF)).to_bits() as i64
+        )),
+        "the container holds the target colour: {changed:#?}"
+    );
+
+    host.dispatch(HostEvent::new(
+        target.0,
+        0,
+        EventPayload::AnimationEvent {
+            animation_id: trans.animation_id,
+            kind: AnimationEventKind::End,
+            property: AnimatedProperty::Color,
+            slot: 0,
+            iteration: 0,
+            elapsed_ms: 500.0,
+            time_nanos: 1,
+        },
+    ))
+    .expect("the event is dispatched");
+    SEEN.with(|seen| {
+        let seen = seen.borrow();
+        assert_eq!(seen.len(), 1, "{seen:?}");
+        assert!(seen[0].contains("property_name: \"color\""), "{seen:?}");
+        assert!(seen[0].contains("elapsed_time: 0.5"), "{seen:?}");
+    });
+}
+
+const RUNTIME_REDUCED_CSS: &str = r#"
+html, body { margin: 0; padding: 0; }
+#reduced_fade { width: 100px; height: 50px; opacity: 1; transition: opacity 0.5s linear; }
+@media (prefers-reduced-motion: reduce) { #reduced_fade { transition: none; } }
+@keyframes spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+#reduced_spin { width: 40px; height: 40px; }
+@media (prefers-reduced-motion: no-preference) { #reduced_spin { animation: spin 1s linear infinite; } }
+"#;
+
+fn runtime_reduced_config() -> HtmlConfig {
+    HtmlConfig {
+        stylesheets: vec![RUNTIME_REDUCED_CSS.to_string()],
+        measurer: Some(Box::new(FixedAdvance)),
+        ..HtmlConfig::default()
+    }
+}
+
+fn runtime_reduced_app() -> Element {
+    let mut presses = use_signal(|| 0u32);
+    let opacity = if presses() % 2 == 1 { "0.25" } else { "1" };
+    rsx! {
+        div {
+            id: "reduced_fade",
+            style: "opacity: {opacity}",
+            onclick: move |_| presses += 1,
+        }
+        div { id: "reduced_spin" }
+    }
+}
+
+/// `EventPayload::ReducedMotionChanged` updates `@media (prefers-reduced-motion: ...)` on a
+/// live `HtmlRuntime`: turning it on cancels active `no-preference` animations and disables
+/// `reduce`-guarded transitions, and turning it off restores them.
+#[test]
+fn fr34_2_runtime_reduced_motion_event_updates_prefers_reduced_motion_rules() {
+    let mut host = Host::html(runtime_reduced_app, runtime_reduced_config);
+    let first = owned(host.rebuild().unwrap());
+    let target = clickable(&first);
+    let initial = started(&first);
+    assert_eq!(
+        initial.len(),
+        1,
+        "spin starts when reduced motion is off: {first:#?}"
+    );
+    let spin = &initial[0];
+
+    let (reduced_batch, _) = host
+        .dispatch(HostEvent::new(
+            0,
+            0,
+            EventPayload::ReducedMotionChanged(ReducedMotion::On),
+        ))
+        .expect("reduced motion event is dispatched");
+    let reduced = owned(reduced_batch);
+    let cancelled: Vec<_> = reduced
+        .iter()
+        .filter_map(|mutation| match mutation {
+            Mutation::ControlAnimation {
+                node_id,
+                animation_id,
+                op,
+                ..
+            } => Some((*node_id, *animation_id, *op)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        cancelled,
+        vec![(spin.node_id, spin.animation_id, AnimationControl::Cancel)],
+        "turning reduced motion on cancels the no-preference loop: {reduced:#?}"
+    );
+
+    let toggled = click(&mut host, target);
+    assert!(
+        started(&toggled).is_empty(),
+        "transition: none under prefers-reduced-motion: reduce starts no transition: {toggled:#?}"
+    );
+
+    let (restored_batch, _) = host
+        .dispatch(HostEvent::new(
+            0,
+            0,
+            EventPayload::ReducedMotionChanged(ReducedMotion::Off),
+        ))
+        .expect("reduced motion off event is dispatched");
+    let restored = owned(restored_batch);
+    let restarted = started(&restored);
+    assert_eq!(
+        restarted.len(),
+        1,
+        "turning reduced motion off restores the no-preference loop: {restored:#?}"
+    );
+    assert_eq!(restarted[0].node_id, spin.node_id);
+    assert_eq!(restarted[0].property, AnimatedProperty::Transform);
+}
+
+// Motion through a 3D transform: 4x4 matrices, column-major (`m[4 * column + row]`), each
+// keyframe's transform without its origin, which the node's `Transform3D` carries.
+
+const THROUGH_3D_CSS: &str = r#"
+html, body { margin: 0; padding: 0; }
+#flip { width: 100px; height: 50px; transition: transform 1s linear; }
+#flip.on { transform: rotateY(90deg); }
+@keyframes tilt { from { transform: rotateX(0deg); } to { transform: rotateX(90deg); } }
+#tilt { width: 40px; height: 40px; animation: tilt 1s linear infinite; }
+@keyframes tumble { from { transform: rotateX(0deg); } to { transform: rotateX(360deg); } }
+#tumble { width: 40px; height: 40px; animation: tumble 3s linear infinite; }
+@keyframes swing { from { transform: rotateX(0deg); } to { transform: rotateX(270deg); } }
+#swing { width: 40px; height: 40px; animation: swing 2s ease-in-out infinite; }
+#stair { width: 40px; height: 40px; animation: tumble 4s steps(4) infinite; }
+#roll { width: 100px; height: 50px; transform: rotateX(0deg) translateX(10px); transition: transform 1s linear; }
+#roll.on { transform: rotateX(360deg) translateX(20px); }
+#slide { width: 100px; height: 50px; transform: translateX(10px); transition: transform 1s linear; }
+#slide.on { transform: rotateX(360deg) translateX(20px); }
+"#;
+
+fn through_3d_config() -> HtmlConfig {
+    HtmlConfig {
+        stylesheets: vec![THROUGH_3D_CSS.to_string()],
+        measurer: Some(Box::new(FixedAdvance)),
+        ..HtmlConfig::default()
+    }
+}
+
+const IDENTITY: [f32; 16] = [
+    1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+];
+
+/// `rotateX(degrees)`: y goes to `(0, cos, sin)` and z to `(0, -sin, cos)`.
+fn rotate_x(degrees: f32) -> [f32; 16] {
+    let (sin, cos) = degrees.to_radians().sin_cos();
+    [
+        1.0, 0.0, 0.0, 0.0, 0.0, cos, sin, 0.0, 0.0, -sin, cos, 0.0, 0.0, 0.0, 0.0, 1.0,
+    ]
+}
+
+/// `rotateY(degrees)`: x goes to `(cos, 0, -sin)` and z to `(sin, 0, cos)`.
+fn rotate_y(degrees: f32) -> [f32; 16] {
+    let (sin, cos) = degrees.to_radians().sin_cos();
+    [
+        cos, 0.0, -sin, 0.0, 0.0, 1.0, 0.0, 0.0, sin, 0.0, cos, 0.0, 0.0, 0.0, 0.0, 1.0,
+    ]
+}
+
+#[track_caller]
+fn matrix_of(value: &KeyframeValue) -> [f32; 16] {
+    match value {
+        KeyframeValue::Matrix3D(m) => *m,
+        other => panic!("a matrix keyframe, not {other:?}"),
+    }
+}
+
+#[track_caller]
+fn assert_matrix(actual: [f32; 16], expected: [f32; 16], tolerance: f32, what: &str) {
+    for (index, (a, e)) in actual.iter().zip(expected).enumerate() {
+        assert!(
+            (a - e).abs() < tolerance,
+            "{what}: element {index} is {a}, not {e}\nactual:   {actual:?}\nexpected: {expected:?}"
+        );
+    }
+}
+
+/// The angle in degrees, from 0 up to 360, of a turn about x.
+fn angle_about_x(m: [f32; 16]) -> f32 {
+    let degrees = m[6].atan2(m[5]).to_degrees();
+    if degrees < -1e-3 {
+        degrees + 360.0
+    } else {
+        degrees
+    }
+}
+
+/// The progress CSS `cubic-bezier(x1, y1, x2, y2)` gives at time `x`.
+fn bezier(x1: f32, y1: f32, x2: f32, y2: f32, x: f32) -> f32 {
+    let at = |c1: f32, c2: f32, t: f32| {
+        let u = 1.0 - t;
+        3.0 * u * u * t * c1 + 3.0 * u * t * t * c2 + t * t * t
+    };
+    let (mut low, mut high) = (0.0f32, 1.0f32);
+    for _ in 0..64 {
+        let middle = (low + high) / 2.0;
+        if at(x1, x2, middle) < x {
+            low = middle;
+        } else {
+            high = middle;
+        }
+    }
+    at(y1, y2, (low + high) / 2.0)
+}
+
+fn flip() -> Element {
+    let mut presses = use_signal(|| 0u32);
+    let class = if presses() % 2 == 1 { "on" } else { "" };
+    rsx! { div { id: "flip", class: "{class}", onclick: move |_| presses += 1 } }
+}
+
+/// `#flip` declares `transition: transform 1s linear` and a click turns it to
+/// `rotateY(90deg)`. That is one `StartAnimation` of `Transform3D` in slot 0 with two
+/// matrix keyframes, the identity (no transform, carried on from what the box shows) and
+/// the matrix of `rotateY(90deg)`, with no origin of its own: the box is 100 by 50, and its
+/// `Transform3D` modifier turns about the centre, (0.5, 0.5) of it. A quarter turn is less
+/// than half a turn, so nothing is cut.
+#[test]
+fn fr34_2_a_transition_through_a_3d_transform_plays_as_matrix_keyframes() {
+    let mut host = Host::html(flip, through_3d_config);
+    let first = owned(host.rebuild().unwrap());
+    assert!(started(&first).is_empty(), "{first:#?}");
+    let target = clickable(&first);
+
+    let changed = click(&mut host, target);
+    let sent = started(&changed);
+    assert_eq!(sent.len(), 1, "one transition: {changed:#?}");
+    let animation = &sent[0];
+    assert_eq!(animation.node_id, target.0);
+    assert_eq!(animation.property, AnimatedProperty::Transform3D);
+    assert_eq!(animation.slot, 0);
+    assert_eq!(animation.duration_ms, 1000.0);
+    assert_eq!(animation.iterations, 1.0);
+    assert_eq!(animation.fill, FillMode::Backwards);
+    assert_eq!((animation.origin_x, animation.origin_y), (0.0, 0.0));
+    let keyframes = &animation.keyframes;
+    assert_eq!(keyframes.len(), 2, "{keyframes:#?}");
+    assert_eq!(keyframes[0].offset, 0.0);
+    assert!(keyframes[0].from_presented);
+    assert_eq!(keyframes[0].timing, Timing::Linear);
+    assert_matrix(matrix_of(&keyframes[0].value), IDENTITY, 1e-4, "the start");
+    assert_eq!(keyframes[1].offset, 1.0);
+    assert!(!keyframes[1].from_presented);
+    assert_matrix(
+        matrix_of(&keyframes[1].value),
+        rotate_y(90.0),
+        1e-4,
+        "the end",
+    );
+    assert!(
+        has_modifier(&changed, target.0, |modifier| matches!(
+            modifier,
+            Modifier::Transform3D { m, origin_x, origin_y, .. }
+                if (*origin_x - 0.5).abs() < 1e-6
+                    && (*origin_y - 0.5).abs() < 1e-6
+                    && m.iter().zip(rotate_y(90.0)).all(|(a, e)| (a - e).abs() < 1e-4)
+        )),
+        "the box rests on its 3D transform: {changed:#?}"
+    );
+    assert!(
+        !has_modifier(&changed, target.0, |modifier| matches!(
+            modifier,
+            Modifier::Transform { .. }
+        )),
+        "and has no 2D transform beside it: {changed:#?}"
+    );
+}
+
+/// The one animated box of an app, and the animations its first frame starts.
+fn first_frame(
+    app: fn() -> Element,
+) -> (
+    Vec<Mutation<'static>>,
+    Vec<dioxus_compose::schema::Animation<'static>>,
+) {
+    let mut host = Host::html(app, through_3d_config);
+    let first = owned(host.rebuild().unwrap());
+    let sent = started(&first);
+    (first, sent)
+}
+
+fn tilt() -> Element {
+    rsx! { div { id: "tilt" } }
+}
+
+/// `tilt` goes from `rotateX(0deg)` to `rotateX(90deg)`. It is sent as `Transform3D` in the
+/// slot after the transition's, with the identity and the matrix of a quarter turn about x
+/// as its keyframes, and the box carries a `Transform3D` modifier, the identity it rests
+/// at, about its centre.
+#[test]
+fn fr34_2_a_3d_keyframes_animation_plays_as_matrix_keyframes() {
+    let (first, sent) = first_frame(tilt);
+    assert_eq!(sent.len(), 1, "{first:#?}");
+    let animation = &sent[0];
+    assert_eq!(animation.property, AnimatedProperty::Transform3D);
+    assert_eq!(animation.slot, 1);
+    assert_eq!(animation.duration_ms, 1000.0);
+    assert!(animation.iterations.is_infinite());
+    assert_eq!((animation.origin_x, animation.origin_y), (0.0, 0.0));
+    let keyframes = &animation.keyframes;
+    assert_eq!(keyframes.len(), 2, "{keyframes:#?}");
+    assert_eq!((keyframes[0].offset, keyframes[1].offset), (0.0, 1.0));
+    assert!(!keyframes[0].from_presented);
+    assert_eq!(keyframes[0].timing, Timing::Linear);
+    assert_eq!(keyframes[1].timing, Timing::Linear);
+    assert_matrix(matrix_of(&keyframes[0].value), IDENTITY, 1e-4, "from");
+    assert_matrix(matrix_of(&keyframes[1].value), rotate_x(90.0), 1e-4, "to");
+    assert!(
+        has_modifier(&first, animation.node_id, |modifier| matches!(
+            modifier,
+            Modifier::Transform3D { m, origin_x, origin_y, .. }
+                if (*origin_x - 0.5).abs() < 1e-6
+                    && (*origin_y - 0.5).abs() < 1e-6
+                    && m.iter().zip(IDENTITY).all(|(a, e)| (a - e).abs() < 1e-4)
+        )),
+        "the box has a 3D transform to play on: {first:#?}"
+    );
+}
+
+fn tumble() -> Element {
+    rsx! { div { id: "tumble" } }
+}
+
+/// `tumble` turns from `rotateX(0deg)` to `rotateX(360deg)`, linearly. Interpolated as
+/// matrices that is no turn at all, so the segment is cut into three of 120 degrees each,
+/// less than half a turn: keyframes at 0, 1/3, 2/3 and 1, the ones between being
+/// `rotateX(120deg)` and `rotateX(240deg)`, every piece still linear.
+#[test]
+fn fr34_2_a_rotation_of_180_degrees_or_more_is_split() {
+    let (first, sent) = first_frame(tumble);
+    assert_eq!(sent.len(), 1, "{first:#?}");
+    let animation = &sent[0];
+    assert_eq!(animation.property, AnimatedProperty::Transform3D);
+    let keyframes = &animation.keyframes;
+    assert_eq!(keyframes.len(), 4, "{keyframes:#?}");
+    for (index, keyframe) in keyframes.iter().enumerate() {
+        let share = index as f32 / 3.0;
+        assert!(
+            (keyframe.offset - share).abs() < 1e-6,
+            "keyframe {index} is at {}, not {share}",
+            keyframe.offset
+        );
+        assert_eq!(keyframe.timing, Timing::Linear, "keyframe {index}");
+        assert_matrix(
+            matrix_of(&keyframe.value),
+            rotate_x(120.0 * index as f32),
+            1e-4,
+            &format!("keyframe {index}"),
+        );
+    }
+    // Each piece turns 120 degrees, which the renderer's matrix interpolation turns the
+    // same way, because it is less than half a turn.
+    let angles: Vec<f32> = keyframes
+        .iter()
+        .map(|keyframe| angle_about_x(matrix_of(&keyframe.value)))
+        .collect();
+    for pair in angles[..3].windows(2) {
+        assert!((pair[1] - pair[0]).abs() < 180.0, "{angles:?}");
+    }
+}
+
+fn roll() -> Element {
+    let mut presses = use_signal(|| 0u32);
+    let class = if presses() % 2 == 1 { "on" } else { "" };
+    rsx! { div { id: "roll", class: "{class}", onclick: move |_| presses += 1 } }
+}
+
+fn slide() -> Element {
+    let mut presses = use_signal(|| 0u32);
+    let class = if presses() % 2 == 1 { "on" } else { "" };
+    rsx! { div { id: "slide", class: "{class}", onclick: move |_| presses += 1 } }
+}
+
+/// `rotateX(degrees) translateX(x)`: the turn's matrix with the move, which a turn about x
+/// leaves along x, in its last column.
+fn rotate_x_then_move(degrees: f32, x: f32) -> [f32; 16] {
+    let mut m = rotate_x(degrees);
+    m[12] = x;
+    m
+}
+
+/// The one transition a click on the app's box starts.
+fn clicked_transition(app: fn() -> Element) -> dioxus_compose::schema::Animation<'static> {
+    let mut host = Host::html(app, through_3d_config);
+    let first = owned(host.rebuild().unwrap());
+    assert!(started(&first).is_empty(), "{first:#?}");
+    let target = clickable(&first);
+    let changed = click(&mut host, target);
+    let sent = started(&changed);
+    assert_eq!(sent.len(), 1, "one transition: {changed:#?}");
+    assert_eq!(sent[0].node_id, target.0);
+    assert_eq!(sent[0].property, AnimatedProperty::Transform3D);
+    sent[0].clone()
+}
+
+/// A transition that starts from a flat transform is cut like one that starts from a 3D
+/// one when the two function lists line up.
+///
+/// - `#roll` rests at `rotateX(0deg) translateX(10px)`, flat, and a click takes it to
+///   `rotateX(360deg) translateX(20px)` with `transition: transform 1s linear`. The two
+///   ends are the same turn as matrices, so played as two keyframes it would not turn at
+///   all. The start keeps its `rotateX(0deg)`, the lists line up, and the whole turn is cut
+///   into three of 120 degrees: keyframes at 0, 1/3, 2/3 and 1, the ones between
+///   `rotateX(120deg)` and `rotateX(240deg)` with the move a third and two thirds of the
+///   way from 10px to 20px. The box turns about its centre, which its `Transform3D`
+///   modifier carries, so the matrices have no origin in them.
+/// - `#slide` rests at `translateX(10px)` and goes to the same end. Its lists do not line
+///   up (a move against a turn and a move), so CSS interpolates the two as matrices and
+///   the transition is sent as its two ends, not cut.
+#[test]
+fn fr34_2_a_transition_from_a_flat_start_is_split_too() {
+    let animation = clicked_transition(roll);
+    assert_eq!((animation.origin_x, animation.origin_y), (0.0, 0.0));
+    let keyframes = &animation.keyframes;
+    assert_eq!(keyframes.len(), 4, "{keyframes:#?}");
+    assert!(keyframes[0].from_presented);
+    for (index, keyframe) in keyframes.iter().enumerate() {
+        let share = index as f32 / 3.0;
+        assert!(
+            (keyframe.offset - share).abs() < 1e-6,
+            "keyframe {index} is at {}, not {share}",
+            keyframe.offset
+        );
+        assert_eq!(keyframe.timing, Timing::Linear, "keyframe {index}");
+        assert_matrix(
+            matrix_of(&keyframe.value),
+            rotate_x_then_move(120.0 * index as f32, 10.0 + 10.0 * share),
+            1e-4,
+            &format!("keyframe {index}"),
+        );
+    }
+    let angles: Vec<f32> = keyframes
+        .iter()
+        .map(|keyframe| angle_about_x(matrix_of(&keyframe.value)))
+        .collect();
+    for pair in angles[..3].windows(2) {
+        assert!((pair[1] - pair[0]).abs() < 180.0, "{angles:?}");
+    }
+
+    let animation = clicked_transition(slide);
+    let keyframes = &animation.keyframes;
+    assert_eq!(keyframes.len(), 2, "not cut: {keyframes:#?}");
+    assert_eq!((keyframes[0].offset, keyframes[1].offset), (0.0, 1.0));
+    assert_matrix(
+        matrix_of(&keyframes[0].value),
+        rotate_x_then_move(0.0, 10.0),
+        1e-4,
+        "the start",
+    );
+    assert_matrix(
+        matrix_of(&keyframes[1].value),
+        rotate_x_then_move(360.0, 20.0),
+        1e-4,
+        "the end",
+    );
+}
+
+fn swing() -> Element {
+    rsx! { div { id: "swing" } }
+}
+
+fn stair() -> Element {
+    rsx! { div { id: "stair" } }
+}
+
+/// A cut segment keeps its timing.
+///
+/// - `swing` turns 270 degrees with `ease-in-out`, `cubic-bezier(0.42, 0, 0.58, 1)`. It is
+///   cut in two where the progress is one half, which by the curve's symmetry is at half
+///   the time: keyframes at 0, 0.5 and 1, the middle one `rotateX(135deg)`, and each piece
+///   timed by its half of the curve stretched to the unit square. Sampled at every
+///   twentieth of the time, the progress the two pieces give (the angle of the keyframe a
+///   piece starts at, plus its curve's share of the angle to the next) is the progress of
+///   the whole curve within 1e-3.
+/// - `stair` turns 360 degrees in `steps(4)`. Each step is a keyframe of its own, a quarter
+///   of the time apart and a quarter turn further, held with `steps(1)` (jump-end, so a
+///   step shows its own keyframe until the next one).
+#[test]
+fn fr34_2_a_split_segment_keeps_its_curve() {
+    let (first, sent) = first_frame(swing);
+    assert_eq!(sent.len(), 1, "{first:#?}");
+    let keyframes = &sent[0].keyframes;
+    assert_eq!(keyframes.len(), 3, "{keyframes:#?}");
+    assert_eq!(keyframes[0].offset, 0.0);
+    assert!((keyframes[1].offset - 0.5).abs() < 1e-3, "{keyframes:#?}");
+    assert_eq!(keyframes[2].offset, 1.0);
+    assert_matrix(
+        matrix_of(&keyframes[1].value),
+        rotate_x(135.0),
+        1e-3,
+        "the middle",
+    );
+    let curves: Vec<[f32; 4]> = keyframes[..2]
+        .iter()
+        .map(|keyframe| match keyframe.timing {
+            Timing::CubicBezier { x1, y1, x2, y2 } => [x1, y1, x2, y2],
+            other => panic!("a cubic-bezier piece, not {other:?}"),
+        })
+        .collect();
+    assert_eq!(keyframes[2].timing, Timing::Linear);
+    let progress: Vec<f32> = keyframes
+        .iter()
+        .map(|keyframe| angle_about_x(matrix_of(&keyframe.value)) / 270.0)
+        .collect();
+    assert!(
+        progress[0].abs() < 1e-4 && (progress[2] - 1.0).abs() < 1e-4,
+        "{progress:?}"
+    );
+    for sample in 0..=20 {
+        let time = sample as f32 / 20.0;
+        let piece = if time < keyframes[1].offset { 0 } else { 1 };
+        let (start, end) = (keyframes[piece].offset, keyframes[piece + 1].offset);
+        let [x1, y1, x2, y2] = curves[piece];
+        let local = bezier(x1, y1, x2, y2, (time - start) / (end - start));
+        let pieced = progress[piece] + (progress[piece + 1] - progress[piece]) * local;
+        let whole = bezier(0.42, 0.0, 0.58, 1.0, time);
+        assert!(
+            (pieced - whole).abs() < 1e-3,
+            "at {time}: the pieces give {pieced}, the curve {whole}; {curves:?}, {progress:?}"
+        );
+    }
+
+    let (first, sent) = first_frame(stair);
+    assert_eq!(sent.len(), 1, "{first:#?}");
+    let keyframes = &sent[0].keyframes;
+    assert_eq!(
+        keyframes.len(),
+        5,
+        "one keyframe per step and the end: {keyframes:#?}"
+    );
+    for (index, keyframe) in keyframes.iter().enumerate() {
+        assert_eq!(keyframe.offset, index as f32 / 4.0, "keyframe {index}");
+        let timing = if index < 4 {
+            Timing::Steps {
+                count: 1,
+                position: StepPosition::JumpEnd,
+            }
+        } else {
+            Timing::Linear
+        };
+        assert_eq!(keyframe.timing, timing, "keyframe {index}");
+        assert_matrix(
+            matrix_of(&keyframe.value),
+            rotate_x(90.0 * index as f32),
+            1e-4,
+            &format!("step {index}"),
+        );
+    }
 }

@@ -30,6 +30,7 @@ so a window can show it and a test can lay it out without one.
 | `motion` | Boxes rotated, scaled and skewed with `transform-origin` (a click lands on the drawn shape), a transition a button starts, `@keyframes` loops, and a width transition the Host ticks |
 | `kanban` | A board of three flex columns. Cards move one column left or right and land after the cards already there, each column counts its cards and shows a placeholder when empty, and a form adds a card to the first column |
 | `helpcenter` | A search field and four topics whose headings open and close them. A long name is cut with an ellipsis, a chevron turns a quarter turn by a transition, and an answer mixes bold, italic, `code`, coloured and link-styled words in one paragraph. One answer is a numbered list. Typing filters the topics by name |
+| `composition` | Not one of the seventeen, and not a page. A shell written as compose-rust composables opens an editor window whose content is a Dioxus tree, with an HTML page inside it, all in one process. Closing the editor drops the tree; opening it again builds a new one |
 
 ## Where they are drawn
 

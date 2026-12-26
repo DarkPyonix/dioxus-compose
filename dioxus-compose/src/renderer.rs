@@ -39,6 +39,21 @@ const TEXT_LAYOUT_BITS: [(PropertyKind, u32); 7] = [
 #[derive(Clone, PartialEq)]
 pub struct SpanFontTable(pub compose_rust::spans::TextSpans);
 
+/// The OpenType feature table of a `Text`'s runs, as an attribute of its own, for the same
+/// reason: the runs travel as `spans` and the features each of them names as this.
+#[derive(Clone, PartialEq)]
+pub struct SpanFeatureTable(pub compose_rust::spans::TextSpans);
+
+/// The sizes and letter spacing a `Text`'s runs set for themselves, as an attribute of its
+/// own beside `spans`, for the same reason as the tables above.
+#[derive(Clone, PartialEq)]
+pub struct SpanMetricsTable(pub compose_rust::spans::TextSpans);
+
+/// A property whose value is a short fixed record with no type of its own in
+/// compose-rust, already laid out as the wire wants it.
+#[derive(Clone, PartialEq)]
+pub struct PropertyBytes(pub Vec<u8>);
+
 #[derive(Clone, Copy, Debug)]
 struct Handler {
     id: u64,
@@ -145,11 +160,26 @@ pub mod slot {
     pub const PRESS_FEEDBACK: u16 = BORDER + 11;
     pub const SEMANTICS: u16 = BORDER + 12;
     pub const CORNER_CURVE: u16 = BORDER + 13;
+    // The constraints and the press area come after the padding, as they do in
+    // compose-rust's own writer, so a size bound is the content's and not the margin's.
+    pub const SIZE_IN: u16 = BORDER + 14;
+    pub const ASPECT_RATIO: u16 = BORDER + 15;
+    pub const MIN_TOUCH_TARGET: u16 = BORDER + 16;
+    pub const OVERLAY: u16 = BORDER + 17;
+    pub const STICKY: u16 = BORDER + 18;
+    pub const UNBOUNDED_WIDTH: u16 = BORDER + 19;
+    // Last, where compose-rust's own writer puts it too. Taking the next free position
+    // moves no slot a node already holds a value in.
+    pub const BACKDROP: u16 = BORDER + 20;
+    // A mask is laid over everything the node draws and a size motion moves its bounds,
+    // wherever in the chain they are written, so each takes the next free position.
+    pub const MASK: u16 = BORDER + 21;
+    pub const SIZE_MOTION: u16 = BORDER + 22;
 }
 
 /// How many Modifier slots a node has. The slot numbers are assigned in `set_modifier`,
 /// and this is one past the last of them.
-const MODIFIER_SLOTS: usize = slot::CORNER_CURVE as usize + 1;
+const MODIFIER_SLOTS: usize = slot::SIZE_MOTION as usize + 1;
 
 /// How many background image layers one node can carry, one `BackgroundBrush` modifier
 /// each. The first is drawn at the bottom.
@@ -160,6 +190,28 @@ pub const MAX_BACKGROUND_LAYERS: usize = 4;
 /// costs no record, and a value that is taken away is cleared once.
 const SENT_WHEN_SET: &[PropertyKind] = &[
     PropertyKind::PointerKinds,
+    PropertyKind::NestedScrollKinds,
+    PropertyKind::TextInputCaret,
+    // A player's source is a URL or an asset, never both, so the one not given is absent.
+    PropertyKind::MediaUrl,
+    PropertyKind::MediaAsset,
+    PropertyKind::MediaVolume,
+    PropertyKind::MediaRate,
+    PropertyKind::MediaPositionIntervalMs,
+    PropertyKind::VideoPoster,
+    PropertyKind::MediaDescription,
+    PropertyKind::MediaBackground,
+    // A web view's source is a URL or a document, and what it is made with is mostly unset.
+    PropertyKind::WebUrl,
+    PropertyKind::WebHtml,
+    PropertyKind::WebBaseUrl,
+    PropertyKind::WebDevTools,
+    PropertyKind::WebProfile,
+    PropertyKind::WebDocumentStartScripts,
+    PropertyKind::WebUserAgentSuffix,
+    PropertyKind::WebSchemes,
+    PropertyKind::WebAllowedOrigins,
+    PropertyKind::WebFileRoot,
     PropertyKind::Cursor,
     PropertyKind::UserSelect,
     PropertyKind::TearOffKey,
@@ -169,6 +221,11 @@ const SENT_WHEN_SET: &[PropertyKind] = &[
     PropertyKind::ActiveTrackColor,
     PropertyKind::ContainerColor,
     PropertyKind::CheckColor,
+    PropertyKind::OutlineColor,
+    PropertyKind::RichText,
+    PropertyKind::Indeterminate,
+    PropertyKind::ThumbElevation,
+    PropertyKind::TrackBorder,
     PropertyKind::ControlSize,
     PropertyKind::ReportSize,
     PropertyKind::Scrim,
@@ -197,6 +254,31 @@ const SENT_WHEN_SET: &[PropertyKind] = &[
     PropertyKind::Minimap,
     PropertyKind::ViewZones,
     PropertyKind::WordWrap,
+    // An `Icon` drawn from an SVG sends `IconAsset` in place of this, and nothing for it.
+    PropertyKind::Asset,
+    PropertyKind::PlaceholderColor,
+    PropertyKind::CaretColor,
+    PropertyKind::IconAsset,
+    PropertyKind::Presentation,
+    PropertyKind::MaxWidth,
+    PropertyKind::Separator,
+    PropertyKind::SpanFontFeatures,
+    PropertyKind::ContentPaddingDp,
+    PropertyKind::FixedGutterColumns,
+    PropertyKind::NativeVisible,
+    PropertyKind::SheetDetents,
+    PropertyKind::SheetDragToDismiss,
+    PropertyKind::ShortcutLabel,
+    PropertyKind::MenuEntry,
+    PropertyKind::SpanMetrics,
+    PropertyKind::LineHeightEm,
+    PropertyKind::TextFieldObscured,
+    PropertyKind::TextFieldInputKind,
+    PropertyKind::ScrollbarWidth,
+    PropertyKind::ImagePlayback,
+    PropertyKind::OutlineWidth,
+    PropertyKind::MixedFill,
+    PropertyKind::MixedBar,
 ];
 
 /// How many shadows one node can carry. Each takes a chain position of its own, because a
@@ -258,6 +340,19 @@ pub struct ComposeRenderer {
     modifier_slots: HashMap<u32, [&'static str; MODIFIER_SLOTS]>,
     /// Which application token each observed node was given, for reading a report back.
     size_tokens: HashMap<u32, u32>,
+    /// The `descendant_key` of each node that has one: the application's name for it, which
+    /// an `active_descendant` elsewhere uses to point at it.
+    descendant_keys: HashMap<u32, String>,
+    /// The key each node's `active_descendant` names.
+    active_wanted: HashMap<u32, String>,
+    /// The node each `ActiveDescendant` property was last sent as.
+    active_sent: HashMap<u32, u32>,
+    /// The key each popover's `side_box` names, and the node each was last sent as.
+    side_wanted: HashMap<u32, String>,
+    side_sent: HashMap<u32, u32>,
+    /// A key, a pointer or a keyed node changed since the last frame, so the pointers are
+    /// resolved again. A frame where none did costs nothing.
+    descendants_dirty: bool,
     /// For each `Text` whose string is marked as growing, how many bytes the Renderer holds
     /// and a keyed hash of them.
     ///
@@ -276,6 +371,15 @@ pub struct ComposeRenderer {
 
     /// Which editor node each code editor handle is attached to, by the handle's token.
     editors: HashMap<u32, u32>,
+    /// The platform view last handed to each `NativeView` node. The view goes out as a
+    /// command rather than a property, so it is written only when it changed.
+    native_views: HashMap<u32, u64>,
+    /// The handle bound to each `WebView` node, so it is told when the node leaves.
+    #[cfg(feature = "webview")]
+    web_handles: HashMap<u32, compose_rust::web_view::WebViewHandle>,
+    /// The number each `WebView` node's create-only properties were last written under.
+    #[cfg(feature = "webview")]
+    web_create_keys: HashMap<u32, i64>,
     /// The elements whose `pointer_kinds` is not empty. A pointer handler is announced to
     /// the Renderer only for these, so a node that names no kinds takes no pointer input.
     pointer_on: HashSet<usize>,
@@ -284,9 +388,9 @@ pub struct ComposeRenderer {
     /// The properties in `SENT_WHEN_SET` each node was given a value for, so one that was
     /// never set is never cleared and an unset one costs no record.
     sent_when_set: HashSet<(u32, u16)>,
-    /// The animated attributes each node has already been given a value for. The first
-    /// value is where the node starts; every later one is a change to animate.
-    animated: std::collections::HashSet<(u32, &'static str)>,
+    /// The value each node's animated attributes were last given. The first value is where
+    /// the node starts; every later one is a change to animate from the one before it.
+    animated: std::collections::HashMap<(u32, &'static str), compose_rust::KeyframeValue>,
     next_animation_id: u32,
     /// The `Window` nodes currently alive in this tree.
     windows: HashSet<u32>,
@@ -456,6 +560,13 @@ impl ComposeRenderer {
             // Empty until a screen asks, which is the point: a tree that observes nothing
             // allocates nothing here.
             size_tokens: HashMap::new(),
+            // Empty until a screen names an active descendant, for the same reason.
+            descendant_keys: HashMap::new(),
+            active_wanted: HashMap::new(),
+            active_sent: HashMap::new(),
+            side_wanted: HashMap::new(),
+            side_sent: HashMap::new(),
+            descendants_dirty: false,
             // Empty until a growing string or a link run arrives, for the same reason.
             sent_text: HashMap::new(),
             text_hasher: RandomState::new(),
@@ -464,10 +575,15 @@ impl ComposeRenderer {
 
             // Empty for a screen without an editor handle, which allocates nothing.
             editors: HashMap::new(),
+            native_views: HashMap::new(),
+            #[cfg(feature = "webview")]
+            web_handles: HashMap::new(),
+            #[cfg(feature = "webview")]
+            web_create_keys: HashMap::new(),
             pointer_on: HashSet::new(),
             pointer_announced: HashSet::new(),
             sent_when_set: HashSet::new(),
-            animated: std::collections::HashSet::new(),
+            animated: std::collections::HashMap::new(),
             next_animation_id: 1,
             windows: HashSet::new(),
             forgotten_windows: Vec::new(),
@@ -489,8 +605,78 @@ impl ComposeRenderer {
     }
 
     pub fn finish_frame(&mut self) -> Result<&[u8], ProtocolError> {
+        self.sync_active_descendants();
         self.check_windows();
         self.batch.finish()
+    }
+
+    /// Records a node's `descendant_key`, `active_descendant` or `side_box`. An empty
+    /// string, or the attribute taken away, is none.
+    fn set_descendant_attribute(&mut self, node_id: u32, name: &str, value: &AttributeValue) {
+        let key = match value {
+            AttributeValue::Text(text) if !text.is_empty() => Some(text.as_str()),
+            _ => None,
+        };
+        let map = match name {
+            "descendant_key" => &mut self.descendant_keys,
+            "side_box" => &mut self.side_wanted,
+            _ => &mut self.active_wanted,
+        };
+        if map.get(&node_id).map(String::as_str) == key {
+            return;
+        }
+        match key {
+            Some(key) => {
+                map.insert(node_id, key.to_string());
+            }
+            None => {
+                map.remove(&node_id);
+            }
+        }
+        self.descendants_dirty = true;
+    }
+
+    /// Sends each `active_descendant` and each popover's `side_box` as the renderer node
+    /// of the widget whose `descendant_key` it names, the way `aria-activedescendant` names
+    /// an element by its `id`. While no widget has that key the property is cleared. Only a
+    /// change is sent. When two widgets share a key, the one created first is named.
+    pub(crate) fn sync_active_descendants(&mut self) {
+        if !std::mem::take(&mut self.descendants_dirty) {
+            return;
+        }
+        let active = key_pointer_changes(
+            &self.descendant_keys,
+            &self.active_wanted,
+            &self.active_sent,
+        );
+        let side = key_pointer_changes(&self.descendant_keys, &self.side_wanted, &self.side_sent);
+        for (changes, property) in [
+            (active, PropertyKind::ActiveDescendant),
+            (side, PropertyKind::PopoverSideBox),
+        ] {
+            for (node_id, target) in changes {
+                let sent = if property == PropertyKind::ActiveDescendant {
+                    &mut self.active_sent
+                } else {
+                    &mut self.side_sent
+                };
+                match target {
+                    Some(target) => {
+                        sent.insert(node_id, target);
+                    }
+                    None => {
+                        sent.remove(&node_id);
+                    }
+                }
+                self.write(Mutation::SetProp {
+                    node_id,
+                    property,
+                    value: target.map_or(PropertyValue::None, |target| {
+                        PropertyValue::Integer(i64::from(target))
+                    }),
+                });
+            }
+        }
     }
 
     pub fn handler(&self, handler_id: u64) -> Option<(ElementId, u32, &'static str)> {
@@ -502,6 +688,12 @@ impl ComposeRenderer {
 
     /// The application's value for the link run this handler stands for, if it stands for
     /// one.
+    /// The handle the `WebView` node `node_id` was given, if it was given one.
+    #[cfg(feature = "webview")]
+    pub(crate) fn web_handle(&self, node_id: u32) -> Option<compose_rust::web_view::WebViewHandle> {
+        self.web_handles.get(&node_id).cloned()
+    }
+
     pub fn link_value(&self, handler_id: u64) -> Option<u64> {
         self.handlers
             .iter()
@@ -606,6 +798,35 @@ impl ComposeRenderer {
             } => {
                 self.batch
                     .insert_snippet(node_id, *base_version, *range, snippet);
+            }
+            EditorRequest::Media {
+                op, position_ms, ..
+            } => {
+                self.write(Mutation::MediaAction {
+                    node_id,
+                    op: *op,
+                    position_ms: *position_ms,
+                });
+            }
+            EditorRequest::FormatText { format, .. } => {
+                let (op, value, paint) = format.to_command();
+                self.write(Mutation::FormatText {
+                    node_id,
+                    op,
+                    value,
+                    paint,
+                });
+            }
+            EditorRequest::SetRichText { document, .. } => {
+                let characters = document.encode_characters();
+                let paragraphs = document.encode_paragraphs();
+                self.write(Mutation::SetRichText {
+                    node_id,
+                    text: &document.text,
+                    characters: &characters,
+                    paragraphs: &paragraphs,
+                    selection: None,
+                });
             }
         }
     }
@@ -712,7 +933,7 @@ impl ComposeRenderer {
         };
 
         let slot_of = |name: &str| match name {
-            "weight" => Some(WEIGHT),
+            "weight" | "weight_unfilled" => Some(WEIGHT),
             "fill_max_width" => Some(FILL_MAX_WIDTH),
             "fill_max_height" => Some(FILL_MAX_HEIGHT),
             "width" => Some(WIDTH),
@@ -722,7 +943,7 @@ impl ComposeRenderer {
             "border_width" | "border_color" => Some(BORDER),
             "elevation" => Some(ELEVATION),
             "padding" | "padding_role" => Some(PADDING),
-            "observe_size" => Some(OBSERVE_SIZE),
+            "observe_size" | "observe_size_every_dp" => Some(OBSERVE_SIZE),
             "motion" => Some(MOTION),
             "material" => Some(MATERIAL),
             "offset" => Some(OFFSET),
@@ -740,6 +961,15 @@ impl ComposeRenderer {
             "match_parent_size" => Some(MATCH_PARENT_SIZE),
             "window_drag" => Some(WINDOW_DRAG),
             "press_feedback" => Some(PRESS_FEEDBACK),
+            "size_in" => Some(SIZE_IN),
+            "aspect_ratio" => Some(ASPECT_RATIO),
+            "min_touch_target" => Some(MIN_TOUCH_TARGET),
+            "overlay" => Some(OVERLAY),
+            "sticky" => Some(STICKY),
+            "unbounded_width" => Some(UNBOUNDED_WIDTH),
+            "backdrop" => Some(BACKDROP),
+            "mask" => Some(MASK),
+            "size_motion" => Some(SIZE_MOTION),
             _ => None,
         };
         let slot = slot_of(name)?;
@@ -769,14 +999,14 @@ impl ComposeRenderer {
             // The token is the application's name for this node, and it stays here: what
             // the Renderer reports back is its own node id, so the pairing has to be
             // remembered at the moment the two are both in hand.
-            "observe_size" => {
+            "observe_size" | "observe_size_every_dp" => {
                 let token = u32::try_from(integer(value)?).ok()?;
                 self.size_tokens.insert(node_id, token);
                 Some(Some((
                     slot,
                     Modifier::ObserveSize {
                         token,
-                        every_dp: false,
+                        every_dp: name == "observe_size_every_dp",
                     },
                 )))
             }
@@ -796,6 +1026,7 @@ impl ComposeRenderer {
                 )))
             }
             "weight" => Some(Some((WEIGHT, Modifier::Weight(float(value)?)))),
+            "weight_unfilled" => Some(Some((WEIGHT, Modifier::WeightUnfilled(float(value)?)))),
             "width" => Some(Some((WIDTH, Modifier::Width(float(value)?)))),
             "height" => Some(Some((HEIGHT, Modifier::Height(float(value)?)))),
             "padding" => Some(Some((PADDING, Modifier::Padding(float(value)?)))),
@@ -946,16 +1177,19 @@ impl ComposeRenderer {
                     };
                 // A node that appears with a starting value plays from it to the target; a
                 // later change plays from whatever is on screen.
-                let first = self.animated.insert((node_id, name));
-                if !first || from.is_some() {
+                // The value before this one is where the transition starts when nothing is
+                // playing on the node, so the last target is kept for the next change.
+                let before = self.animated.insert((node_id, name), to.clone());
+                let first = before.is_none();
+                if let Some(start) = before.or(from) {
                     let animation_id = self.next_animation_id;
                     self.next_animation_id = self.next_animation_id.wrapping_add(1).max(1);
                     let mut animation =
-                        compose_rust::transition(node_id, animation_id, property, to, spec);
-                    if let (true, Some(from)) = (first, from) {
-                        let start = &mut animation.keyframes.to_mut()[0];
-                        start.value = from;
-                        start.from_presented = false;
+                        compose_rust::transition(node_id, animation_id, property, start, to, spec);
+                    if first {
+                        // Nothing is on screen yet to carry on from: the node appears at
+                        // its starting value.
+                        animation.keyframes.to_mut()[0].from_presented = false;
                     }
                     if watch != 0 {
                         animation.events = compose_rust::AnimationEvents::END;
@@ -972,6 +1206,56 @@ impl ComposeRenderer {
                 Some(Some((CLIP, Modifier::Clip(*enabled))))
             }
             "alpha" => Some(Some((ALPHA, Modifier::Alpha(float(value)?)))),
+            // A paint laid over the node, as the bits of a Paint like every other colour.
+            "overlay" => Some(Some((
+                OVERLAY,
+                Modifier::Overlay(compose_rust::Paint::from_bits(integer(value)? as u64)?),
+            ))),
+            "min_touch_target" => Some(Some((
+                MIN_TOUCH_TARGET,
+                Modifier::MinTouchTarget {
+                    size: float(value)?,
+                },
+            ))),
+            "sticky" | "unbounded_width" => {
+                let enabled = as_bool(value)?;
+                Some(Some((
+                    slot,
+                    match (enabled, name) {
+                        (false, _) => Modifier::Empty,
+                        (true, "sticky") => Modifier::Sticky,
+                        _ => Modifier::UnboundedWidth,
+                    },
+                )))
+            }
+            // Four bounds, or a ratio and which constraints it tries first: carried as the
+            // whole modifier so the numbers arrive as one record. A bare number is a ratio
+            // that tries the width's constraints first, as Compose's `aspectRatio` does.
+            "size_in" => {
+                let AttributeValue::Any(any) = value else {
+                    return None;
+                };
+                if let Some(bounds) = any.as_any().downcast_ref::<crate::widgets::SizeIn>() {
+                    return Some(Some((SIZE_IN, bounds.to_modifier())));
+                }
+                match as_modifier(value)? {
+                    m @ Modifier::SizeIn { .. } => Some(Some((SIZE_IN, m))),
+                    _ => None,
+                }
+            }
+            "aspect_ratio" => match value {
+                AttributeValue::Any(_) => match as_modifier(value)? {
+                    m @ Modifier::AspectRatio { .. } => Some(Some((ASPECT_RATIO, m))),
+                    _ => None,
+                },
+                _ => Some(Some((
+                    ASPECT_RATIO,
+                    Modifier::AspectRatio {
+                        ratio: float(value)?,
+                        match_height_constraints_first: false,
+                    },
+                ))),
+            },
             // A value outside 0..=1 is drawn as the nearer end and NaN as 0, which is what
             // the Renderer does with it too; sending it already clamped keeps the two equal.
             "corner_curve" => Some(Some((
@@ -1033,6 +1317,51 @@ impl ComposeRenderer {
                         _ => None,
                     }
                 }
+            }
+            // A blur, a saturation and a tint, carried as the application's `Backdrop` or as
+            // the whole modifier, so the three arrive as one record.
+            "backdrop" => {
+                let AttributeValue::Any(any) = value else {
+                    return None;
+                };
+                if let Some(backdrop) = any.as_any().downcast_ref::<crate::widgets::Backdrop>() {
+                    return Some(Some((BACKDROP, backdrop.to_modifier())));
+                }
+                match as_modifier(value)? {
+                    m @ Modifier::Backdrop { .. } => Some(Some((BACKDROP, m))),
+                    _ => None,
+                }
+            }
+            // CSS `mask-image`: a registered brush drawn over the node's layer, so the node
+            // is clear where the brush is.
+            "mask" => {
+                let AttributeValue::Any(any) = value else {
+                    return None;
+                };
+                let mask = any.as_any().downcast_ref::<compose_rust::ui::Mask>()?;
+                Some(Some((
+                    MASK,
+                    Modifier::Mask {
+                        brush: mask.brush,
+                        repeat: mask.repeat as u8,
+                        size_mode: mask.size_mode as u8,
+                        size_width: mask.size_width,
+                        size_height: mask.size_height,
+                        pos_x: mask.pos_x,
+                        pos_y: mask.pos_y,
+                    },
+                )))
+            }
+            // The node's own size moving towards the size it is laid out at, while its
+            // children keep theirs.
+            "size_motion" => {
+                let AttributeValue::Any(any) = value else {
+                    return None;
+                };
+                let motion = any
+                    .as_any()
+                    .downcast_ref::<compose_rust::ui::SizeMotion>()?;
+                Some(Some((SIZE_MOTION, motion.to_modifier())))
             }
             "press_feedback" => {
                 if let Some((scale, tint_alpha)) = as_f32_pair(value) {
@@ -1322,6 +1651,10 @@ impl ComposeRenderer {
         name: &str,
         value: &AttributeValue,
     ) {
+        if name == "descendant_key" || name == "active_descendant" || name == "side_box" {
+            self.set_descendant_attribute(node_id, name, value);
+            return;
+        }
         if self.windows.contains(&node_id) && name == "theme" {
             if let AttributeValue::Any(any) = value
                 && let Some(theme) = any.as_any().downcast_ref::<compose_rust::schema::Theme>()
@@ -1363,6 +1696,23 @@ impl ComposeRenderer {
                 .downcast_ref::<compose_rust::code::CodeEditorColors>()
             {
                 let bytes = colors.to_bytes();
+                self.write(Mutation::SetProp {
+                    node_id,
+                    property,
+                    value: PropertyValue::Bytes(&bytes),
+                });
+            }
+            return;
+        }
+        // A code editor's room above its first line and below its last, as two `f32` in dp.
+        if property == PropertyKind::ContentPaddingDp
+            && let AttributeValue::Any(any) = value
+        {
+            if let Some(padding) = any
+                .as_any()
+                .downcast_ref::<compose_rust::code::ContentPadding>()
+            {
+                let bytes = padding.to_bytes();
                 self.write(Mutation::SetProp {
                     node_id,
                     property,
@@ -1451,6 +1801,41 @@ impl ComposeRenderer {
                             node_id,
                             property,
                             value: PropertyValue::Bytes(vec),
+                        });
+                    }
+                }
+                _ => {}
+            }
+            return;
+        }
+        // A width and a paint, as an `f32` and the paint's `u64` bits in 12 bytes: the
+        // `Border` modifier's fields in its order.
+        if property == PropertyKind::TrackBorder {
+            match value {
+                AttributeValue::None => {
+                    self.write(Mutation::SetProp {
+                        node_id,
+                        property,
+                        value: PropertyValue::None,
+                    });
+                }
+                AttributeValue::Any(any) => {
+                    let a = any.as_any();
+                    let bytes = if let Some(&(width, paint)) =
+                        a.downcast_ref::<(f32, compose_rust::Paint)>()
+                    {
+                        let mut bytes = [0_u8; 12];
+                        bytes[0..4].copy_from_slice(&width.to_bits().to_le_bytes());
+                        bytes[4..12].copy_from_slice(&paint.to_bits().to_le_bytes());
+                        Some(bytes)
+                    } else {
+                        a.downcast_ref::<[u8; 12]>().copied()
+                    };
+                    if let Some(bytes) = bytes {
+                        self.write(Mutation::SetProp {
+                            node_id,
+                            property,
+                            value: PropertyValue::Bytes(&bytes),
                         });
                     }
                 }
@@ -1595,6 +1980,12 @@ impl ComposeRenderer {
                     PropertyValue::Bytes(spans.as_bytes())
                 } else if let Some(table) = any.downcast_ref::<SpanFontTable>() {
                     PropertyValue::Bytes(table.0.font_table())
+                } else if let Some(table) = any.downcast_ref::<SpanFeatureTable>() {
+                    PropertyValue::Bytes(table.0.feature_table())
+                } else if let Some(table) = any.downcast_ref::<SpanMetricsTable>() {
+                    PropertyValue::Bytes(table.0.metrics_table())
+                } else if let Some(bytes) = any.downcast_ref::<PropertyBytes>() {
+                    PropertyValue::Bytes(&bytes.0)
                 } else if let Some(fonts) = any.downcast_ref::<compose_rust::fonts::FontRefs>() {
                     PropertyValue::Bytes(fonts.as_bytes())
                 } else if let Some(decorations) =
@@ -1814,6 +2205,15 @@ impl ComposeRenderer {
     /// The caller has already taken the node out of its parent's list.
     fn forget(&mut self, node_id: u32) {
         self.parents.remove(&node_id);
+        // A node that is gone sends nothing more, and a pointer at it is cleared.
+        let keyed = self.descendant_keys.remove(&node_id).is_some();
+        let pointing = self.active_wanted.remove(&node_id).is_some();
+        let beside = self.side_wanted.remove(&node_id).is_some();
+        if keyed || pointing || beside {
+            self.descendants_dirty = true;
+        }
+        self.active_sent.remove(&node_id);
+        self.side_sent.remove(&node_id);
         self.sent_text.remove(&node_id);
         if self.windows.remove(&node_id) {
             self.forgotten_windows.push(node_id);
@@ -1824,6 +2224,15 @@ impl ComposeRenderer {
         }
         if !self.editors.is_empty() {
             self.editors.retain(|_, node| *node != node_id);
+        }
+        self.native_views.remove(&node_id);
+        #[cfg(feature = "webview")]
+        {
+            if let Some(handle) = self.web_handles.remove(&node_id) {
+                handle.unbind();
+                crate::widgets::abandon_evaluations(&handle);
+            }
+            self.web_create_keys.remove(&node_id);
         }
         for slot in self.children.remove(&node_id).unwrap_or_default() {
             match slot {
@@ -2076,6 +2485,69 @@ impl WriteMutations for ComposeRenderer {
                 }
                 return;
             }
+            // The handle that talks to a `WebView`'s page, the Host's own and never sent.
+            // Taking it away, or the node, leaves the handle asking nothing.
+            #[cfg(feature = "webview")]
+            if name == "web_handle" {
+                let given = match value {
+                    AttributeValue::Any(any) => any
+                        .as_any()
+                        .downcast_ref::<compose_rust::web_view::WebViewHandle>()
+                        .cloned(),
+                    _ => None,
+                };
+                let previous = match &given {
+                    Some(handle) => {
+                        handle.bind(node_id);
+                        self.web_handles.insert(node_id, handle.clone())
+                    }
+                    None => self.web_handles.remove(&node_id),
+                };
+                if let Some(previous) = previous
+                    && Some(&previous) != given.as_ref()
+                {
+                    previous.unbind();
+                    crate::widgets::abandon_evaluations(&previous);
+                }
+                return;
+            }
+            // What a `WebView` is made with, as one number, never sent. The Renderer makes
+            // the view again when one of those properties changes and the page loses its
+            // state, so the first change on a node is said out loud.
+            #[cfg(feature = "webview")]
+            if name == "web_create_key" {
+                if let AttributeValue::Int(key) = value
+                    && let Some(previous) = self.web_create_keys.insert(node_id, *key)
+                    && previous != *key
+                {
+                    compose_rust::web_view::note_create_only_change(node_id);
+                }
+                return;
+            }
+            // The platform view of a `NativeView`. A new node with no view needs nothing
+            // written, and a view that did not change is not handed over again.
+            if name == "handle" {
+                let handle = match value {
+                    AttributeValue::Int(handle) => *handle as u64,
+                    AttributeValue::Any(any) => {
+                        let Some(handle) =
+                            any.as_any().downcast_ref::<compose_rust::NativeHandle>()
+                        else {
+                            return;
+                        };
+                        handle.0
+                    }
+                    _ => 0,
+                };
+                let previous = self.native_views.insert(node_id, handle);
+                if previous.unwrap_or(0) != handle {
+                    self.write(Mutation::AttachNativeView {
+                        node_id,
+                        handle: compose_rust::NativeHandle(handle),
+                    });
+                }
+                return;
+            }
             if name == "pointer_kinds" {
                 if matches!(value, AttributeValue::Int(kinds) if *kinds != 0) {
                     self.pointer_on.insert(id.0);
@@ -2256,6 +2728,34 @@ fn window_property_kind(name: &str) -> Option<PropertyKind> {
     }
 }
 
+/// Which nodes' key pointers changed: each node in `wanted` whose key now names a different
+/// node of `keys` than the one in `sent`, and each node in `sent` that names no key any more.
+/// In node order, so a frame writes them the same way each time.
+fn key_pointer_changes(
+    keys: &HashMap<u32, String>,
+    wanted: &HashMap<u32, String>,
+    sent: &HashMap<u32, u32>,
+) -> Vec<(u32, Option<u32>)> {
+    let mut changes: Vec<(u32, Option<u32>)> = Vec::new();
+    for (&owner, key) in wanted {
+        let target = keys
+            .iter()
+            .filter(|(_, named)| *named == key)
+            .map(|(&node, _)| node)
+            .min();
+        if sent.get(&owner).copied() != target {
+            changes.push((owner, target));
+        }
+    }
+    for &owner in sent.keys() {
+        if !wanted.contains_key(&owner) {
+            changes.push((owner, None));
+        }
+    }
+    changes.sort_unstable();
+    changes
+}
+
 /// The chain position of the press modifier, which `modifier_for` also uses.
 const CLICKABLE_SLOT: u16 = slot::CLICKABLE;
 
@@ -2288,11 +2788,40 @@ fn event_property(name: &str) -> Option<PropertyKind> {
         "caretrect" | "oncaretrect" => Some(PropertyKind::OnCaretRect),
         "keypreview" | "onkeypreview" => Some(PropertyKind::OnKeyPreview),
         "codepointer" | "oncodepointer" => Some(PropertyKind::OnCodePointer),
+        "textformat" | "ontextformat" => Some(PropertyKind::OnTextFormat),
+        "richtextchanged" | "onrichtextchanged" => Some(PropertyKind::OnRichTextChanged),
         "editgroupresult" | "oneditgroupresult" => Some(PropertyKind::OnEditGroupResult),
         "motionfinished" | "onmotionfinished" => Some(PropertyKind::OnMotionFinished),
+        "nativeviewfocus" | "onnativeviewfocus" => Some(PropertyKind::OnNativeViewFocus),
+        "webnavigationstarting" | "onwebnavigationstarting" => {
+            Some(PropertyKind::OnWebNavigationStarting)
+        }
+        "webnewwindowrequested" | "onwebnewwindowrequested" => {
+            Some(PropertyKind::OnWebNewWindowRequested)
+        }
+        "webloadfinished" | "onwebloadfinished" => Some(PropertyKind::OnWebLoadFinished),
+        "webtitlechanged" | "onwebtitlechanged" => Some(PropertyKind::OnWebTitleChanged),
+        "webmessage" | "onwebmessage" => Some(PropertyKind::OnWebMessage),
+        "webresourcerequested" | "onwebresourcerequested" => {
+            Some(PropertyKind::OnWebResourceRequested)
+        }
+        "webresourcecancelled" | "onwebresourcecancelled" => {
+            Some(PropertyKind::OnWebResourceCancelled)
+        }
+        "webscriptresult" | "onwebscriptresult" => Some(PropertyKind::OnWebScriptResult),
+        "webfocusleaving" | "onwebfocusleaving" => Some(PropertyKind::OnWebFocusLeaving),
+        "webprocessgone" | "onwebprocessgone" => Some(PropertyKind::OnWebProcessGone),
+        "webviewunavailable" | "onwebviewunavailable" => Some(PropertyKind::OnWebViewUnavailable),
+        "backrequested" | "onbackrequested" => Some(PropertyKind::OnBackRequested),
+        "paste" | "onpaste" => Some(PropertyKind::OnPaste),
+        "nestedscroll" | "onnestedscroll" => Some(PropertyKind::OnNestedScroll),
+        "textinput" | "ontextinput" => Some(PropertyKind::OnTextInput),
+        "mediastatechanged" | "onmediastatechanged" => Some(PropertyKind::OnMediaStateChanged),
+        "mediaerror" | "onmediaerror" => Some(PropertyKind::OnMediaError),
         "rangerequest" | "onrangerequest" => Some(PropertyKind::OnRangeRequested),
         "dismiss" | "ondismiss" => Some(PropertyKind::OnDismiss),
         "filesentered" | "onfilesentered" => Some(PropertyKind::OnFilesEntered),
+        "filesleft" | "onfilesleft" => Some(PropertyKind::OnFilesLeft),
         "filesdropped" | "onfilesdropped" => Some(PropertyKind::OnFilesDropped),
         "change" | "onchange" => Some(PropertyKind::OnValueChange),
         // A code editor's committed edits go out under the value change property too.

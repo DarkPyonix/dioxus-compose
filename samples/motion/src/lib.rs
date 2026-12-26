@@ -9,8 +9,10 @@
 //!
 //! The second row is a box that fades, changes colour and slides when a button toggles its
 //! `lit` class, by a transition of `opacity`, `background-color` and `transform`. The
-//! third is two loops, a spinner and a pulse, written with `@keyframes`. These move
-//! nothing about layout, so a renderer plays them and the Host does nothing per frame.
+//! third is two loops, a spinner and a pulse, written with `@keyframes`, then two shapes in
+//! 3D: a card tilted back under a `perspective`, and a card that keeps turning about its
+//! vertical axis, a 3D `rotateY` loop. These move nothing about layout, so a renderer plays
+//! them and the Host does nothing per frame.
 //!
 //! The fourth is a bar whose `width` transitions when a button is pressed. A width changes
 //! layout (the button beside the bar is pushed along), so the Host ticks it, frame by frame,
@@ -76,6 +78,24 @@ button {
     background-color: #ef4444;
     animation: spin 2s linear infinite;
 }
+.tilt {
+    flex: none;
+    width: 80px;
+    height: 80px;
+    background-color: #a855f7;
+    transform: perspective(300px) rotateX(45deg);
+}
+@keyframes flip {
+    from { transform: perspective(300px) rotateY(0deg); }
+    to { transform: perspective(300px) rotateY(360deg); }
+}
+.flip {
+    flex: none;
+    width: 80px;
+    height: 80px;
+    background-color: #14b8a6;
+    animation: flip 3s linear infinite;
+}
 .pulse {
     flex: none;
     width: 80px;
@@ -97,7 +117,7 @@ button {
 
 @media (prefers-reduced-motion: reduce) {
     .fader, .meter { transition: none; }
-    .spinner, .pulse { animation: none; }
+    .spinner, .pulse, .flip { animation: none; }
 }
 "#;
 
@@ -135,6 +155,8 @@ pub fn app() -> Element {
             div { id: "loop-row", class: "row",
                 div { id: "spinner", class: "spinner" }
                 div { id: "pulse", class: "pulse" }
+                div { id: "tilt", class: "tilt" }
+                div { id: "flip", class: "flip" }
             }
             div { id: "meter-row", class: "row",
                 div { id: "meter", class: "{meter}" }
