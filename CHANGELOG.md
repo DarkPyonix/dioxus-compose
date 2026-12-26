@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### `CodeEditorHandle::focus`
+
+Gives the editor the keyboard, for an application that opened a file from a list or a search
+field. It works for an editor on its own, inside a page, and one made in the same call.
+
 ### HTML: an input method on a focusable box
 
 An element with a `tabindex` that listens for `compositionstart`, `compositionupdate` or

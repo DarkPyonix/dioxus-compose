@@ -50,6 +50,7 @@ enum Record {
         node_id: u32,
         offset_px: f64,
     },
+    Focus(u32),
     Other,
 }
 
@@ -150,6 +151,7 @@ fn records(batch: &[u8]) -> Vec<Record> {
             Mutation::SetScrollOffset { node_id, offset_px } => {
                 Record::SetScrollOffset { node_id, offset_px }
             }
+            Mutation::RequestFocus { node_id } => Record::Focus(node_id),
             _ => Record::Other,
         })
         .collect()
@@ -645,6 +647,55 @@ fn fr38_select_reveal_and_fold_asked_of_a_handle_go_out_to_its_editor() {
     );
 }
 
+fn focusing_app() -> Element {
+    let handle = use_code_editor();
+    let mut open = use_signal(|| false);
+    rsx! {
+        Column {
+            Button {
+                text: "Open",
+                on_click: move |_| {
+                    open.set(true);
+                    handle.focus();
+                    handle.focus();
+                },
+            }
+            if open() {
+                CodeEditor { text: "let a = 1;\n", handle }
+            }
+        }
+    }
+}
+
+fn focused(records: &[Record]) -> Vec<u32> {
+    records
+        .iter()
+        .filter_map(|record| match record {
+            Record::Focus(node_id) => Some(*node_id),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A focus asked of a handle goes out once with the batch of the call that asked, after the
+/// editor that the same call made, and again when it is asked again.
+#[test]
+fn fr38_a_focus_asked_of_a_handle_goes_out_once_to_its_editor() {
+    let mut host = Host::new(focusing_app);
+    let batch = records(host.rebuild().unwrap());
+    let opened = button_named(&batch, &mut host, 0);
+    let editor = node_of(&opened, WidgetKind::CodeEditor);
+    assert_eq!(focused(&opened), [editor]);
+    let created = opened
+        .iter()
+        .position(|r| *r == Record::Create(editor, WidgetKind::CodeEditor));
+    let asked = opened.iter().position(|r| *r == Record::Focus(editor));
+    assert!(created < asked, "{opened:?}");
+
+    let again = button_named(&batch, &mut host, 0);
+    assert_eq!(focused(&again), [editor]);
+}
+
 fn unattached_app() -> Element {
     // A handle no editor carries.
     let handle = CodeEditorHandle::new();
@@ -656,6 +707,7 @@ fn unattached_app() -> Element {
                     handle.select(0, Position::new(0, 0), Position::new(0, 1));
                     handle.reveal(0, CodeRange::of(0, 0, 0, 1), RevealAlign::Nearest);
                     handle.fold(0, true);
+                    handle.focus();
                 },
             }
         }
@@ -672,7 +724,10 @@ fn fr38_requests_of_a_handle_no_editor_carries_are_dropped() {
     assert!(
         !after.iter().any(|r| matches!(
             r,
-            Record::SetSelection { .. } | Record::RevealRange { .. } | Record::SetFolded { .. }
+            Record::SetSelection { .. }
+                | Record::RevealRange { .. }
+                | Record::SetFolded { .. }
+                | Record::Focus(_)
         )),
         "{after:?}"
     );
