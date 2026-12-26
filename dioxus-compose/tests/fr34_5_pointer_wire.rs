@@ -277,3 +277,100 @@ fn fr34_5_hover_rule_changing_only_the_cursor_is_resent() {
         "{next:#?}"
     );
 }
+
+const REVEAL_SHEET: &str = "
+html, body { margin: 0; padding: 0; }
+.row { display: flex; width: 100px; height: 20px; }
+.row:hover { background-color: rgb(255, 0, 0); }
+.act { width: 20px; height: 20px; opacity: 0; background-color: rgb(0, 128, 0); }
+.row:hover > .act, .act:focus-visible { opacity: 1; }
+";
+
+fn reveal_config() -> HtmlConfig {
+    HtmlConfig {
+        stylesheets: vec![REVEAL_SHEET.to_string()],
+        ..HtmlConfig::default()
+    }
+}
+
+fn reveal_page() -> Element {
+    rsx! {
+        div { id: "row", class: "row",
+            onclick: move |_| {},
+            div { style: "width: 40px; height: 20px;" }
+            button { id: "act", class: "act", onclick: move |_| {}, span { "x" } }
+        }
+        div { id: "below", class: "row" }
+    }
+}
+
+/// The modifiers of every node that draws the action's green ground, as the batches left them.
+fn actions(modifiers: &std::collections::HashMap<u32, Vec<Modifier>>) -> Vec<Vec<Modifier>> {
+    modifiers
+        .values()
+        .filter(|list| {
+            list.iter()
+                .any(|m| *m == Modifier::Background(rgb(0, 128, 0)))
+        })
+        .cloned()
+        .collect()
+}
+
+/// Applies the modifier records of `bytes`: the slots each node has after the batch.
+fn apply_modifiers(modifiers: &mut std::collections::HashMap<u32, Vec<Modifier>>, bytes: &[u8]) {
+    for record in decode_batch(bytes).expect("the batch decodes") {
+        if let Mutation::SetModifier {
+            node_id,
+            index,
+            modifier,
+        } = record
+        {
+            let list = modifiers.entry(node_id).or_default();
+            let index = usize::from(index);
+            if list.len() <= index {
+                list.resize(index + 1, Modifier::Empty);
+            }
+            list[index] = modifier;
+        }
+    }
+}
+
+/// A row shows its action while the pointer is on it: `.row:hover > .act` lifts the action's
+/// `opacity: 0`, and the renderer is told so in the frame of the pointer event.
+#[test]
+fn fr34_5_hovering_a_row_shows_its_hidden_child() {
+    let mut host = Host::html(reveal_page, reveal_config);
+    let mut modifiers = std::collections::HashMap::new();
+    let bytes = host.rebuild().unwrap().to_vec();
+    apply_modifiers(&mut modifiers, &bytes);
+    let root = subscribed(&records(&bytes), 63);
+    let hidden = |list: &Vec<Modifier>| list.contains(&Modifier::Alpha(0.0));
+    let before = actions(&modifiers);
+    assert!(
+        before.len() == 1 && hidden(&before[0]),
+        "hidden at first: {before:#?}"
+    );
+
+    let mut report = |host: &mut Host, kind, x, y| {
+        let (batch, _) = host
+            .dispatch(HostEvent::new(root.0, root.1, pointer(kind, x, y)))
+            .unwrap();
+        apply_modifiers(&mut modifiers, batch);
+        actions(&modifiers)
+    };
+    // On the row, beside the action.
+    let over = report(&mut host, PointerKind::Move, 5.0, 5.0);
+    assert!(
+        over.len() == 1 && !hidden(&over[0]),
+        "shown on hover: {over:#?}"
+    );
+    // On the action itself.
+    let on = report(&mut host, PointerKind::Move, 50.0, 5.0);
+    assert!(
+        on.len() == 1 && !hidden(&on[0]),
+        "shown under the pointer: {on:#?}"
+    );
+    // On the next row.
+    let off = report(&mut host, PointerKind::Move, 5.0, 25.0);
+    assert!(off.len() == 1 && hidden(&off[0]), "hidden again: {off:#?}");
+}
