@@ -308,8 +308,10 @@ pub(crate) struct PointerState {
     /// Where the last press took the focus, until the runtime reads it.
     press_focus: Option<PressFocus>,
     /// Set when `:hover` or `:active` moved to other elements and the page has not been
-    /// drawn since.
+    /// drawn since. Only the layout that restyles them clears it.
     pub(crate) restyle: bool,
+    /// Whether a frame was asked for since `restyle` was last set.
+    restyle_asked: bool,
     /// Cached answer for whether any `<style>` in the document mentions `:hover` or `:active`.
     pub(crate) uses_pointer_state: RefCell<Option<bool>>,
     /// The author stylesheets' `user-select`, worked out on first use after a layout.
@@ -444,9 +446,14 @@ impl HtmlDom {
     }
 
     /// Whether a pointer report moved `:hover` or `:active` since the last call, which
-    /// means the page needs a frame to be restyled. Reading it clears it.
+    /// means the page needs a frame to be restyled. Each change is answered once, and not at
+    /// all when a layout has shown it already.
+    ///
+    /// The change itself stays noted for the layout of that frame. A page inside a widget tree
+    /// is laid out only in the frame this asks for, and a layout that finds nothing noted
+    /// skips the restyle.
     pub fn take_pointer_restyle(&mut self) -> bool {
-        std::mem::take(&mut self.pointer.restyle)
+        self.pointer.restyle && !std::mem::replace(&mut self.pointer.restyle_asked, true)
     }
 
     /// Whether `node` matches `:hover` now.
@@ -761,7 +768,10 @@ impl HtmlDom {
                 }
             }
         }
-        self.pointer.restyle |= next != previous;
+        if next != previous {
+            self.pointer.restyle = true;
+            self.pointer.restyle_asked = false;
+        }
         self.pointer.hover = next;
     }
 
@@ -788,7 +798,10 @@ impl HtmlDom {
                 }
             }
         }
-        self.pointer.restyle |= next != previous;
+        if next != previous {
+            self.pointer.restyle = true;
+            self.pointer.restyle_asked = false;
+        }
         self.pointer.active = next;
     }
 

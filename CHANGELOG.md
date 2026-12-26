@@ -12,6 +12,12 @@ The same goes for what a box with `overflow: hidden`, or a panel of its own, hol
 scrolled container: a button in a list row was missed and the row found instead, and the part
 of an inner panel that a scroll brought into view was never found.
 
+### HTML: `:hover` shows at once in a page inside an `HtmlView`
+
+A page in an `HtmlView` or a `DioxusView` showed a new `:hover` or `:active` only when something
+else redrew the page, and kept the old one as long. It follows the pointer now, as a page that
+is the whole window already did. (#374)
+
 ### An application quits cleanly with a page open
 
 A process that ended with an `HtmlView`, a `WidgetView` or a `DioxusView` still mounted could
