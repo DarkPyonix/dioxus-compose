@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### An application quits cleanly with a page open
+
+A process that ended with an `HtmlView`, a `WidgetView` or a `DioxusView` still mounted could
+end in a panic on its way out, and the system then reported a crash. It ends normally.
+
 ### HTML: an input method on a focusable box
 
 An element with a `tabindex` that listens for `compositionstart`, `compositionupdate` or
