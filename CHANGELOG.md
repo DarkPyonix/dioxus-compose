@@ -8,6 +8,10 @@ Inside a container that was scrolled, `:hover`, `:active` and the pointer listen
 the box that would have been there with nothing scrolled. They go to the one that is drawn
 there. (#374)
 
+The same goes for what a box with `overflow: hidden`, or a panel of its own, holds inside a
+scrolled container: a button in a list row was missed and the row found instead, and the part
+of an inner panel that a scroll brought into view was never found.
+
 ### An application quits cleanly with a page open
 
 A process that ended with an `HtmlView`, a `WidgetView` or a `DioxusView` still mounted could
