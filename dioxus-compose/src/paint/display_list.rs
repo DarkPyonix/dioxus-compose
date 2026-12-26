@@ -1499,6 +1499,14 @@ impl NodeEntry {
         self.transform.is_some() || self.transform_3d.is_some()
     }
 
+    /// The box inside the border, which is where a box that cuts its content cuts it.
+    pub fn padding_box(&self) -> Rect {
+        match &self.border {
+            Some(border) => self.rect.inset(&border.widths),
+            None => self.rect,
+        }
+    }
+
     /// The box's transform as a map of document coordinates, `None` when it has none.
     pub fn drawn_map(&self) -> Option<PlaneMap> {
         match (&self.transform, &self.transform_3d) {
@@ -1652,38 +1660,40 @@ impl DisplayList {
             if !entry.visible || !entry.pointer_events {
                 continue;
             }
-            let (dx, dy) = accumulated(entry.scroll_parent);
-            // The point in the coordinates this entry was laid out in, and in the ones its
-            // parent's content was.
-            let ((px, py), (cx_parent, cy_parent)) = if transformed {
-                match unproject(&by_node, entry, (x, y), &scroll_offset) {
-                    Some(points) => points,
-                    None => continue,
-                }
-            } else {
-                ((x + dx, y + dy), (x, y))
-            };
-            if let Some(clip) = entry.clip {
-                // The innermost clip usually comes from the scroll container itself, whose
-                // padding box does not move with its own scroll position: test it in the
-                // container's coordinates.
-                let clip_space = entry
-                    .scroll_parent
-                    .and_then(|container| by_node.get(&container))
-                    .and_then(|container| container.scroll_parent);
-                let (cx, cy) = accumulated(clip_space);
-                let inside = if transformed {
-                    // The parent's content frame, less the scroll of the containers above
-                    // the clip's own.
-                    clip.contains(cx_parent - dx + cx, cy_parent - dy + cy)
+            // The point in the coordinates `entry` was laid out in.
+            let laid_out = |entry: &NodeEntry| {
+                if transformed {
+                    unproject(&by_node, entry, (x, y), &scroll_offset)
                 } else {
-                    clip.contains(x + cx, y + cy)
-                };
-                if !inside {
-                    continue;
+                    let (dx, dy) = accumulated(entry.scroll_parent);
+                    Some((x + dx, y + dy))
                 }
-            }
+            };
+            let Some((px, py)) = laid_out(entry) else {
+                continue;
+            };
             if !entry.rect.contains(px, py) {
+                continue;
+            }
+            // Each box around this one that cuts its content cuts at its own padding box,
+            // which moves with every scrolled container around it and not with its own
+            // scroll. `clip` is all of them together where they were laid out, so it only
+            // says whether there is any: a fixed box has none, whatever it is inside.
+            let mut inside = true;
+            let mut within = entry;
+            while within.clip.is_some()
+                && let Some(&around) = within.parent.and_then(|parent| by_node.get(&parent))
+            {
+                if around.clips_children
+                    && !laid_out(around)
+                        .is_some_and(|(px, py)| around.padding_box().contains(px, py))
+                {
+                    inside = false;
+                    break;
+                }
+                within = around;
+            }
+            if !inside {
                 continue;
             }
             if let Some(run) = entry.texts.iter().find(|run| run.rect.contains(px, py)) {
@@ -1708,24 +1718,55 @@ impl DisplayList {
             .map(|entry| (entry.node, entry))
             .collect();
         let entry: &NodeEntry = by_node.get(&node)?;
-        unproject(&by_node, entry, (x, y), &|_: NodeId| (0.0, 0.0)).map(|(own, _)| own)
+        unproject(&by_node, entry, (x, y), &|_: NodeId| (0.0, 0.0))
     }
 
     /// Where the point `(x, y)`, given in the coordinates `node` was laid out in, is
     /// drawn: the opposite of [`DisplayList::local_point`]. `None` for a node not in the
-    /// list and for a point a 3D transform puts behind the viewer.
+    /// list and for a point a 3D transform puts behind the viewer. Scroll positions are
+    /// taken as zero; see [`DisplayList::project_scrolled`].
     pub fn project(&self, node: NodeId, x: f32, y: f32) -> Option<(f32, f32)> {
+        self.project_scrolled(node, x, y, |_| (0.0, 0.0))
+    }
+
+    /// Like [`DisplayList::project`], for a renderer that has scrolled containers: what is
+    /// inside one is drawn that much further up and left. `scroll_offset` is the one
+    /// [`DisplayList::hit_test_scrolled`] takes, so a point projected from a visible box is
+    /// a point that finds it.
+    pub fn project_scrolled(
+        &self,
+        node: NodeId,
+        x: f32,
+        y: f32,
+        scroll_offset: impl Fn(NodeId) -> (f32, f32),
+    ) -> Option<(f32, f32)> {
         let by_node: HashMap<NodeId, &NodeEntry> = self
             .entries
             .iter()
             .map(|entry| (entry.node, entry))
             .collect();
-        let mut current = Some(*by_node.get(&node)?);
+        let entry = *by_node.get(&node)?;
+        if !self.entries.iter().any(NodeEntry::is_transformed) {
+            let mut point = (x, y);
+            let mut container = entry.scroll_parent;
+            while let Some(id) = container {
+                let (sx, sy) = scroll_offset(id);
+                point = (point.0 - sx, point.1 - sy);
+                container = by_node.get(&id).and_then(|entry| entry.scroll_parent);
+            }
+            return Some(point);
+        }
+        let mut current = Some(entry);
         let mut point = (x, y);
         let mut seen = HashSet::new();
         while let Some(entry) = current {
             if !seen.insert(entry.node) {
                 break;
+            }
+            // The content of a box moves with its scroll position, the box itself does not.
+            if entry.node != node && entry.scroll.is_some() {
+                let (sx, sy) = scroll_offset(entry.node);
+                point = (point.0 - sx, point.1 - sy);
             }
             if let Some(map) = entry.drawn_map() {
                 point = map.apply(point.0, point.1)?;
@@ -1762,22 +1803,17 @@ fn ancestry<'a>(
 
 /// Takes the transforms and scroll offsets of the boxes around `entry`, and its own
 /// transform, off a point of the screen. Returns the point in the coordinates `entry` was
-/// laid out in, and the point in the coordinates of its parent's content, which is where
-/// the clips it inherits are measured. `None` when a transform on the way cannot be undone.
+/// laid out in. `None` when a transform on the way cannot be undone.
 fn unproject<'a>(
     by_node: &HashMap<NodeId, &'a NodeEntry>,
     entry: &'a NodeEntry,
     point: (f32, f32),
     scroll_offset: &impl Fn(NodeId) -> (f32, f32),
-) -> Option<((f32, f32), (f32, f32))> {
+) -> Option<(f32, f32)> {
     let chain = ancestry(by_node, entry);
     let mut current = point;
-    let mut parent_content = point;
     for (index, above) in chain.iter().enumerate() {
         let is_entry = index + 1 == chain.len();
-        if is_entry {
-            parent_content = current;
-        }
         if above.is_turned_away() {
             return None;
         }
@@ -1789,7 +1825,7 @@ fn unproject<'a>(
             current = (current.0 + sx, current.1 + sy);
         }
     }
-    Some((current, parent_content))
+    Some(current)
 }
 
 /// A text run measured during layout, before it is placed in the display list.

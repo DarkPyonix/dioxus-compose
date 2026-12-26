@@ -1417,13 +1417,7 @@ impl HtmlDom {
         if scrolls.reported.is_empty() {
             list.hit_test(x, y)
         } else {
-            list.hit_test_scrolled(x, y, |id| {
-                scrolls
-                    .reported
-                    .get(&id)
-                    .map(|pos| (pos.x as f32, pos.y as f32))
-                    .unwrap_or((0.0, 0.0))
-            })
+            list.hit_test_scrolled(x, y, |container| scrolls.offset(container))
         }
     }
 
