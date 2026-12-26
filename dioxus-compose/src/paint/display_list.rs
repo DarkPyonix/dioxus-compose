@@ -1397,6 +1397,11 @@ pub struct NodeEntry {
     /// `None` when every corner is square. Radii are already reduced the way CSS reduces
     /// radii that would overlap.
     pub radii: Option<Corners<Radius>>,
+    /// The `K` of CSS `corner-shape: superellipse(K)` that the rounded corners are drawn
+    /// with: 1 is `round`, a plain arc, and a larger one is squarer. Always finite and at
+    /// least 1, because a shape that is drawn as `round` is written down as one, and a
+    /// `square` corner has no radius.
+    pub corner_shape: f32,
     pub shadows: Vec<BoxShadow>,
     /// The clip ancestors impose on this box (the intersection of every clipping
     /// ancestor's padding box), or `None` when nothing clips it.
