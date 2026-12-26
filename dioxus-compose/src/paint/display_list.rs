@@ -1394,6 +1394,10 @@ pub struct NodeEntry {
     /// `none`. A box that is not skips the hit test, and boxes inside it that set
     /// `pointer-events: auto` are still hit.
     pub pointer_events: bool,
+    /// Whether the page does something with a press on the box: it takes clicks, or listens
+    /// for the pointer. The renderer gives such a box the presses over it whether or not it
+    /// draws anything, so it keeps its place in the order like a box that does.
+    pub takes_press: bool,
     /// `None` when every corner is square. Radii are already reduced the way CSS reduces
     /// radii that would overlap.
     pub radii: Option<Corners<Radius>>,

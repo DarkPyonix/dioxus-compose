@@ -2684,7 +2684,9 @@ fn push_shape(modifiers: &mut Vec<PlanModifier>, corners: Corners<f32>) {
 }
 
 /// What an entry draws by itself, clipped by its ancestors: its box, its outer shadows,
-/// its text and its field. `None` when it draws nothing.
+/// its text and its field. A box that takes presses counts as drawn, because the renderer
+/// hands a press to the box on top of the others whether or not anything is painted in it.
+/// `None` when it draws nothing and takes no press.
 fn drawn_bounds(entry: &NodeEntry) -> Option<Rect> {
     if !entry.visible {
         return None;
@@ -2692,7 +2694,7 @@ fn drawn_bounds(entry: &NodeEntry) -> Option<Rect> {
     let mut bounds = None;
     let decorated =
         entry.background.is_some() || entry.border.is_some() || !entry.backgrounds.is_empty();
-    if decorated {
+    if decorated || (entry.takes_press && entry.pointer_events) {
         bounds = union(bounds, Some(entry.rect));
     }
     bounds = union(bounds, outline_area(entry));

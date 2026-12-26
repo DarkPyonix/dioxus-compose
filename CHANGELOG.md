@@ -7,6 +7,12 @@
 A process that ended with an `HtmlView`, a `WidgetView` or a `DioxusView` still mounted could
 end in a panic on its way out, and the system then reported a crash. It ends normally.
 
+### HTML: a transparent box that takes presses keeps its place in the order
+
+A box with a `z-index` below a list's could take the list's presses when it painted nothing
+and came later in the page, as a scrim behind an open menu does. The list gets them, as in a
+browser.
+
 ### HTML: an input method on a focusable box
 
 An element with a `tabindex` that listens for `compositionstart`, `compositionupdate` or
