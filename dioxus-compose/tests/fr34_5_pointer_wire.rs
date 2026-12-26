@@ -7,7 +7,7 @@ use std::cell::RefCell;
 
 use dioxus_compose::Host;
 use dioxus_compose::html::prelude::*;
-use dioxus_compose::html::{HtmlConfig, PointerKind as Kind};
+use dioxus_compose::html::{AssetId, HtmlConfig, PointerKind as Kind, ResourceResolver};
 use dioxus_compose::protocol::{HostEvent, Mutation, PropertyValue, decode_batch};
 use dioxus_compose::schema::{
     Color, EventPayload, Modifier, Paint, PointerKind, PointerType, PropertyKind, WheelDeltaMode,
@@ -373,4 +373,184 @@ fn fr34_5_hovering_a_row_shows_its_hidden_child() {
     // On the next row.
     let off = report(&mut host, PointerKind::Move, 5.0, 25.0);
     assert!(off.len() == 1 && hidden(&off[0]), "hidden again: {off:#?}");
+}
+
+/// The styles of a breakpoint row and its icon buttons in an editor's debug view: nothing but
+/// the opacity and the picture says whether a button is there.
+const ICON_ROW_SHEET: &str = "
+* { box-sizing: border-box; }
+html, body { margin: 0; padding: 0; }
+.tree { overflow: auto; width: 300px; height: 200px; padding: 8px; }
+.tn { display: flex; align-items: center; gap: 6px; height: 28px; padding: 0 8px; border-radius: 6px; cursor: pointer; white-space: nowrap; min-width: 0; }
+.tn:hover { background: rgb(240, 238, 233); }
+.spacer { flex: 1; }
+.ib { width: 28px; height: 28px; border: 0; border-radius: 6px; background: none; display: grid; place-items: center; cursor: pointer; flex: none; padding: 0; }
+.ib:hover { background: rgb(220, 220, 220); }
+.rowbtn { width: 22px; height: 22px; opacity: 0; }
+.tn:hover > .rowbtn, .rowbtn:focus-visible { opacity: 1; }
+";
+
+/// Names one asset for each icon of the page.
+struct RowIcons;
+
+impl ResourceResolver for RowIcons {
+    fn resolve(&mut self, url: &str) -> Option<AssetId> {
+        match url {
+            "icon:edit" => Some(AssetId(9_001)),
+            "icon:close" => Some(AssetId(9_002)),
+            _ => None,
+        }
+    }
+}
+
+fn icon_row_config() -> HtmlConfig {
+    HtmlConfig {
+        stylesheets: vec![ICON_ROW_SHEET.to_string()],
+        resources: Some(Box::new(RowIcons)),
+        ..HtmlConfig::default()
+    }
+}
+
+fn icon_row_page() -> Element {
+    rsx! {
+        div { class: "tree", role: "list",
+            for line in 0..3 {
+                div { key: "{line}", class: "tn", role: "listitem", title: "a.rs:{line}",
+                    onclick: move |_| {},
+                    span { "a.rs" }
+                    div { class: "spacer" }
+                    span { "{line}" }
+                    button { class: "ib rowbtn", title: "Edit", "aria-label": "Edit",
+                        onclick: move |e| e.stop_propagation(),
+                        img { src: "icon:edit", width: "16", height: "16" }
+                    }
+                    button { class: "ib rowbtn", title: "Remove", "aria-label": "Remove",
+                        onclick: move |e| e.stop_propagation(),
+                        img { src: "icon:close", width: "16", height: "16" }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The renderer's tree as the batches leave it.
+#[derive(Default, Debug)]
+struct Drawn {
+    parents: std::collections::HashMap<u32, u32>,
+    modifiers: std::collections::HashMap<u32, Vec<Modifier>>,
+    pictures: std::collections::BTreeMap<u32, i64>,
+}
+
+impl Drawn {
+    fn apply(&mut self, bytes: &[u8]) {
+        apply_modifiers(&mut self.modifiers, bytes);
+        for record in decode_batch(bytes).expect("the batch decodes") {
+            match record {
+                Mutation::Insert {
+                    parent_id, node_id, ..
+                }
+                | Mutation::Move {
+                    parent_id, node_id, ..
+                } => {
+                    self.parents.insert(node_id, parent_id);
+                }
+                Mutation::Remove { node_id } => {
+                    self.parents.remove(&node_id);
+                    self.pictures.remove(&node_id);
+                }
+                Mutation::SetProp {
+                    node_id,
+                    property: PropertyKind::Asset,
+                    value: PropertyValue::Integer(asset),
+                } => {
+                    self.pictures.insert(node_id, asset);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// The node's ancestors, itself first.
+    fn above(&self, node: u32) -> Vec<u32> {
+        let mut path = vec![node];
+        while let Some(&parent) = path.last().and_then(|at| self.parents.get(at)) {
+            assert!(path.len() < 100, "a cycle above {node}: {path:?}");
+            path.push(parent);
+        }
+        path
+    }
+
+    /// Where each visible picture starts, from the top of the page: `(asset, top)`. A picture is
+    /// visible when no node above it is fully transparent.
+    fn visible(&self) -> Vec<(i64, i32)> {
+        let mut seen = Vec::new();
+        for (&node, &asset) in &self.pictures {
+            let path = self.above(node);
+            let list = path
+                .iter()
+                .filter_map(|at| self.modifiers.get(at))
+                .flatten();
+            let (mut top, mut hidden) = (0.0, false);
+            for modifier in list {
+                match modifier {
+                    Modifier::Offset { y, .. } => top += y,
+                    Modifier::Alpha(alpha) if *alpha <= 0.0 => hidden = true,
+                    _ => {}
+                }
+            }
+            if !hidden {
+                seen.push((asset, top.round() as i32));
+            }
+        }
+        seen.sort_unstable();
+        seen
+    }
+}
+
+/// The buttons of the row under the pointer show their icons, and no other row's do.
+#[test]
+fn fr34_5_hovering_a_row_shows_the_icons_of_its_buttons() {
+    let mut host = Host::html(icon_row_page, icon_row_config);
+    let mut drawn = Drawn::default();
+    let bytes = host.rebuild().unwrap().to_vec();
+    drawn.apply(&bytes);
+    let root = records(&bytes)
+        .iter()
+        .find_map(|record| match record {
+            Record::Int(node, PropertyKind::OnPointer, handler) => Some((*node, *handler as u64)),
+            _ => None,
+        })
+        .expect("a node hears the pointer");
+    assert_eq!(drawn.pictures.len(), 6, "two icons in each row: {drawn:#?}");
+    assert!(drawn.visible().is_empty(), "hidden at first: {drawn:#?}");
+
+    // Beside the buttons of each row in turn, then on a button, then past the rows. The rows
+    // start 8 px down and are 28 px high; an icon starts 6 px into its row.
+    for (x, y, row) in [
+        (20.0, 20.0, Some(0)),
+        (20.0, 48.0, Some(1)),
+        (20.0, 76.0, Some(2)),
+        (270.0, 48.0, Some(1)),
+        (20.0, 150.0, None),
+    ] {
+        let (batch, _) = host
+            .dispatch(HostEvent::new(
+                root.0,
+                root.1,
+                pointer(PointerKind::Move, x, y),
+            ))
+            .unwrap();
+        let batch = batch.to_vec();
+        drawn.apply(&batch);
+        let wanted: Vec<(i64, i32)> = row
+            .map(|row| 8 + 28 * row + 6)
+            .map(|top| vec![(9_001, top), (9_002, top)])
+            .unwrap_or_default();
+        assert_eq!(
+            drawn.visible(),
+            wanted,
+            "the pointer at {x}, {y}: {drawn:#?}"
+        );
+    }
 }
