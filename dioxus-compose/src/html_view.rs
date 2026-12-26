@@ -17,6 +17,7 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::mem::ManuallyDrop;
 use std::rc::Rc;
 use std::task::Context;
 
@@ -61,7 +62,10 @@ struct Island {
 
 #[derive(Default)]
 struct Registry {
-    islands: HashMap<u32, Island>,
+    /// Dropped one by one as their handles go, never with the thread: a `VirtualDom` hands its
+    /// signals back to a thread local of its own on drop, and when the thread ends that one may
+    /// be gone first, where the panic ends the process.
+    islands: ManuallyDrop<HashMap<u32, Island>>,
     next_slot: u32,
     free_slots: Vec<u32>,
 }
