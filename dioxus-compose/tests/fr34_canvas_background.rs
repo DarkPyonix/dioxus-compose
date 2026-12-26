@@ -225,6 +225,24 @@ impl FirstFrame {
         nodes
     }
 
+    /// The island root a whole-screen page hangs from: the box the renderer is asked to
+    /// measure, which fills the window's content area.
+    fn island(&self) -> Option<u32> {
+        self.modifiers
+            .iter()
+            .find(|(_, _, given)| matches!(given, Modifier::ObserveSize { .. }))
+            .map(|(node, _, _)| *node)
+    }
+
+    /// Every node of the page given `modifier`, the island root it hangs from left out.
+    fn page_nodes_with(&self, modifier: &Modifier) -> Vec<u32> {
+        let island = self.island();
+        self.nodes_with(modifier)
+            .into_iter()
+            .filter(|node| Some(*node) != island)
+            .collect()
+    }
+
     fn parent_of(&self, node: u32) -> Option<u32> {
         self.inserts
             .iter()
@@ -265,7 +283,7 @@ fn fr34_root_background_fills_the_viewport() {
 
     // The renderer draws it on the page, which is the window's size.
     let frame = FirstFrame::of(short_page, root_red);
-    let painted = frame.nodes_with(&Modifier::Background(paint(RED)));
+    let painted = frame.page_nodes_with(&Modifier::Background(paint(RED)));
     assert_eq!(
         painted.len(),
         1,
@@ -315,7 +333,7 @@ fn fr34_body_background_propagates_when_html_has_none() {
     assert!(node_backgrounds(&mut dom, "body").is_empty());
 
     let frame = FirstFrame::of(short_page, body_white);
-    let painted = frame.nodes_with(&Modifier::Background(paint(WHITE)));
+    let painted = frame.page_nodes_with(&Modifier::Background(paint(WHITE)));
     assert_eq!(
         painted.len(),
         1,
@@ -329,6 +347,46 @@ fn fr34_body_background_propagates_when_html_has_none() {
             height: 600.0
         },
         "the node that paints white is the window-sized page"
+    );
+}
+
+/// The window fills the band above its content, beside its own buttons, with the colour
+/// its root node paints. A whole-screen page's root is the island box it hangs from, so
+/// that box carries the canvas colour, and a dark page does not sit under a band in the
+/// theme's light background, which reads as an empty title bar nobody asked for.
+#[test]
+fn fr19_2_the_window_root_paints_the_page_canvas_colour() {
+    for (config, colour) in [
+        (body_white as fn() -> HtmlConfig, WHITE),
+        (root_red as fn() -> HtmlConfig, RED),
+    ] {
+        let frame = FirstFrame::of(short_page, config);
+        let island = frame
+            .island()
+            .expect("a whole-screen page hangs from an island box the renderer measures");
+        assert!(
+            frame
+                .modifiers_of(island)
+                .contains(&Modifier::Background(paint(colour))),
+            "the root paints the canvas colour {colour:?}: {:#?}",
+            frame.modifiers_of(island)
+        );
+    }
+}
+
+/// A page with no canvas colour leaves the root unpainted, so the window keeps the design
+/// system's background rather than a transparent one.
+#[test]
+fn fr19_2_the_window_root_paints_nothing_without_a_canvas_colour() {
+    let frame = FirstFrame::of(short_page, root_gradient);
+    let island = frame.island().expect("the island box");
+    assert!(
+        !frame
+            .modifiers_of(island)
+            .iter()
+            .any(|modifier| matches!(modifier, Modifier::Background(_))),
+        "{:#?}",
+        frame.modifiers_of(island)
     );
 }
 
@@ -402,7 +460,7 @@ fn fr34_root_background_covers_the_whole_document() {
     );
 
     let frame = FirstFrame::of(tall_page, body_white);
-    let painted = frame.nodes_with(&Modifier::Background(paint(WHITE)));
+    let painted = frame.page_nodes_with(&Modifier::Background(paint(WHITE)));
     assert_eq!(painted.len(), 1, "{:#?}", frame.modifiers);
     assert_eq!(
         frame.modifiers_of(painted[0])[0],
