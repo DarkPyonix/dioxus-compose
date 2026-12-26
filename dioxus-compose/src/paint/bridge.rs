@@ -366,6 +366,8 @@ impl Prop {
 struct LayerSpec {
     area: Rect,
     corners: Option<[f32; 4]>,
+    /// The smoothing of those corners, where they are not plain arcs.
+    curve: Option<f32>,
     tiles: Vec<Rect>,
     paint: Paint,
 }
@@ -2500,6 +2502,7 @@ impl PlanBridge {
             node_size(node)
         };
         let corners = node_corners(node);
+        let curve = node_corner_curve(node);
         for modifier in &node.modifiers {
             let PlanModifier::BackgroundBrush {
                 brush,
@@ -2535,6 +2538,7 @@ impl PlanBridge {
             specs.push(LayerSpec {
                 area: *area,
                 corners: corners.filter(|_| covers_node),
+                curve: curve.filter(|_| covers_node),
                 tiles: tiles(area, tile, *repeat_x, *repeat_y),
                 paint,
             });
@@ -2561,6 +2565,9 @@ impl PlanBridge {
                 bottom_right,
                 bottom_left,
             });
+        }
+        if let Some(smoothing) = spec.curve {
+            modifiers.push(Modifier::CornerCurve { smoothing });
         }
         modifiers.push(Modifier::Clip(true));
         for (index, modifier) in modifiers.into_iter().enumerate() {
@@ -2858,6 +2865,9 @@ fn wire_modifiers(
                 bottom_right: corners.bottom_right,
                 bottom_left: corners.bottom_left,
             },
+            PlanModifier::CornerCurve(smoothing) => Modifier::CornerCurve {
+                smoothing: *smoothing,
+            },
             PlanModifier::Shadow {
                 x,
                 y,
@@ -2930,6 +2940,7 @@ fn pin_modifiers(out: &mut Vec<Modifier>, pins: &[AnimatedProperty], origin: (f3
         matches!(
             modifier,
             Modifier::CornerEach { .. }
+                | Modifier::CornerCurve { .. }
                 | Modifier::Shadow { .. }
                 | Modifier::Background(_)
                 | Modifier::Border { .. }
@@ -3038,6 +3049,14 @@ fn node_corners(node: &PlanNode) -> Option<[f32; 4]> {
             corners.bottom_right,
             corners.bottom_left,
         ]),
+        _ => None,
+    })
+}
+
+/// The smoothing of a node's rounded corners, if they are not plain arcs.
+fn node_corner_curve(node: &PlanNode) -> Option<f32> {
+    node.modifiers.iter().find_map(|modifier| match modifier {
+        PlanModifier::CornerCurve(smoothing) => Some(*smoothing),
         _ => None,
     })
 }

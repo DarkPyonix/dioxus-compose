@@ -405,6 +405,9 @@ pub enum PlanModifier {
     },
     /// Rounds each corner by its own radius.
     CornerEach(Corners<f32>),
+    /// Draws the node's rounded corners as a continuous curve instead of an arc, by this
+    /// smoothing from 0 to 1. Follows the radii it smooths.
+    CornerCurve(f32),
     /// One outer shadow, in the node's shape. A box with several shadows has several, in
     /// CSS order: the first is drawn on top.
     Shadow {
@@ -448,6 +451,7 @@ pub enum ModifierSlot {
     Alpha,
     Shape,
     CornerEach,
+    CornerCurve,
     Shadow(usize),
     Background,
     /// Told apart by their place among the node's brushes, back to front.
@@ -1927,7 +1931,11 @@ impl<'a> Builder<'a> {
                 outline_modifiers.push(PlanModifier::Alpha(alpha.max(0.0)));
             }
             if let Some(radii) = entry.radii {
-                push_shape(&mut outline_modifiers, outline_radii(&radii, &outline));
+                push_shape(
+                    &mut outline_modifiers,
+                    outline_radii(&radii, &outline),
+                    entry.corner_shape,
+                );
             }
             outline_modifiers.push(PlanModifier::Border {
                 width: outline.width,
@@ -1975,7 +1983,7 @@ impl<'a> Builder<'a> {
                         PlanModifier::RequiredSize { width, height },
                     ];
                     if let (true, Some(corners)) = (outermost, rounded) {
-                        push_shape(&mut modifiers, corners);
+                        push_shape(&mut modifiers, corners, entry.corner_shape);
                     }
                     modifiers.push(PlanModifier::Clip);
                     Slot {
@@ -2062,7 +2070,11 @@ impl<'a> Builder<'a> {
                 },
             ];
             if let Some(radii) = entry.radii {
-                push_shape(&mut modifiers, inner_radii(&radii, &widths));
+                push_shape(
+                    &mut modifiers,
+                    inner_radii(&radii, &widths),
+                    entry.corner_shape,
+                );
             }
             modifiers.push(PlanModifier::Clip);
             self.push(
@@ -2120,6 +2132,7 @@ impl<'a> Builder<'a> {
                     bottom_right: one_radius(radii.bottom_right),
                     bottom_left: one_radius(radii.bottom_left),
                 },
+                entry.corner_shape,
             );
         }
         for shadow in entry.shadows.iter().filter(|shadow| !shadow.inset) {
@@ -2663,8 +2676,16 @@ fn inner_radii(radii: &Corners<Radius>, widths: &Sides<f32>) -> Corners<f32> {
 }
 
 /// One radius when every corner has it, a radius per corner otherwise, nothing when all
-/// corners are square.
-fn push_shape(modifiers: &mut Vec<PlanModifier>, corners: Corners<f32>) {
+/// corners are square. Corners of a `corner-shape` squarer than `round` go with the curve
+/// that draws them.
+fn push_shape(modifiers: &mut Vec<PlanModifier>, corners: Corners<f32>, corner_shape: f32) {
+    let (scale, smoothing) = superellipse_arc(corner_shape);
+    let corners = Corners {
+        top_left: corners.top_left * scale,
+        top_right: corners.top_right * scale,
+        bottom_right: corners.bottom_right * scale,
+        bottom_left: corners.bottom_left * scale,
+    };
     let all = [
         corners.top_left,
         corners.top_right,
@@ -2681,6 +2702,26 @@ fn push_shape(modifiers: &mut Vec<PlanModifier>, corners: Corners<f32>) {
     } else {
         modifiers.push(PlanModifier::CornerEach(corners));
     }
+    if smoothing > 0.0 {
+        modifiers.push(PlanModifier::CornerCurve(smoothing));
+    }
+}
+
+/// How the renderer draws a CSS corner of `superellipse(k)`, `k` at least 1: what the CSS
+/// radius is multiplied by, and the smoothing.
+///
+/// A CSS corner bends within the radius along each side, and a squarer shape comes closer
+/// to the corner's tip on the diagonal. The renderer's curve is an arc whose ends run on
+/// along the sides by the smoothing. So the arc is the one that passes the diagonal where
+/// the CSS curve does, and the smoothing is what makes its ends reach as far as the CSS
+/// radius, up to the renderer's limit of 1.
+fn superellipse_arc(k: f32) -> (f32, f32) {
+    if k <= 1.0 {
+        return (1.0, 0.0);
+    }
+    let depth = |k: f32| 1.0 - 0.5_f32.powf(0.5_f32.powf(k));
+    let scale = depth(k) / depth(1.0);
+    (scale, (1.0 / scale - 1.0).min(1.0))
 }
 
 /// What an entry draws by itself, clipped by its ancestors: its box, its outer shadows,
@@ -2832,6 +2873,7 @@ fn slots(modifiers: &[PlanModifier]) -> Vec<(ModifierSlot, &PlanModifier)> {
                 PlanModifier::Alpha(_) => ModifierSlot::Alpha,
                 PlanModifier::Shape { .. } => ModifierSlot::Shape,
                 PlanModifier::CornerEach(_) => ModifierSlot::CornerEach,
+                PlanModifier::CornerCurve(_) => ModifierSlot::CornerCurve,
                 PlanModifier::Shadow { .. } => {
                     shadows += 1;
                     ModifierSlot::Shadow(shadows - 1)

@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+### HTML: `corner-shape` is drawn
+
+`@supports (corner-shape: squircle)` was true and the corner was still drawn as a plain arc,
+so a page that gives its squircles a larger radius looked much too round. `square`,
+`squircle` and any `superellipse()` above 1 are now drawn, on the background, the border, the
+shadow and the edge `overflow: hidden` cuts at. The other values (`bevel`, `scoop`, `notch`
+and `superellipse()` below 1), and a box whose four corners have different shapes, are still
+drawn as `round`, and `@supports` is true for them too, because the style engine can only turn
+the property on or off as a whole. (#372)
+
 ### HTML: an input method on a focusable box
 
 An element with a `tabindex` that listens for `compositionstart`, `compositionupdate` or
