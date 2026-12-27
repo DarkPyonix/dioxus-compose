@@ -48,10 +48,10 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 
+use compose_rust::asset::AssetHold;
+
 use crate::html::NodeId;
-use crate::layout::image::{
-    AssetId, ResourceResolver, begin_plan, current_color_asset, inline_svg_asset, mark_drawn,
-};
+use crate::layout::image::{AssetId, ResourceResolver, current_color_asset, inline_svg_asset};
 use crate::layout::measure::{SpanRun, TextStyle};
 use crate::paint::display_list::{
     AnimatedProperty, Animation, BackgroundImage, BackgroundLayer, CanvasBackground, Corners,
@@ -337,6 +337,10 @@ pub struct PlanImage {
     /// `object-position` applied. The image is stretched to exactly this rectangle. When it
     /// reaches outside the node, the node also has a [`PlanModifier::Clip`].
     pub draw: Rect,
+    /// This picture's share in an SVG this crate registered, and `None` for an asset the
+    /// application named. The bridge keeps the image of every node it has drawn, so the
+    /// renderer's copy lasts as long as a page draws it and goes when the last one stops.
+    pub(crate) hold: Option<AssetHold>,
 }
 
 /// The choices of a [`PlanKind::Dropdown`].
@@ -635,7 +639,6 @@ pub fn plan_from_images(
     // Reborrowed so all three share the builder's one lifetime: a `&mut dyn` is invariant,
     // so the resolvers' own lifetimes cannot simply be shortened in place.
     let images = images.map(|images| -> &mut dyn ResourceResolver { &mut *images });
-    begin_plan();
     Builder::new(list, &mut *colours, images).build().0
 }
 
@@ -800,7 +803,6 @@ impl IncrementalPlan {
         reason: &'static str,
     ) {
         let images = images.map(|images| -> &mut dyn ResourceResolver { &mut *images });
-        begin_plan();
         let (plan, kept) = Builder::new(list, &mut *colours, images).build();
         self.stats = PlanStats {
             rebuilt: Some(reason),
@@ -868,13 +870,6 @@ impl IncrementalPlan {
         }
 
         let mut stats = PlanStats::default();
-        // A new round of the tinted images drawn. The entries not placed again draw theirs
-        // without asking for them, so they are marked drawn here, or a new colour could let
-        // one of them go; an entry placed again marks the ones it stops drawing as not drawn.
-        begin_plan();
-        for &id in kept.asset_uses.keys() {
-            mark_drawn(id, true);
-        }
         let images = images.map(|images| -> &mut dyn ResourceResolver { &mut *images });
         let mut builder = Builder::resume(kept, list, &mut *colours, images);
         let placed = builder.update(&changed, budget, &mut stats)?;
@@ -1063,10 +1058,6 @@ struct Kept {
     brush_uses: HashMap<BrushId, usize>,
     /// Per entry: the brushes its boxes name.
     entry_brushes: Vec<Vec<BrushId>>,
-    /// Per entry: the image assets it draws.
-    entry_assets: Vec<Vec<AssetId>>,
-    /// How many entries draw each image asset.
-    asset_uses: HashMap<AssetId, usize>,
     by_node: HashMap<NodeId, usize>,
     /// Per entry: the entry of its parent, when the parent has one.
     parents: Vec<Option<usize>>,
@@ -1197,8 +1188,6 @@ struct Builder<'a> {
     placing: usize,
     /// The brushes named while placing it.
     named: Vec<BrushId>,
-    /// The image assets drawn while placing it.
-    assets: Vec<AssetId>,
     /// Set while an entry is placed again over the slots it made before.
     replay: Option<Replay>,
 }
@@ -1315,8 +1304,6 @@ impl<'a> Builder<'a> {
                 brushes: BTreeMap::new(),
                 brush_uses: HashMap::new(),
                 entry_brushes: Vec::with_capacity(entries.len()),
-                entry_assets: Vec::with_capacity(entries.len()),
-                asset_uses: HashMap::new(),
                 by_node,
                 parents,
                 children,
@@ -1337,7 +1324,6 @@ impl<'a> Builder<'a> {
             },
             placing: NO_OWNER,
             named: Vec::new(),
-            assets: Vec::new(),
             replay: None,
         }
     }
@@ -1358,7 +1344,6 @@ impl<'a> Builder<'a> {
             k,
             placing: NO_OWNER,
             named: Vec::new(),
-            assets: Vec::new(),
             replay: None,
         }
     }
@@ -1575,11 +1560,6 @@ impl<'a> Builder<'a> {
             *self.k.brush_uses.entry(id).or_default() += 1;
         }
         self.k.entry_brushes.push(named);
-        let assets = std::mem::take(&mut self.assets);
-        for &id in &assets {
-            *self.k.asset_uses.entry(id).or_default() += 1;
-        }
-        self.k.entry_assets.push(assets);
     }
 
     /// Brings the kept plan up to date with a list in which only the entries `changed` (in
@@ -1703,24 +1683,8 @@ impl<'a> Builder<'a> {
             redrawn: Vec::new(),
         });
         self.placing = index;
-        // An asset no other entry draws is no longer drawn unless this entry draws it again,
-        // which marks it drawn once more.
-        for id in std::mem::take(&mut self.k.entry_assets[index]) {
-            if let Some(uses) = self.k.asset_uses.get_mut(&id) {
-                *uses -= 1;
-                if *uses == 0 {
-                    self.k.asset_uses.remove(&id);
-                    mark_drawn(id, false);
-                }
-            }
-        }
         let container = self.k.containers[index];
         self.place_in(index, container);
-        let assets = std::mem::take(&mut self.assets);
-        for &id in &assets {
-            *self.k.asset_uses.entry(id).or_default() += 1;
-        }
-        self.k.entry_assets[index] = assets;
         let replay = self.replay.take().expect("set above");
         if replay.mismatch || replay.cursor != end {
             return Err("a box is drawn with other parts than before");
@@ -2263,18 +2227,21 @@ impl<'a> Builder<'a> {
         };
         // An SVG the resolver hands over as source is drawn in the element's `color` wherever
         // it says `currentColor`; any other image is the asset the resolver names.
-        let asset = match image.inline_svg.as_deref() {
+        let hold = match image.inline_svg.as_deref() {
             Some(markup) => Some(inline_svg_asset(markup, image.color)),
-            None => self.images.as_mut().and_then(|images| {
-                images
-                    .svg(&image.source)
-                    .and_then(|svg| current_color_asset(svg, image.color))
-                    .or_else(|| images.resolve(&image.source))
-            }),
+            None => self
+                .images
+                .as_mut()
+                .and_then(|images| images.svg(&image.source))
+                .and_then(|svg| current_color_asset(svg, image.color)),
         };
-        if let Some(asset) = asset {
-            self.assets.push(asset);
-        }
+        let asset = match &hold {
+            Some(hold) => Some(AssetId(hold.id())),
+            None => self
+                .images
+                .as_mut()
+                .and_then(|images| images.resolve(&image.source)),
+        };
         let Some(asset) = asset else {
             if let Some(fallback) = image.fallback.as_ref() {
                 self.add_image_fallback(entry.node, image.content_rect, fallback, content);
@@ -2316,6 +2283,7 @@ impl<'a> Builder<'a> {
                     source: image.source.clone(),
                     asset,
                     draw,
+                    hold,
                 }),
                 modifiers,
                 children: Vec::new(),
