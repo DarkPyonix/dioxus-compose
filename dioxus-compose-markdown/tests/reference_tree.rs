@@ -53,7 +53,8 @@ fn fr37_the_reference_document_draws_the_reference_tree() {
         std::fs::write(&path, &drawn).expect("could not write the reference tree");
         return;
     }
-    let expected = fixture("reference.tree");
+    // Git for Windows checks the file out with `\r\n` line ends unless told otherwise.
+    let expected = fixture("reference.tree").replace("\r\n", "\n");
     if drawn != expected {
         let mut report = String::new();
         for (line, (want, got)) in expected.lines().zip(drawn.lines()).enumerate() {
