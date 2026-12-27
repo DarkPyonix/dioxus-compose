@@ -70,6 +70,33 @@ jobs:
         # regression lands.
         run: ./scripts/check.sh
 
+  rust-windows:
+    name: Run the Rust tests (windows-latest)
+    # The whole workspace's tests on Windows, which no other job runs there. Nothing here draws,
+    # so compose-rust's mock renderer stands in, as it does in check.sh.
+    runs-on: windows-latest
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Check symbolic links out as links
+        # Git for Windows checks them out as small text files unless told otherwise.
+        run: |
+          git config --global core.symlinks true
+          git config --global core.longpaths true
+
+      - uses: actions/checkout@v4
+
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal && rustup default "$RUST_TOOLCHAIN"
+
+      - name: Build the patched blitz-dom
+        run: ./scripts/apply-patches.sh
+
+      - name: Run every test
+        run: cargo test --workspace --no-fail-fast --features dioxus-compose/mock-renderer,dioxus-compose/patched-blitz
+
   shell:
     name: Shell tests (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
