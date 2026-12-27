@@ -297,6 +297,12 @@ pub(crate) struct PointerState {
     hover: Vec<NodeId>,
     /// The elements that match `:active`.
     active: Vec<NodeId>,
+    /// Where a mouse or a pen was last reported, in the page's window, until it leaves the
+    /// page. A finger has no place here: once it is lifted it is over nothing.
+    at: Option<(f32, f32)>,
+    /// Set by a scroll that moves sticky boxes. Only the next layout knows where they are, so
+    /// it looks for the box under the pointer again.
+    pub(crate) look_again: bool,
     /// The node that took the press of each pointer, until its release.
     captures: HashMap<u32, NodeId>,
     /// The node whose capture the last release ended. The same release still arrives for
@@ -503,6 +509,10 @@ impl HtmlDom {
 
         let kind = input.kind;
         let pointer = input.pointer_id;
+        let gone = input.pointer_type == PointerType::Touch
+            || kind == PointerKind::Cancel
+            || (kind == PointerKind::Leave && node == self.root);
+        self.pointer.at = (!gone).then_some(point);
         if !matches!(kind, PointerKind::Up | PointerKind::Cancel) {
             self.pointer.released = None;
         }
@@ -743,6 +753,19 @@ impl HtmlDom {
             .into_iter()
             .filter(|id| self.doc.get_node(*id).is_some_and(|node| node.is_element()))
             .collect()
+    }
+
+    /// Moves `:hover` to the box that is under the pointer now, after the page moved and the
+    /// pointer did not. A pointer that holds a press keeps `:hover` where it is, as its moves
+    /// do. The handlers of the boxes hear nothing from here: the renderer reports the pointer
+    /// coming in and going out itself.
+    pub(crate) fn follow_pointer(&mut self) {
+        if let Some((x, y)) = self.pointer.at
+            && self.pointer.captures.is_empty()
+        {
+            let hit = self.hit_test(x, y);
+            self.set_hover(hit);
+        }
     }
 
     fn set_hover(&mut self, target: Option<NodeId>) {
