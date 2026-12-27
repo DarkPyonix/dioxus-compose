@@ -69,9 +69,7 @@ impl Screen {
                     self.handlers.remove(&node_id);
                 }
                 Mutation::Insert {
-                    parent_id,
-                    node_id,
-                    ..
+                    parent_id, node_id, ..
                 } => {
                     self.parents.insert(node_id, parent_id);
                 }
