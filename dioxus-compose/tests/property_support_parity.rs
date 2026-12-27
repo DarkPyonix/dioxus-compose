@@ -20,12 +20,18 @@
 //! whenever that rev moves, or this compares against a renderer the crate no longer links.
 
 use std::collections::BTreeSet;
+use std::sync::LazyLock;
 
 const HOST: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/lib.rs"));
-const RENDERER: &str = include_str!(concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/tests/fixtures/renderer/NodeTable.kt"
-));
+/// With `\n` line ends whatever the checkout has: Git for Windows writes `\r\n` by default, and
+/// the arms below are told apart by their line ends.
+static RENDERER: LazyLock<String> = LazyLock::new(|| {
+    include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/renderer/NodeTable.kt"
+    ))
+    .replace("\r\n", "\n")
+});
 
 /// The widget name and attribute list of every `element!` call.
 ///
