@@ -6,7 +6,10 @@
 # developer's machine may go without. In CI a skipped stage is one nobody sees fail.
 set -euo pipefail
 
-if rustup target list --installed | grep -qx -- "$1"; then
+# Read whole before it is searched: grep stops at the first match, and a rustup still writing
+# then would fail the pipe, so that an installed target counted as missing.
+installed="$(rustup target list --installed)" || installed=""
+if grep -qx -- "$1" <<< "$installed"; then
     exit 0
 fi
 if [[ -n "${CI:-}" ]]; then

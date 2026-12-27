@@ -432,6 +432,64 @@ data class TableError(val code: Int, val message: String) {
 }
 
 /**
+ * A set of node ids that stores and looks up plain `Int`s. Open addressing with linear probing,
+ * at most half full. Zero marks an empty slot: it is the root's id, which no node has.
+ */
+internal class IntIdSet {
+    private var slots = IntArray(64)
+    var size = 0
+        private set
+
+    // Ids are handed out in order, so they are spread before the low bits pick a slot.
+    private fun home(id: Int, mask: Int): Int = ((id * -1640531527) ushr 7) and mask
+
+    /** The slot [id] is in, or the empty one it would go into. */
+    private fun slotOf(id: Int): Int {
+        val mask = slots.size - 1
+        var at = home(id, mask)
+        while (slots[at] != 0 && slots[at] != id) at = (at + 1) and mask
+        return at
+    }
+
+    fun contains(id: Int): Boolean = id != 0 && slots[slotOf(id)] == id
+
+    fun add(id: Int) {
+        if (id == 0 || contains(id)) return
+        if ((size + 1) * 2 > slots.size) {
+            val old = slots
+            slots = IntArray(old.size * 2)
+            for (kept in old) if (kept != 0) slots[slotOf(kept)] = kept
+        }
+        slots[slotOf(id)] = id
+        size++
+    }
+
+    fun remove(id: Int) {
+        if (!contains(id)) return
+        val mask = slots.size - 1
+        var hole = slotOf(id)
+        slots[hole] = 0
+        size--
+        // The ids after the hole move back into it where their search would otherwise stop there.
+        var at = (hole + 1) and mask
+        while (slots[at] != 0) {
+            val fromHome = (at - home(slots[at], mask)) and mask
+            if (fromHome >= ((at - hole) and mask)) {
+                slots[hole] = slots[at]
+                slots[at] = 0
+                hole = at
+            }
+            at = (at + 1) and mask
+        }
+    }
+
+    fun clear() {
+        slots.fill(0)
+        size = 0
+    }
+}
+
+/**
  * The interpreted node tree.
  *
  * A whole batch is applied inside one `Snapshot.withMutableSnapshot` transaction by
@@ -442,6 +500,9 @@ internal const val MEDIA_ASSET_LIMIT_BYTES = 16 * 1024 * 1024
 
 class NodeTable {
     private val nodes = mutableStateMapOf<Int, Node>()
+
+    /** The ids of [nodes] again, for [holds]. */
+    private val nodeIds = IntIdSet()
 
     /** The code editors among them, so that what they report is collected without a walk of the tree. */
     private val codeNodes = LinkedHashMap<Int, Node>()
@@ -824,6 +885,13 @@ class NodeTable {
 
     fun node(id: Int): Node? = nodes[id]
 
+    /**
+     * Whether [id] is a node of the tree now. Asked for every event sent to the Host, so it
+     * boxes nothing, and it is no snapshot read: a layout that reports its size must not be
+     * laid out again for every node that comes or goes.
+     */
+    internal fun holds(id: Int): Boolean = nodeIds.contains(id)
+
     /** Events code editors queued while a batch was applied; drained after it commits. */
     internal fun drainEvents(): List<HostEvent> {
         val drained = ArrayList<HostEvent>()
@@ -889,6 +957,7 @@ class NodeTable {
         nodes.clear()
         // The documents outlive their editors: the Host shows them again from what it holds.
         for (node in codeNodeList) node.code?.let(documentHistories::remove)
+        nodeIds.clear()
         codeNodes.clear()
         codeNodeList.clear()
         waitingCodeLists.clear()
@@ -1811,6 +1880,7 @@ class NodeTable {
         }
         val created = Node(mutation.nodeId, mutation.widget)
         nodes[mutation.nodeId] = created
+        nodeIds.add(mutation.nodeId)
         if (created.code != null) {
             codeNodes[mutation.nodeId] = created
             codeNodeList.add(created)
@@ -2157,6 +2227,7 @@ class NodeTable {
 
     private fun removeSubtree(nodeId: Int) {
         val node = nodes.remove(nodeId) ?: return
+        nodeIds.remove(nodeId)
         node.removed = true
         if (codeNodes.remove(nodeId) != null) {
             codeNodeList.remove(node)
