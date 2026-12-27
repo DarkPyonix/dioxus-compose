@@ -563,6 +563,7 @@ fn surface() -> Element {
                         word_wrap: WordWrap::Column(80),
                         content_padding_dp: (12.0, 24.0),
                         fixed_gutter_columns: true,
+                        document_key: "mac:/work:main.rs",
                         on_edit_group_result: move |result: EditGroupResult| fired(format!(
                             "CodeEditor.on_edit_group_result({},{:?})",
                             result.request_id, result.status
@@ -1541,6 +1542,7 @@ fn expectations() -> Vec<(WidgetKind, Vec<(PropertyKind, Expect)>)> {
             vec![
                 (P::ContentPaddingDp, pair_bytes(12.0, 24.0)),
                 (P::FixedGutterColumns, flag(true)),
+                (P::DocumentKey, text("mac:/work:main.rs")),
             ],
         ),
         (
@@ -2533,6 +2535,7 @@ fn fr15_what_a_screen_leaves_out_is_never_sent() {
         P::SpanFontFeatures,
         P::ContentPaddingDp,
         P::FixedGutterColumns,
+        P::DocumentKey,
         P::NativeVisible,
         P::OnNativeViewFocus,
         P::OnBackRequested,

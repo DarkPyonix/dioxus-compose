@@ -265,6 +265,7 @@ const SENT_WHEN_SET: &[PropertyKind] = &[
     PropertyKind::SpanFontFeatures,
     PropertyKind::ContentPaddingDp,
     PropertyKind::FixedGutterColumns,
+    PropertyKind::DocumentKey,
     PropertyKind::NativeVisible,
     PropertyKind::SheetDetents,
     PropertyKind::SheetDragToDismiss,
