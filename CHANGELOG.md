@@ -19,6 +19,11 @@ The same goes for what a box with `overflow: hidden`, or a panel of its own, hol
 scrolled container: a button in a list row was missed and the row found instead, and the part
 of an inner panel that a scroll brought into view was never found.
 
+### HTML: `:hover` follows a scroll under a pointer that rests
+
+When a list scrolled under a pointer that did not move, `:hover` stayed on the row that had been
+there. It goes to the row that is under the pointer now, as in a browser. (#390)
+
 ### HTML: `:hover` shows at once in a page inside an `HtmlView`
 
 A page in an `HtmlView` or a `DioxusView` showed a new `:hover` or `:active` only when something
