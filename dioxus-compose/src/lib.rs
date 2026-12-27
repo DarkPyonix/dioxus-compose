@@ -972,6 +972,7 @@ pub mod elements {
         "CodeEditor",
         [
             editor,
+            document_key,
             text,
             syntax_spans,
             decorations,

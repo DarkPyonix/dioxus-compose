@@ -163,6 +163,7 @@ fn property_of(attribute: &str) -> Option<&'static str> {
         "span_font_features" => "SpanFontFeatures",
         "content_padding_dp" => "ContentPaddingDp",
         "fixed_gutter_columns" => "FixedGutterColumns",
+        "document_key" => "DocumentKey",
         "native_visible" => "NativeVisible",
         "sheet_detents" => "SheetDetents",
         "sheet_drag_to_dismiss" => "SheetDragToDismiss",
