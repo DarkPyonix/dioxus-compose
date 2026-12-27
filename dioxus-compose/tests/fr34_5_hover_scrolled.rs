@@ -6,7 +6,9 @@
 use std::cell::RefCell;
 
 use dioxus_compose::html::prelude::*;
-use dioxus_compose::html::{HtmlConfig, HtmlDom, PointerInput, PointerKind, ScrollPosition};
+use dioxus_compose::html::{
+    HtmlConfig, HtmlDom, NodeId, PointerInput, PointerKind, PointerType, ScrollPosition,
+};
 
 thread_local! {
     static ENTERED: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) };
@@ -71,15 +73,18 @@ fn hovered(dom: &HtmlDom) -> Vec<usize> {
         .collect()
 }
 
-/// What the page's root hears.
-fn root(dom: &mut HtmlDom, kind: PointerKind, x: f32, y: f32) {
-    // The one node that hears moves: the rows here listen for the pointer coming in only.
-    let root = dom
-        .pointer_subscriptions()
+/// The one node that hears moves: the rows here listen for the pointer coming in only.
+fn root_node(dom: &HtmlDom) -> NodeId {
+    dom.pointer_subscriptions()
         .iter()
         .find(|subscription| subscription.kinds & PointerKind::Move.bit() != 0)
         .expect("a page with `:hover` hears moves")
-        .node;
+        .node
+}
+
+/// What the page's root hears.
+fn root(dom: &mut HtmlDom, kind: PointerKind, x: f32, y: f32) {
+    let root = root_node(dom);
     let input = match kind {
         PointerKind::Down => PointerInput::press(x, y, 1, 1),
         PointerKind::Up => PointerInput::release(x, y, 1, 1),
@@ -240,4 +245,115 @@ fn fr34_5_a_sideways_scroll_counts_as_well() {
     scroll(&mut dom, "strip", (80.0, 0.0), (400.0, 50.0), (100.0, 50.0));
     root(&mut dom, PointerKind::Move, 50.0, 25.0);
     assert_eq!(columns(&dom), [3], "scrolled by two columns");
+}
+
+/// Where the panel's content of ten rows is.
+fn panel_at(dom: &mut HtmlDom, y: f64) {
+    scroll(dom, "panel", (0.0, y), (200.0, 200.0), (200.0, 100.0));
+}
+
+/// The wheel turns over a pointer that rests: no report of the pointer follows, and the row
+/// that is under it now is the one that is hovered.
+#[test]
+fn fr34_5_a_scroll_under_a_resting_pointer_moves_the_hover() {
+    let mut dom = scrolled(0.0);
+    root(&mut dom, PointerKind::Move, 50.0, 50.0);
+    assert_eq!(hovered(&dom), [2], "nothing scrolled");
+    dom.layout(400.0, 300.0, 1.0);
+    dom.take_pointer_restyle();
+
+    let panel = dom.element_by_id("panel").expect("the panel");
+    let two_rows_down = ScrollPosition {
+        x: 0.0,
+        y: 40.0,
+        scroll_width: 200.0,
+        scroll_height: 200.0,
+        client_width: 200.0,
+        client_height: 100.0,
+    };
+    dom.scroll_changed(panel, two_rows_down);
+    assert_eq!(hovered(&dom), [4], "scrolled by two rows");
+    assert!(
+        dom.take_pointer_restyle(),
+        "a frame is asked for to show it"
+    );
+    dom.layout(400.0, 300.0, 1.0);
+
+    dom.scroll_changed(panel, two_rows_down);
+    assert!(
+        !dom.take_pointer_restyle(),
+        "the same place again asks for nothing"
+    );
+
+    panel_at(&mut dom, 0.0);
+    assert_eq!(hovered(&dom), [2], "and back");
+}
+
+/// A pointer that has left the page is over nothing, whatever scrolls.
+#[test]
+fn fr34_5_a_scroll_after_the_pointer_left_hovers_nothing() {
+    let mut dom = scrolled(0.0);
+    root(&mut dom, PointerKind::Move, 50.0, 50.0);
+    root(&mut dom, PointerKind::Leave, 50.0, -10.0);
+    assert_eq!(hovered(&dom), [0; 0], "it left");
+    panel_at(&mut dom, 40.0);
+    assert_eq!(hovered(&dom), [0; 0], "after the scroll");
+}
+
+/// While a button is held the pointer belongs to the row that took the press. The release
+/// gives `:hover` to the row that is there by then.
+#[test]
+fn fr34_5_a_scroll_during_a_press_waits_for_the_release() {
+    let mut dom = scrolled(0.0);
+    root(&mut dom, PointerKind::Down, 50.0, 50.0);
+    panel_at(&mut dom, 40.0);
+    assert_eq!(hovered(&dom), [2], "while it is held");
+    root(&mut dom, PointerKind::Up, 50.0, 50.0);
+    assert_eq!(hovered(&dom), [4], "after it");
+    panel_at(&mut dom, 60.0);
+    assert_eq!(hovered(&dom), [5], "and the next scroll moves it again");
+}
+
+/// A finger that was lifted is over nothing, so a list that glides on does not light up the
+/// rows that pass where it was.
+#[test]
+fn fr34_5_a_scroll_does_not_follow_a_lifted_finger() {
+    let mut dom = scrolled(0.0);
+    let node = root_node(&dom);
+    let finger = |input: PointerInput| PointerInput {
+        pointer_type: PointerType::Touch,
+        ..input
+    };
+    dom.pointer_event(node, &finger(PointerInput::press(50.0, 50.0, 1, 1)));
+    dom.pointer_event(node, &finger(PointerInput::release(50.0, 50.0, 1, 1)));
+    let before = hovered(&dom);
+    panel_at(&mut dom, 40.0);
+    assert_eq!(hovered(&dom), before);
+}
+
+/// A header that sticks to the top of its panel stays hovered while the rows pass under it.
+#[test]
+fn fr34_5_a_sticky_header_stays_hovered_while_rows_pass_under_it() {
+    fn page() -> Element {
+        rsx! {
+            div { id: "panel",
+                div { id: "row0", class: "row", style: "position: sticky; top: 0px" }
+                for index in 1..10 {
+                    div { id: "row{index}", class: "row" }
+                }
+            }
+        }
+    }
+    let mut dom = HtmlDom::with_config(
+        page,
+        HtmlConfig {
+            stylesheets: vec![SHEET.to_string()],
+            ..HtmlConfig::default()
+        },
+    );
+    dom.layout(400.0, 300.0, 1.0);
+    root(&mut dom, PointerKind::Move, 50.0, 10.0);
+    assert_eq!(hovered(&dom), [0], "on the header");
+    panel_at(&mut dom, 40.0);
+    assert_eq!(hovered(&dom), [0], "still on it");
 }
