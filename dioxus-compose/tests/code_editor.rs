@@ -50,6 +50,7 @@ enum Record {
         node_id: u32,
         offset_px: f64,
     },
+    Focus(u32),
     Other,
 }
 
@@ -150,6 +151,7 @@ fn records(batch: &[u8]) -> Vec<Record> {
             Mutation::SetScrollOffset { node_id, offset_px } => {
                 Record::SetScrollOffset { node_id, offset_px }
             }
+            Mutation::RequestFocus { node_id } => Record::Focus(node_id),
             _ => Record::Other,
         })
         .collect()
@@ -338,6 +340,9 @@ fn fr38_each_code_event_reaches_its_handler() {
             line: 0,
             column: 4,
             phase: HoverPhase::Rest,
+            modifiers: 2,
+            x_dp: 120.0,
+            y_dp: 48.5,
         },
     );
     send(
@@ -349,6 +354,9 @@ fn fr38_each_code_event_reaches_its_handler() {
             line: 0,
             column: 9,
             phase: HoverPhase::Leave,
+            modifiers: 0,
+            x_dp: 300.0,
+            y_dp: 52.0,
         },
     );
     HOVERS.with_borrow(|seen| {
@@ -359,11 +367,15 @@ fn fr38_each_code_event_reaches_its_handler() {
                     decoration: Some(42),
                     position: Position::new(0, 4),
                     phase: HoverPhase::Rest,
+                    modifiers: dioxus_compose::Modifiers::from_bits(2),
+                    pointer: (120.0, 48.5),
                 },
                 CodeHover {
                     decoration: None,
                     position: Position::new(0, 9),
                     phase: HoverPhase::Leave,
+                    modifiers: dioxus_compose::Modifiers::from_bits(0),
+                    pointer: (300.0, 52.0),
                 },
             ]
         );
@@ -511,6 +523,61 @@ fn fr38_code_lens_and_ghost_text_travel_in_the_decoration_list() {
     assert_eq!(list[2].id, 9);
 }
 
+fn tabs_app() -> Element {
+    let mut shown = use_signal(|| 0);
+    // Two empty files, so only the name tells them apart, and then one with no name.
+    let document_key = match shown() {
+        0 => Some("mac:/work:a.rs".to_string()),
+        1 => Some("mac:/work:b.rs".to_string()),
+        _ => None,
+    };
+    rsx! {
+        Column {
+            CodeEditor { text: "", document_key }
+            Button { text: "Next", on_click: move |_| shown += 1 }
+        }
+    }
+}
+
+/// The name of the document goes out when the editor is made and each time it changes, also
+/// between two documents with the same text. Taking it away goes out too, or the next document
+/// would be taken for the last one.
+#[test]
+fn fr38_a_document_key_follows_the_document_the_editor_shows() {
+    let mut host = Host::new(tabs_app);
+    let batch = records(host.rebuild().unwrap());
+    let editor = node_of(&batch, WidgetKind::CodeEditor);
+    assert_eq!(
+        prop_of(&batch, editor, PropertyKind::DocumentKey),
+        Some(Value::Text("mac:/work:a.rs".into()))
+    );
+    assert_eq!(
+        prop_of(
+            &button_named(&batch, &mut host, 0),
+            editor,
+            PropertyKind::DocumentKey
+        ),
+        Some(Value::Text("mac:/work:b.rs".into()))
+    );
+    assert_eq!(
+        prop_of(
+            &button_named(&batch, &mut host, 0),
+            editor,
+            PropertyKind::DocumentKey
+        ),
+        Some(Value::None)
+    );
+}
+
+/// An editor whose document has no name says nothing about one.
+#[test]
+fn fr38_an_editor_without_a_document_key_sends_none() {
+    let mut host = Host::new(editor_app);
+    let batch = records(host.rebuild().unwrap());
+    let editor = node_of(&batch, WidgetKind::CodeEditor);
+    assert_eq!(prop_of(&batch, editor, PropertyKind::DocumentKey), None);
+}
+
 fn detached_app() -> Element {
     let handle = use_code_editor();
     rsx! {
@@ -635,6 +702,55 @@ fn fr38_select_reveal_and_fold_asked_of_a_handle_go_out_to_its_editor() {
     );
 }
 
+fn focusing_app() -> Element {
+    let handle = use_code_editor();
+    let mut open = use_signal(|| false);
+    rsx! {
+        Column {
+            Button {
+                text: "Open",
+                on_click: move |_| {
+                    open.set(true);
+                    handle.focus();
+                    handle.focus();
+                },
+            }
+            if open() {
+                CodeEditor { text: "let a = 1;\n", handle }
+            }
+        }
+    }
+}
+
+fn focused(records: &[Record]) -> Vec<u32> {
+    records
+        .iter()
+        .filter_map(|record| match record {
+            Record::Focus(node_id) => Some(*node_id),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A focus asked of a handle goes out once with the batch of the call that asked, after the
+/// editor that the same call made, and again when it is asked again.
+#[test]
+fn fr38_a_focus_asked_of_a_handle_goes_out_once_to_its_editor() {
+    let mut host = Host::new(focusing_app);
+    let batch = records(host.rebuild().unwrap());
+    let opened = button_named(&batch, &mut host, 0);
+    let editor = node_of(&opened, WidgetKind::CodeEditor);
+    assert_eq!(focused(&opened), [editor]);
+    let created = opened
+        .iter()
+        .position(|r| *r == Record::Create(editor, WidgetKind::CodeEditor));
+    let asked = opened.iter().position(|r| *r == Record::Focus(editor));
+    assert!(created < asked, "{opened:?}");
+
+    let again = button_named(&batch, &mut host, 0);
+    assert_eq!(focused(&again), [editor]);
+}
+
 fn unattached_app() -> Element {
     // A handle no editor carries.
     let handle = CodeEditorHandle::new();
@@ -646,6 +762,7 @@ fn unattached_app() -> Element {
                     handle.select(0, Position::new(0, 0), Position::new(0, 1));
                     handle.reveal(0, CodeRange::of(0, 0, 0, 1), RevealAlign::Nearest);
                     handle.fold(0, true);
+                    handle.focus();
                 },
             }
         }
@@ -662,7 +779,10 @@ fn fr38_requests_of_a_handle_no_editor_carries_are_dropped() {
     assert!(
         !after.iter().any(|r| matches!(
             r,
-            Record::SetSelection { .. } | Record::RevealRange { .. } | Record::SetFolded { .. }
+            Record::SetSelection { .. }
+                | Record::RevealRange { .. }
+                | Record::SetFolded { .. }
+                | Record::Focus(_)
         )),
         "{after:?}"
     );
@@ -1171,6 +1291,7 @@ fn code_pointer(
         delta_mode: WheelDeltaMode::Pixel,
         timestamp_nanos: 0,
         position,
+        gutter_line: None,
     }
 }
 

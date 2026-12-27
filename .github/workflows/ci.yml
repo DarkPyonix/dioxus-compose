@@ -10,6 +10,12 @@ concurrency:
 permissions:
   contents: read
 
+env:
+  # The one Rust version CI builds with. rustfmt and clippy change what they accept between
+  # releases, so "stable" turns a change that touched nothing red on a release day. The three
+  # workflows that install Rust name the same version; rust-toolchain-pin.test.sh holds them to it.
+  RUST_TOOLCHAIN: "1.101.0"
+
 jobs:
   test:
     uses: ./.github/workflows/test.yml
@@ -22,7 +28,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Install the pinned Rust toolchain
-        run: rustup toolchain install stable --profile minimal && rustup default stable
+        run: rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal && rustup default "$RUST_TOOLCHAIN"
       - name: Build the patched blitz-dom
         run: ./scripts/apply-patches.sh
       - name: Check the slices and frames
@@ -36,7 +42,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Install the pinned Rust toolchain
-        run: rustup toolchain install stable --profile minimal && rustup default stable
+        run: rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal && rustup default "$RUST_TOOLCHAIN"
       - name: Build the patched blitz-dom
         run: ./scripts/apply-patches.sh
       - name: Build both windows

@@ -193,6 +193,8 @@ fn fr15_no_property_lets_the_host_choose_how_a_picker_is_operated() {
         // The handler that hears a rich text field's formatting at the selection: text
         // styles, nothing about a picker.
         .filter(|name| name != "ontextformat")
+        // Whether a media player starts over at its end. "dial" is in it by spelling only.
+        .filter(|name| name != "medialooping")
         .filter(|name| {
             [
                 "wheel", "dial", "calendar", "grid", "flyout", "mode", "style", "format",

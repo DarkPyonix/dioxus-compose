@@ -307,6 +307,8 @@ fn fr34_6_transform_only_frame_skips_subtree_restyle_and_preserves_single_window
             div {
                 id: "viewport",
                 style: "position: relative; width: 600px; height: 400px; overflow: hidden",
+                // As in `app`: the display list says which boxes take presses.
+                onclick: move |_| {},
                 div {
                     id: "lines",
                     style: "position: absolute; left: 0px; top: 0px; width: 600px; height: 800px; transform: translateY(-12px)",

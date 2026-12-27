@@ -101,6 +101,8 @@ fn fr41_compose_api_emits_the_same_records() {
         boxed,
         started[0].animation_id,
         AnimatedProperty::Alpha,
+        // From the value before the change, which is where it starts with nothing playing.
+        KeyframeValue::Alpha(1.0),
         KeyframeValue::Alpha(0.0),
         AnimationSpec::STANDARD,
     );

@@ -20,12 +20,18 @@
 //! whenever that rev moves, or this compares against a renderer the crate no longer links.
 
 use std::collections::BTreeSet;
+use std::sync::LazyLock;
 
 const HOST: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/lib.rs"));
-const RENDERER: &str = include_str!(concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/tests/fixtures/renderer/NodeTable.kt"
-));
+/// With `\n` line ends whatever the checkout has: Git for Windows writes `\r\n` by default, and
+/// the arms below are told apart by their line ends.
+static RENDERER: LazyLock<String> = LazyLock::new(|| {
+    include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/renderer/NodeTable.kt"
+    ))
+    .replace("\r\n", "\n")
+});
 
 /// The widget name and attribute list of every `element!` call.
 ///
@@ -163,11 +169,34 @@ fn property_of(attribute: &str) -> Option<&'static str> {
         "span_font_features" => "SpanFontFeatures",
         "content_padding_dp" => "ContentPaddingDp",
         "fixed_gutter_columns" => "FixedGutterColumns",
+        "document_key" => "DocumentKey",
         "native_visible" => "NativeVisible",
         "sheet_detents" => "SheetDetents",
         "sheet_drag_to_dismiss" => "SheetDragToDismiss",
         "shortcut_label" => "ShortcutLabel",
         "menu_entry" => "MenuEntry",
+        "span_metrics" => "SpanMetrics",
+        "line_height_em" => "LineHeightEm",
+        "text_field_obscured" => "TextFieldObscured",
+        "text_field_input_kind" => "TextFieldInputKind",
+        "scrollbar_width" => "ScrollbarWidth",
+        "image_playback" => "ImagePlayback",
+        "outline_width" => "OutlineWidth",
+        "mixed_fill" => "MixedFill",
+        "mixed_bar" => "MixedBar",
+        "side_box" => "PopoverSideBox",
+        "media_url" => "MediaUrl",
+        "media_asset" => "MediaAsset",
+        "media_playing" => "MediaPlaying",
+        "media_muted" => "MediaMuted",
+        "media_volume" => "MediaVolume",
+        "media_looping" => "MediaLooping",
+        "media_rate" => "MediaRate",
+        "media_controls" => "MediaControls",
+        "media_position_interval_ms" => "MediaPositionIntervalMs",
+        "media_description" => "MediaDescription",
+        "media_background" => "MediaBackground",
+        "video_poster" => "VideoPoster",
         // Everything else is either a Modifier rather than a property, or a property this
         // comparison has not been taught. Returning None skips it rather than failing,
         // because a Modifier is not subject to the rule being checked here.

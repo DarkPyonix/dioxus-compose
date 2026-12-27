@@ -62,6 +62,12 @@ pub(crate) fn normalize_label(label: &str) -> String {
     normalized
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many bytes this thread has handed to the parser.
+    pub(crate) static PARSED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Parses `text` as a whole document.
 ///
 /// `known` holds reference definitions that appeared before `text` began, for a parse
@@ -72,6 +78,8 @@ pub(crate) fn parse_region(
     max_depth: usize,
     known: &HashMap<String, String>,
 ) -> Region {
+    #[cfg(test)]
+    PARSED.with(|parsed| parsed.set(parsed.get() + text.len()));
     let callback = |link: BrokenLink| {
         known
             .get(&normalize_label(link.reference.as_ref()))

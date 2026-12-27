@@ -35,7 +35,7 @@ use style::values::computed::ui::CursorKind;
 
 use super::HtmlDom;
 use crate::html::NodeId;
-use crate::layout::local;
+use crate::layout::{local, widget_token};
 
 /// What a pointer report is about. The numbers are the wire values of the `kind` field.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -275,6 +275,21 @@ pub enum AppRegion {
     NoDrag,
 }
 
+/// Where a press of the primary button takes the focus.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PressFocus {
+    /// To this element, the nearest one at or around the press that can take it.
+    Element(NodeId),
+    /// To nothing: no element there can take it, so the page's focus ends.
+    Nothing,
+    /// Wherever the renderer takes it: the press is in a widget tree, or starts a text
+    /// selection, and a focus request from here would end either.
+    Renderer,
+}
+
+/// How far a finger may move, in CSS pixels, and still have tapped.
+const TAP_SLOP: f32 = 8.0;
+
 /// The pointer state a document keeps between reports.
 #[derive(Default)]
 pub(crate) struct PointerState {
@@ -282,14 +297,27 @@ pub(crate) struct PointerState {
     hover: Vec<NodeId>,
     /// The elements that match `:active`.
     active: Vec<NodeId>,
+    /// Where a mouse or a pen was last reported, in the page's window, until it leaves the
+    /// page. A finger has no place here: once it is lifted it is over nothing.
+    at: Option<(f32, f32)>,
+    /// Set by a scroll that moves sticky boxes. Only the next layout knows where they are, so
+    /// it looks for the box under the pointer again.
+    pub(crate) look_again: bool,
     /// The node that took the press of each pointer, until its release.
     captures: HashMap<u32, NodeId>,
     /// The node whose capture the last release ended. The same release still arrives for
     /// the subscribed ancestors of that node, and they take it as the capture did.
     released: Option<(u32, NodeId)>,
+    /// A finger or a pen that went down: its pointer, where, and where its tap takes the
+    /// focus once it is lifted.
+    touch: Option<(u32, (f32, f32), PressFocus)>,
+    /// Where the last press took the focus, until the runtime reads it.
+    press_focus: Option<PressFocus>,
     /// Set when `:hover` or `:active` moved to other elements and the page has not been
-    /// drawn since.
+    /// drawn since. Only the layout that restyles them clears it.
     pub(crate) restyle: bool,
+    /// Whether a frame was asked for since `restyle` was last set.
+    restyle_asked: bool,
     /// Cached answer for whether any `<style>` in the document mentions `:hover` or `:active`.
     pub(crate) uses_pointer_state: RefCell<Option<bool>>,
     /// The author stylesheets' `user-select`, worked out on first use after a layout.
@@ -310,6 +338,11 @@ impl PointerState {
         if self.released.is_some_and(|(_, id)| removed.contains(&id)) {
             self.released = None;
         }
+    }
+
+    /// The page scrolled, so the finger that is down is not tapping.
+    pub(crate) fn forget_touch(&mut self) {
+        self.touch = None;
     }
 }
 
@@ -360,13 +393,16 @@ fn events_for(kind: PointerKind) -> &'static [&'static str] {
     }
 }
 
+/// What the page's root takes so that a press can move the focus.
+const FOCUS_KINDS: u32 = (1 << 3) | (1 << 4) | (1 << 5);
+
 const HOVER_KINDS: u32 = (1 << 0) | (1 << 1) | (1 << 2) | (1 << 3) | (1 << 4) | (1 << 5);
 
 impl HtmlDom {
     /// The nodes that take pointer reports, with the kinds each takes: a node for every
     /// pointer listener the page has, and the `<html>` element for `:hover` and `:active`
-    /// when a stylesheet uses either. A page with neither has none, so the renderer tracks
-    /// nothing for it.
+    /// when a stylesheet uses either and for the presses that move the focus when an element
+    /// can take it. A page with none of these has none, so the renderer tracks nothing for it.
     pub fn pointer_subscriptions(&self) -> Vec<PointerSubscription> {
         let mut kinds: HashMap<NodeId, u32> = HashMap::new();
         for (node, events) in self.state.listening() {
@@ -377,6 +413,9 @@ impl HtmlDom {
         }
         if self.stylesheets_use_pointer_state() {
             *kinds.entry(self.root).or_insert(0) |= HOVER_KINDS;
+        }
+        if self.state.seen_focusable {
+            *kinds.entry(self.root).or_insert(0) |= FOCUS_KINDS;
         }
         self.drag_subscriptions(&mut kinds);
         let mut subscriptions: Vec<_> = kinds
@@ -413,9 +452,14 @@ impl HtmlDom {
     }
 
     /// Whether a pointer report moved `:hover` or `:active` since the last call, which
-    /// means the page needs a frame to be restyled. Reading it clears it.
+    /// means the page needs a frame to be restyled. Each change is answered once, and not at
+    /// all when a layout has shown it already.
+    ///
+    /// The change itself stays noted for the layout of that frame. A page inside a widget tree
+    /// is laid out only in the frame this asks for, and a layout that finds nothing noted
+    /// skips the restyle.
     pub fn take_pointer_restyle(&mut self) -> bool {
-        std::mem::take(&mut self.pointer.restyle)
+        self.pointer.restyle && !std::mem::replace(&mut self.pointer.restyle_asked, true)
     }
 
     /// Whether `node` matches `:hover` now.
@@ -442,18 +486,33 @@ impl HtmlDom {
         };
         // The document root has a box only if the page drew one; its reports come from the
         // page's top box, whose space is the document's.
+        //
+        // Either way the point is where the pointer is in the window, with the content of a
+        // scrolled container where it is drawn, and the box there is looked for the same way.
         let point = match list.get(node).map(|entry| (entry.rect.x, entry.rect.y)) {
-            Some(origin) => match list.project(node, origin.0 + input.x, origin.1 + input.y) {
-                Some(point) => point,
-                None => return false,
-            },
+            Some(origin) => {
+                let scrolls = self.scrolls.borrow();
+                match list.project_scrolled(
+                    node,
+                    origin.0 + input.x,
+                    origin.1 + input.y,
+                    |container| scrolls.offset(container),
+                ) {
+                    Some(point) => point,
+                    None => return false,
+                }
+            }
             None if node == self.root => (input.x, input.y),
             None => return false,
         };
-        let hit = list.hit_test(point.0, point.1);
+        let hit = self.hit_test(point.0, point.1);
 
         let kind = input.kind;
         let pointer = input.pointer_id;
+        let gone = input.pointer_type == PointerType::Touch
+            || kind == PointerKind::Cancel
+            || (kind == PointerKind::Leave && node == self.root);
+        self.pointer.at = (!gone).then_some(point);
         if !matches!(kind, PointerKind::Up | PointerKind::Cancel) {
             self.pointer.released = None;
         }
@@ -469,7 +528,11 @@ impl HtmlDom {
                     .map(|(_, captured)| captured)
             }),
             _ => None,
-        };
+        }
+        // The root also takes presses for the page itself, for `:active` and the focus. A
+        // press only it took is held for no listener, so the other nodes go on hearing the
+        // pointer where it is.
+        .filter(|owner| node == *owner || *owner != self.root || self.root_hears_presses());
         let captured = routed.is_some();
         if let Some(owner) = routed {
             if !self.contains(node, owner) {
@@ -506,6 +569,10 @@ impl HtmlDom {
             }
         }
 
+        if node == self.root {
+            self.note_press_focus(input, point, hit, consumed);
+        }
+
         if matches!(kind, PointerKind::Up | PointerKind::Cancel) {
             if let Some(held) = self.pointer.captures.remove(&pointer) {
                 self.pointer.released = Some((pointer, held));
@@ -516,6 +583,99 @@ impl HtmlDom {
             }
         }
         consumed
+    }
+
+    /// Whether the page itself listens for presses on its root.
+    fn root_hears_presses(&self) -> bool {
+        self.state
+            .listeners(self.root)
+            .iter()
+            .any(|event| kinds_for(event) & PointerKind::Down.bit() != 0)
+    }
+
+    /// Works out where a press moves the focus, once every handler has run. The renderer
+    /// reports to the innermost node first and stops at one that prevented the default, so
+    /// the root hears of a press last, and only when nothing prevented it.
+    ///
+    /// A mouse moves the focus as it goes down. A finger does it when it is lifted where it
+    /// went down, so that one that scrolls the page does not raise the keyboard.
+    fn note_press_focus(
+        &mut self,
+        input: &PointerInput,
+        point: (f32, f32),
+        hit: Option<NodeId>,
+        prevented: bool,
+    ) {
+        let far = |from: (f32, f32)| {
+            (point.0 - from.0).abs() > TAP_SLOP || (point.1 - from.1).abs() > TAP_SLOP
+        };
+        match input.kind {
+            PointerKind::Down => {
+                self.pointer.touch = None;
+                if prevented || input.button != 1 {
+                    return;
+                }
+                let Some(hit) = hit else {
+                    return;
+                };
+                let mouse = input.pointer_type == PointerType::Mouse;
+                let focus = self.press_focus_at(hit, mouse);
+                if mouse {
+                    self.pointer.press_focus = Some(focus);
+                } else {
+                    self.pointer.touch = Some((input.pointer_id, point, focus));
+                }
+            }
+            PointerKind::Up => {
+                if let Some((pointer, from, focus)) = self.pointer.touch.take()
+                    && pointer == input.pointer_id
+                    && !prevented
+                    && !far(from)
+                {
+                    self.pointer.press_focus = Some(focus);
+                }
+            }
+            PointerKind::Cancel => self.pointer.touch = None,
+            PointerKind::Move
+                if self
+                    .pointer
+                    .touch
+                    .is_some_and(|(pointer, from, _)| pointer == input.pointer_id && far(from)) =>
+            {
+                self.pointer.touch = None;
+            }
+            _ => {}
+        }
+    }
+
+    /// Where a press on the box `hit` takes the focus.
+    fn press_focus_at(&self, hit: NodeId, mouse: bool) -> PressFocus {
+        for id in self.ancestors(hit) {
+            let Some(node) = self.doc.get_node(id) else {
+                continue;
+            };
+            if widget_token(node).is_some() {
+                return PressFocus::Renderer;
+            }
+            if super::can_take_focus(node) && node.attr(local("disabled")).is_none() {
+                return PressFocus::Element(id);
+            }
+        }
+        // A mouse that goes down on text begins a selection, and the renderer gives the
+        // region around it the focus so that the copy shortcut reaches it.
+        let on_text = self.doc.get_node(hit).is_some_and(|node| {
+            node.flags.is_inline_root() && !node.text_content().trim().is_empty()
+        });
+        if mouse && on_text && self.user_select(hit) != UserSelect::None {
+            PressFocus::Renderer
+        } else {
+            PressFocus::Nothing
+        }
+    }
+
+    /// Where the last press took the focus, once.
+    pub(crate) fn take_press_focus(&mut self) -> Option<PressFocus> {
+        self.pointer.press_focus.take()
     }
 
     /// Double-clicks `node` with the primary button at the centre of its box, sending what a
@@ -595,6 +755,19 @@ impl HtmlDom {
             .collect()
     }
 
+    /// Moves `:hover` to the box that is under the pointer now, after the page moved and the
+    /// pointer did not. A pointer that holds a press keeps `:hover` where it is, as its moves
+    /// do. The handlers of the boxes hear nothing from here: the renderer reports the pointer
+    /// coming in and going out itself.
+    pub(crate) fn follow_pointer(&mut self) {
+        if let Some((x, y)) = self.pointer.at
+            && self.pointer.captures.is_empty()
+        {
+            let hit = self.hit_test(x, y);
+            self.set_hover(hit);
+        }
+    }
+
     fn set_hover(&mut self, target: Option<NodeId>) {
         let next = self.element_chain(target);
         let previous = std::mem::take(&mut self.pointer.hover);
@@ -618,7 +791,10 @@ impl HtmlDom {
                 }
             }
         }
-        self.pointer.restyle |= next != previous;
+        if next != previous {
+            self.pointer.restyle = true;
+            self.pointer.restyle_asked = false;
+        }
         self.pointer.hover = next;
     }
 
@@ -645,7 +821,10 @@ impl HtmlDom {
                 }
             }
         }
-        self.pointer.restyle |= next != previous;
+        if next != previous {
+            self.pointer.restyle = true;
+            self.pointer.restyle_asked = false;
+        }
         self.pointer.active = next;
     }
 
@@ -801,6 +980,17 @@ impl HtmlDom {
         if *self.pointer.has_author_user_select.borrow() != Some(false) {
             self.pointer.author.borrow_mut().take();
         }
+    }
+
+    /// Whether the page does something with a press on `node` itself: it takes clicks, or has
+    /// a pointer listener of its own.
+    pub(crate) fn takes_press(&self, node: NodeId) -> bool {
+        self.is_click_target(node)
+            || self
+                .state
+                .listeners(node)
+                .iter()
+                .any(|event| kinds_for(event) != 0)
     }
 
     /// The kinds of report `node` takes, 0 when it is not subscribed.

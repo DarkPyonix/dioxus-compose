@@ -165,7 +165,8 @@ fn fr13_1_3_highlighted_code_travels_as_roles_and_differs_between_schemes() {
 #[test]
 fn fr13_1_3_code_roles_leave_the_widget_property_and_modifier_schema_alone() {
     assert_eq!(COLOR_ROLE_SCHEMA.len(), COLOR_ROLE_COUNT);
-    assert_eq!(COLOR_ROLE_COUNT, 45);
+    // 45 with the code roles, and the three stack frame roles a debugger marks lines with.
+    assert_eq!(COLOR_ROLE_COUNT, 48);
     // The code editor's own property for highlighted ranges is not a colour: it carries
     // the ranges the roles are applied to, and arrived with the editor, not with the roles.
     for variant in WIDGET_SCHEMA
