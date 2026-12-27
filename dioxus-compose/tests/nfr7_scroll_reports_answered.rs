@@ -13,6 +13,7 @@ use dioxus_compose::html::HtmlConfig;
 use dioxus_compose::html::prelude::*;
 use dioxus_compose::protocol::{HostEvent, Mutation, PropertyValue, ProtocolError, decode_batch};
 use dioxus_compose::schema::{EventPayload, PropertyKind};
+use dioxus_hooks::use_signal;
 
 const SHEET: &str = "
 html, body { margin: 0; padding: 0; }
