@@ -87,6 +87,7 @@ fn property_of(attribute: &str) -> Option<&'static str> {
         "multiline" => "Multiline",
         "item_count" => "ItemCount",
         "item_key" => "ItemKey",
+        "item_index" => "ItemIndex",
         "type_role" => "TypeRole",
         "font_size" => "FontSize",
         "font_weight" => "FontWeight",
