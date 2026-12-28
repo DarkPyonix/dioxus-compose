@@ -6,6 +6,12 @@
 
 An SVG icon drawn in the CSS `color` is registered once per colour, and the crate kept the last sixteen of one icon. The count was shared by every page on the screen, so a colour animation on one page could remove an icon another page still showed. Each picture now holds its own registration, and the renderer lets go of it when the last page stops drawing it. A font from `@font-face` goes with the last document that uses it as well. (#398)
 
+### Known problem: a held Alt can be reported as let go
+
+When the layout changes under a resting pointer while Alt is held, a code editor's hover event says
+that Alt was let go, so a card shown for the held key can close by itself. Moving the pointer brings
+it back. The fix is in the next version. (DarkPyonix/compose-rust#1419)
+
 ### An editor's undo history can belong to its document
 
 `CodeEditor` takes `document_key`, a name for the document it shows. The undo history and the
