@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Known problem: a held Alt can be reported as let go
+
+When the layout changes under a resting pointer while Alt is held, a code editor's hover event says
+that Alt was let go, so a card shown for the held key can close by itself. Moving the pointer brings
+it back. The fix is in the next version. (DarkPyonix/compose-rust#1419)
+
 ### An editor's undo history can belong to its document
 
 `CodeEditor` takes `document_key`, a name for the document it shows. The undo history and the
