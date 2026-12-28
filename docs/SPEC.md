@@ -90,15 +90,25 @@ Host 상태가 변경되면 변경분만 전송하고, Renderer는 해당 노드
 
 ### FR-8 LazyColumn 윈도잉 (`Done`)
 - Host는 아이템 총 개수와 안정적인 key를 알립니다.
-- Renderer는 보이는 범위를 `RangeRequested`로 요청하고, Host는 **요청받은 구간만 정확히** 생성합니다. Host가 구간을 넓히지 않습니다.
-- **선읽기 버퍼는 Renderer가 소유합니다.** Renderer가 가시 범위에 버퍼를 더한 값을 `start`, `count`로 보냅니다. 스크롤 위치가 Renderer에 있으므로(D5) 얼마나 미리 읽을지 아는 쪽도 Renderer입니다. Host가 따로 버퍼를 더하면 Renderer는 받은 서브트리가 전체 목록의 몇 번째 자리에 놓이는지 알 수 없습니다. `start`가 곧 첫 아이템의 전역 인덱스라는 것이 이 규칙의 핵심입니다.
+- Renderer는 보이는 범위를 `RangeRequested`로 요청하고, Host는 요청받은 구간과, 초점을 가진 아이템 하나만 생성합니다. 그 밖으로 구간을 넓히지 않습니다. 아이템의 순서가 바뀌면 구간의 개수는 그대로 두고 시작만 옮깁니다(아래 '자리 지킴').
+- **선읽기 버퍼는 Renderer가 소유합니다.** Renderer가 가시 범위에 버퍼를 더한 값을 `start`, `count`로 보냅니다. 스크롤 위치가 Renderer에 있으므로(D5) 얼마나 미리 읽을지 아는 쪽도 Renderer입니다. Host가 따로 버퍼를 더하면 Renderer는 받은 서브트리가 전체 목록의 몇 번째 자리에 놓이는지 알 수 없습니다. 아이템의 전역 인덱스는 Host가 아이템마다 `item_index`로 알립니다.
 - 아이템 식별: Host가 아이템마다 `Box` 래퍼 노드를 만들고 `item_key`(문자열)를 실어 보냅니다. Renderer는 그 값을 Compose `LazyColumn`의 key로 씁니다.
-- Renderer는 `item_count`개짜리 실제 Compose `LazyColumn`을 그립니다. 전역 인덱스 `i`는 `i - start`번째 자식으로 그리고, 구간 밖은 빈 자리로 둡니다. 그래서 스크롤 막대와 스크롤 거리가 전체 목록 기준으로 맞습니다.
-- 와이어: `RangeRequested`는 이벤트 태그 7(24바이트, `start: u32`, `count: u32`)입니다. Host는 `item_count`, `item_key`, `on_range_requested` 속성으로 선언합니다.
+- Renderer는 `item_count`개짜리 실제 Compose `LazyColumn`을 그립니다. 각 아이템을 `item_index`의 자리에 그리고, 아이템이 없는 자리는 비워 둡니다. 그래서 스크롤 막대와 스크롤 거리가 전체 목록 기준으로 맞습니다.
+- 와이어: `RangeRequested`는 이벤트 태그 7(32바이트, `start: u32`, `count: u32`, `first_visible: u32`, `focused: u32`)입니다. `first_visible`은 처음 보이는 아이템의 전역 인덱스입니다. `focused`는 키보드 초점이 안에 있는 아이템의 전역 인덱스이고, 없으면 `0xFFFFFFFF`입니다. 네 값은 모두 Renderer가 마지막으로 받은 배치의 순서로 셉니다. Host는 `item_count`, `item_key`, `item_index`(속성 282, 정수), `on_range_requested` 속성으로 선언합니다.
 - **목록은 뷰포트입니다.** Host가 높이를 정해주지 않았다면(`height`, `size`, `fill_max_height`, 그리고 세로로 쌓는 부모 아래의 `weight`) Renderer는 목록에 주어진 높이를 채웁니다. 자기 아이템 높이로 줄어든 목록은 다시 커질 수 없습니다. 요청하는 구간이 지금 높이로 결정되기 때문입니다. `Row` 아래의 `weight`는 너비의 몫이므로 높이를 정하지 않습니다(13.4).
 - **크기가 0인 아이템은 목록의 끝이 아니라 빈 자리입니다.** 보이는 자리는 실제로 자리를 차지하는 것만 셉니다. 화면에 있는 윈도우가 아무것도 그리지 않으면 그 윈도우를 그대로 둡니다. 그러지 않으면 크기 0 아이템이 모두 보이는 것으로 보고되어 컬렉션 전체 크기의 구간을 요청하고, 두 윈도우가 프레임마다 서로를 대체하면서 아무것도 그려지지 않습니다.
+- **자리 지킴 (이슈 compose-rust#1395, [leader 승인] (darkpyonix leader, 2026-12-28, #403)).** key가 있는 아이템이 처음 보이는 아이템 앞에 더해지거나 빠져도, 처음 보이던 아이템과 그 오프셋은 그대로입니다. Host는 마지막으로 보낸 아이템의 key를 기억했다가, 처음 보이던 아이템이 새 순서에서 몇 번째인지 찾아 그만큼 구간을 옮긴 배치를 보냅니다. Renderer는 같은 배치에서 스크롤 위치를 그 자리로 옮기므로 빈 자리가 보이는 프레임이 없습니다. 처음 보이던 아이템이 빠졌으면 보낸 구간에서 그 뒤로 가장 가까운 남은 아이템을, 뒤에 없으면 앞에서 가장 가까운 것을 씁니다. 같은 배치에 그 목록을 옮기는 `ScrollTo`가 있으면 `ScrollTo`를 따릅니다.
+- 처음 보이는 아이템이 0번이면 Host는 구간을 옮기지 않습니다. 그때는 Compose의 규칙 그대로입니다.
+- Host는 같은 자리, `item_count`가 바뀐 만큼 옮긴 자리, 그다음 가까운 자리부터의 순서로 key를 찾습니다. 끝에만 더해지는 목록은 key 하나만 비교합니다.
+- **초점을 가진 아이템 (이슈 compose-rust#1396, [leader 승인] (darkpyonix leader, 2026-12-28, #403)).** 키보드 초점이 안에 있는 아이템은 화면 밖으로 나가도 Host가 계속 생성하고 Renderer가 계속 조합합니다. 입력기가 조합하던 글도 그대로입니다. 초점이 다른 곳으로 옮겨 가거나 아이템이 데이터에서 빠지면 놓습니다. 목록마다 많아야 하나입니다.
 - 수용 기준: 아이템 10,000개 목록에서 생성된 노드 수가 가시 범위와 버퍼에 비례합니다. **(통과: Host 측은 가시 20 + 버퍼 4 요청에 아이템 28개. Renderer 측은 2026-09-22 확인, `fr8_the_visible_range_is_requested_and_only_that_window_exists`와 `fr8_the_request_widens_the_visible_range_by_the_buffer`와 `fr8_the_window_is_drawn_at_the_requested_global_offset`이 창 바깥이 존재하지 않는 것까지 봅니다)**
 - 수용 기준: 화면 높이를 채우는 `Row` 안의 `LazyColumn`은 `weight`만 받은 경우에도 Row가 주는 높이를 채웁니다. 아이템이 모두 크기 0인 목록은 한 윈도우에 정착하고 경계 호출을 되풀이하지 않습니다. **(2026-09-21 통과)**
+- 수용 기준 (compose-rust#1395, compose-rust#1396. 아직 통과를 확인하지 않았습니다):
+  1. 아이템 1,000개의 목록을 추정 높이보다 큰 아이템까지, 그 아이템의 중간 오프셋으로 스크롤하고 앞에 200개를 넣으면, 처음 보이는 key와 오프셋이 앞뒤로 같고 그 사이 어느 프레임에도 빈 자리가 보이지 않습니다. 200개를 다시 빼도 같습니다. `LazyColumn`, `LazyRow`, `LazyGrid` 모두 봅니다. 그리드는 한 줄의 칸 수의 배수로 넣고 뺍니다 (fr8_items_put_before_the_window_keep_the_place).
+  2. 처음 보이는 아이템이 0번인 목록에 앞에 200개를 넣으면 목록은 맨 위에 머물러 새 아이템을 보입니다 (fr8_a_list_at_its_first_item_follows_compose).
+  3. 끝에 아이템을 더하는 목록은 자리를 찾느라 부르는 key 함수가 한 번입니다 (fr8_appending_looks_up_one_key).
+  4. 1,000개 중 3번 아이템의 입력 칸에 초점을 두고 끝까지 스크롤한 뒤 입력하면 그 칸에 글이 들어가고, Host의 핸들러도 그 글을 받습니다. 그동안 생성된 아이템은 구간의 개수에 하나를 더한 것입니다. 초점을 다른 곳으로 옮기면 하나가 줄어듭니다 (fr8_a_focused_item_stays_while_out_of_sight).
+  5. 늘어난 이벤트와 `item_index`가 프로토콜 벡터에서 Rust와 Kotlin 사이를 같은 바이트로 왕복합니다 (fr8_range_records_round_trip_through_the_protocol_vectors).
 
 ### FR-9 스트리밍 텍스트 (`Done`)
 긴 텍스트가 점진적으로 늘어나는 경우를 위해 Text 노드에 `AppendText` 명령을 둡니다(태그 8, 16바이트). 전체 문자열이 아니라 늘어난 꼬리만 보냅니다. Host는 추가분을 모아 프레임당 노드별 1건으로 flush하며, flush 지점은 `render_frame`입니다.
@@ -2297,7 +2307,7 @@ FR-9이 텍스트 하나에 대해 정한 것을 문서 하나로 넓힙니다. 
 #### 53.1 `window` 요소와 속성
 
 - `rsx!`에서 루트의 직접 자식으로만 둘 수 있는 `window` 요소가 있고 `WidgetKind::Window`(태그 45)로 매핑된다. 루트가 아닌 부모 아래에 `window`를 두거나 한 창의 노드를 다른 창으로 옮기는 `Move`는 `ProtocolError::MisplacedWindow`로 거부한다(NFR-7).
-- `window` 요소의 속성은 `title`(`window_title`), `size`(`window_size`, `(f32, f32)` 또는 8바이트), `min_size`(`window_min_size`, `(f32, f32)` 또는 8바이트), `resizable`(`window_resizable`), `chrome`(`window_chrome`), `title_bar`(`window_title_bar`), `icon`(`window_icon`), `position`(`window_position`, `(f32, f32)` 또는 8바이트), `restore_key`(`window_restore_key`), `zoom_level`(`window_zoom_level`, `-8..=8`로 맞춤), `drag_from_pointer`(`DragFromPointer` 또는 12바이트), 그리고 창별 테마를 덮어쓰는 `theme`(`SetWindowTheme` 명령)이다.
+- `window` 요소의 속성은 `title`(`window_title`), `size`(`window_size`, `(f32, f32)` 또는 8바이트), `min_size`(`window_min_size`, `(f32, f32)` 또는 8바이트), `resizable`(`window_resizable`), `chrome`(`window_chrome`), `title_bar`(`window_title_bar`), `title_bar_height`(`window_title_bar_height`, dp. 앱이 자기 바의 높이를 알리며 macOS의 `FullSize` 창에만 쓰이고, Windows와 Linux에서는 무시한다. `[leader 승인] (darkpyonix leader, 2026-12-28, #403)`), `icon`(`window_icon`), `position`(`window_position`, `(f32, f32)` 또는 8바이트), `restore_key`(`window_restore_key`), `zoom_level`(`window_zoom_level`, `-8..=8`로 맞춤), `drag_from_pointer`(`DragFromPointer` 또는 12바이트), 그리고 창별 테마를 덮어쓰는 `theme`(`SetWindowTheme` 명령)이다.
 - 닫기 요청 핸들러(`onclosing` / `onclose_request` / `onwindowclose`, `OnWindowCloseRequested`)는 필수이다. 닫기 요청 핸들러가 없는 `window` 요소는 배치를 실패시켜 만들지 않는다.
 - 그 밖의 창 이벤트 핸들러는 `onfocuschange`(`onwindowfocus`, `Event<bool>`), `onmoved`(`onwindowmoved`, `Event<WindowFrame>`), `onwindowdrag`(`Event<WindowDragEvent>`), `onunavailable`(`onwindowunavailable`, `Event<()>`), `onclosed`(`onwindowclosed`, `Event<()>`), 그리고 루트 요청을 구독하는 `onrequested`(`use_window_requested`, `WindowRequest`)와 `use_application_reopen`이다.
 - 일반 요소와 컨테이너(`Column`, `Row`, `ComposeBox` 등)에는 탭 떼어 내기와 합치기를 위한 `tear_off_key`(`TearOffKey`) 속성과 `onwindowdragover`(`on_window_drag_over`, `Event<WindowDragOver>`) 핸들러가 붙는다.
