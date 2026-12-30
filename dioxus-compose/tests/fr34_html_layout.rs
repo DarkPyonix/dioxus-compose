@@ -13,9 +13,9 @@ use blitz_html::HtmlDocument;
 use blitz_traits::shell::{ColorScheme, Viewport};
 use dioxus_compose::html::prelude::*;
 use dioxus_compose::html::{
-    BaseDocument, BorderLine, DisplayList, HtmlConfig, HtmlDom, InputKind, NodeEntry, Rect, Rgba,
-    TextMeasureRequest, TextMeasurer, TextMetrics, TextWhiteSpace, WidthConstraint, element_by_id,
-    layout_document,
+    BaseDocument, BorderLine, DisplayList, HtmlConfig, HtmlDom, InputKind, NodeEntry, NodeId, Rect,
+    Rgba, TextMeasureRequest, TextMeasurer, TextMetrics, TextWhiteSpace, WidthConstraint,
+    element_by_id, layout_document,
 };
 use dioxus_core::ScopeId;
 
@@ -202,11 +202,11 @@ fn fr34_reference_fixture_decorations_are_resolved_values() {
 
     // Paint order is tree order for boxes in normal flow.
     let ids = ["root", "a", "row", "b", "c", "block", "d"];
-    let wanted: Vec<usize> = ids
+    let wanted: Vec<NodeId> = ids
         .iter()
         .map(|id| element_by_id(&doc, id).unwrap())
         .collect();
-    let order: Vec<usize> = list
+    let order: Vec<NodeId> = list
         .order()
         .into_iter()
         .filter(|node| wanted.contains(node))
@@ -488,7 +488,7 @@ html, body { margin: 0; }
     let high = element_by_id(&doc, "high").unwrap();
     let low = element_by_id(&doc, "low").unwrap();
     let flow = element_by_id(&doc, "flow").unwrap();
-    let order: Vec<usize> = list
+    let order: Vec<NodeId> = list
         .order()
         .into_iter()
         .filter(|node| [high, low, flow].contains(node))
@@ -540,7 +540,7 @@ html, body { margin: 0; }
     // Unscrolled, the bottom of the scroller shows #tall. Scrolled down by 150px, the same
     // point is 245px into the content, past #tall's 200px, so it lands on the scroller.
     assert_eq!(list.hit_test(10.0, 95.0), Some(tall_id));
-    let scrolled = |node: usize| {
+    let scrolled = |node: dioxus_compose::html::NodeId| {
         if node == scroller_id {
             (0.0, 150.0)
         } else {

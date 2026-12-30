@@ -12,7 +12,8 @@
 //!   with a 20 by 20 box inside it, 10px from its corner.
 //! - In the second row the fader is 80 by 80 at (24, 164) and the toggle button, 100 by 32,
 //!   follows it at x = 24 + 80 + 80 = 184. In the third, the spinner is 40 by 40 at (24,
-//!   284) and the pulse 80 by 40 at x = 24 + 40 + 80 = 144. In the fourth, the meter is 100
+//!   284), the pulse 80 by 40 at x = 24 + 40 + 80 = 144, the tilted card 80 by 80 at x = 304
+//!   and the turning card 80 by 80 at x = 464. In the fourth, the meter is 100
 //!   by 24 at (24, 404) and the grow button at x = 24 + 100 + 80 = 204; with the meter at
 //!   300px wide it is at x = 24 + 300 + 80 = 404.
 
@@ -479,6 +480,7 @@ fn fr34_2_motion_reduced_motion_removes_the_transitions_and_the_loops() {
     });
     assert!(entry(&dom, "spinner").animations.is_empty());
     assert!(entry(&dom, "pulse").animations.is_empty());
+    assert!(entry(&dom, "flip").animations.is_empty());
 
     click_centre(&mut dom, "toggle");
     relayout(&mut dom, 1.0);
@@ -490,4 +492,31 @@ fn fr34_2_motion_reduced_motion_removes_the_transitions_and_the_loops() {
     relayout(&mut dom, 2.0);
     assert_close(entry(&dom, "meter").rect.width, 300.0, "at once");
     assert!(!dom.needs_frames());
+}
+
+/// The third row ends with two shapes in 3D: a card tilted back under a perspective, laid
+/// out where the flex row puts it, and a card whose `rotateY` loop the renderer plays as 3D
+/// keyframes, with nothing for the Host to do per frame.
+#[test]
+fn fr34_2_motion_the_3d_loop_is_described_once_and_the_tilt_keeps_its_place() {
+    let (mut dom, requests) = open();
+
+    assert_rect(entry(&dom, "tilt").rect, 304.0, 284.0, 80.0, 80.0, "#tilt");
+    assert_rect(entry(&dom, "flip").rect, 464.0, 284.0, 80.0, 80.0, "#flip");
+
+    let flip = &entry(&dom, "flip").animations;
+    assert_eq!(flip.len(), 1, "{flip:#?}");
+    assert_eq!(flip[0].property, AnimatedProperty::Transform);
+    assert_eq!(flip[0].name.as_deref(), Some("flip"));
+    assert_eq!((flip[0].duration, flip[0].delay), (3.0, 0.0));
+    assert_eq!(flip[0].easing, Easing::Linear);
+    assert_eq!(flip[0].iterations, Iterations::Infinite);
+
+    let asked = requests.borrow().len();
+    assert!(dom.tick(1.5, WIDTH, HEIGHT, 1.0).is_empty());
+    assert_eq!(
+        requests.borrow().len(),
+        asked,
+        "the Host did no work for the frame"
+    );
 }

@@ -286,9 +286,9 @@ fn fr34_todo_delete_removes_its_row() {
     assert_eq!(rows, vec![PlanKey::Node(node(&dom, "todo-1")), third]);
 }
 
-/// A keyed reorder within one parent. blitz-dom 0.2.4 drops a node that is moved to
-/// another place under the same parent unless it is detached first, so this is also the
-/// check that every row survives the move.
+/// A keyed reorder within one parent. blitz-dom 0.2.4 dropped a node that was moved to
+/// another place under the same parent unless it was detached first; 0.3 detaches moved
+/// children before inserting them. This is also the check that every row survives the move.
 #[test]
 fn fr34_todo_move_up_reorders_rows() {
     let mut dom = open();

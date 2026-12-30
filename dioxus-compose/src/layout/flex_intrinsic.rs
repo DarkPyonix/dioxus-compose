@@ -22,7 +22,7 @@
 
 use taffy::{
     AlignItems, AvailableSpace, BoxSizing, Display, FlexDirection, FlexWrap, LayoutInput,
-    LayoutPartialTree, Line, MaybeMath, MaybeResolve, NodeId, Overflow, Position, RequestedAxis,
+    LayoutPartialTree, Line, MaybeMath, MaybeResolve, NodeId, Overflow, RequestedAxis,
     ResolveOrZero, RunMode, Size, SizingMode, TraversePartialTree,
 };
 
@@ -48,7 +48,7 @@ impl MeasuredTree<'_> {
         node: NodeId,
         inputs: LayoutInput,
     ) -> Option<f32> {
-        let style = self.node(node).style.clone();
+        let style = self.style(node).clone();
         if !matches!(
             style.flex_direction,
             FlexDirection::Row | FlexDirection::RowReverse
@@ -87,8 +87,8 @@ impl MeasuredTree<'_> {
                 .maybe_apply_aspect_ratio(style.aspect_ratio)
                 .maybe_add(adjustment)
         };
-        let min_size = resolve(style.min_size);
-        let max_size = resolve(style.max_size);
+        let min_size = resolve(style.min_size.map(taffy::Dimension::from));
+        let max_size = resolve(style.max_size.map(taffy::Dimension::from));
         let clamped_style_size = if inputs.sizing_mode == SizingMode::InherentSize {
             resolve(style.size).maybe_clamp(min_size, max_size)
         } else {
@@ -146,13 +146,13 @@ impl MeasuredTree<'_> {
                 .maybe_sub(margin.top + margin.bottom)
                 .maybe_sub(inset_y),
         };
-        let align_items = style.align_items.unwrap_or(AlignItems::Stretch);
+        let align_items = style.align_items;
 
         let children: Vec<NodeId> = self.child_ids(node).collect();
         let mut items = Vec::with_capacity(children.len());
         for child in children {
-            let child_style = self.node(child).style.clone();
-            if child_style.position == Position::Absolute || child_style.display == Display::None {
+            let child_style = self.style(child).clone();
+            if child_style.position.is_out_of_flow() || child_style.display == Display::None {
                 continue;
             }
             items.push(self.flex_item(
@@ -217,8 +217,8 @@ impl MeasuredTree<'_> {
                 .maybe_add(adjustment)
         };
         let size = resolve(style.size);
-        let min_size = resolve(style.min_size);
-        let max_size = resolve(style.max_size);
+        let min_size = resolve(style.min_size.map(taffy::Dimension::from));
+        let max_size = resolve(style.max_size.map(taffy::Dimension::from));
         let margin = style
             .margin
             .resolve_or_zero(node_inner_size.width, resolve_calc_value);
@@ -250,7 +250,7 @@ impl MeasuredTree<'_> {
             width: None,
             height: size.height,
         };
-        if align_self == AlignItems::Stretch
+        if stretches(align_self)
             && !style.margin.top.is_auto()
             && !style.margin.bottom.is_auto()
             && child_known.height.is_none()
@@ -335,7 +335,7 @@ impl MeasuredTree<'_> {
                     width: None,
                     height: size.height,
                 };
-                if align_self == AlignItems::Stretch && known.height.is_none() {
+                if stretches(align_self) && known.height.is_none() {
                     known.height = cross_space.into_option().maybe_sub(margin_y);
                 }
                 let content = self.measure_width(
@@ -396,10 +396,23 @@ impl MeasuredTree<'_> {
                 sizing_mode,
                 axis: RequestedAxis::Horizontal,
                 run_mode: RunMode::ComputeSize,
+                known_dimensions_are_definite: Size {
+                    width: true,
+                    height: true,
+                },
                 vertical_margins_are_collapsible: Line::FALSE,
             },
         )
         .size
         .width
     }
+}
+
+/// Whether an item aligned with `align` is stretched across the cross axis: `stretch`, or
+/// `normal`, which a flex item treats as `stretch`.
+fn stretches(align: AlignItems) -> bool {
+    matches!(
+        align.keyword,
+        taffy::AlignItemsKeyword::Stretch | taffy::AlignItemsKeyword::Normal
+    )
 }

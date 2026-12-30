@@ -1,35 +1,66 @@
 {
   "schema_version": 1,
-  "measured_at": "2026-10-25",
-  "note": "Measured by the builder agent with `cargo bench -p dioxus-compose-markdown --bench streaming` and CARGO_BUILD_JOBS=2. Values are the lines the bench prints.",
+  "measured_at": "2026-12-26",
+  "note": "Measured by the builder agent with `DXC_BENCH_QUICK=1 cargo bench -p dioxus-compose-markdown --bench streaming --features dioxus-compose/mock-renderer,dioxus-compose/patched-blitz` and CARGO_BUILD_JOBS=2 (300 samples per p99). Values are the lines the bench prints. The work counts are the same in every run; of two runs the slower p99 is kept.",
   "environment": {
     "machine": "Apple M1 (arm64), macOS 26.5.1",
-    "build": "cargo bench (release profile), CARGO_BUILD_JOBS=2",
-    "date": "2026-10-25"
+    "build": "cargo bench (release profile), Rust 1.101.0, CARGO_BUILD_JOBS=2",
+    "date": "2026-12-26"
   },
   "measurements": {
     "markdown_delta_without_prefix": {
-      "p99_ns": 13667,
+      "p99_ns": 16917,
       "spec_p99_ceiling_ns": 1000000
     },
     "markdown_delta_after_100kb": {
-      "p99_ns": 14459,
-      "spec_p99_ceiling_ns": 1000000,
-      "ratio_to_without_prefix": 1.058,
-      "spec_ratio_ceiling": 1.2
+      "p99_ns": 17250,
+      "spec_p99_ceiling_ns": 1000000
+    },
+    "markdown_delta_list_item_300": {
+      "note": "A delta on item 300 of a list (299 settled items).",
+      "p99_ns": 36875,
+      "spec_p99_ceiling_ns": 1000000
+    },
+    "markdown_delta_table_row_500": {
+      "note": "A delta on row 500 of a table (499 settled rows).",
+      "p99_ns": 28292,
+      "spec_p99_ceiling_ns": 1000000
     },
     "markdown_delta_allocations": {
-      "after_50kb": 262,
-      "after_100kb": 225,
+      "without_prefix": 393,
+      "after_50kb": 439,
+      "after_100kb": 402,
       "spec": "after_100kb must not exceed after_50kb"
     },
+    "markdown_delta_allocations_list": {
+      "short": 778,
+      "long": 778,
+      "spec": "long (item 300) must not exceed short (item 2)"
+    },
+    "markdown_delta_allocations_table": {
+      "short": 659,
+      "long": 659,
+      "spec": "long (row 500) must not exceed short (row 2)"
+    },
     "markdown_close_5000_line_code_block_frame": {
-      "frame_ns": 5583,
+      "frame_ns": 10792,
       "spec_ceiling_ns": 1000000
     },
     "binary_size_increase": {
       "note": "Measure a sample built with and without a Markdown in it, per platform.",
       "bytes": null
+    },
+    "markdown_delta_bytes": {
+      "without_prefix": 61321,
+      "after_100kb": 61880,
+      "ratio": 1.009,
+      "list_short": 99381,
+      "list_long": 99381,
+      "list_ratio": 1.0,
+      "table_short": 88297,
+      "table_long": 88297,
+      "table_ratio": 1.0,
+      "spec_ratio_ceiling": 1.2
     }
   },
   "binary_size_increase": {

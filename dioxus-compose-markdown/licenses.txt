@@ -348,3 +348,37 @@ stylo_traits MPL-2.0
 to_shmem MPL-2.0
 to_shmem_derive MPL-2.0
 uluru MPL-2.0
+
+# Added with blitz-dom 0.3.0-beta.7: parley 0.14 and its text stack, stylo 0.25's
+# configuration and casing crates, and the Windows crates the new windows release splits out.
+anyrender MIT OR Apache-2.0
+borsh MIT OR Apache-2.0
+cfg_aliases MIT
+fdeflate MIT OR Apache-2.0
+filtra_types Apache-2.0 OR MIT
+heck MIT OR Apache-2.0
+icu_casemap Unicode-3.0
+icu_casemap_data Unicode-3.0
+image_filters_types MIT OR Apache-2.0
+parlance Apache-2.0 OR MIT
+parley_data Apache-2.0 OR MIT
+parley_emoji MIT
+parley_engine Apache-2.0 OR MIT
+parley_web MIT OR Apache-2.0
+peniko Apache-2.0 OR MIT
+png MIT OR Apache-2.0
+polycool MIT OR Apache-2.0
+raw-window-handle MIT OR Apache-2.0 OR Zlib
+serde_spanned MIT OR Apache-2.0
+strum MIT
+strum_macros MIT
+toml MIT OR Apache-2.0
+toml_datetime MIT OR Apache-2.0
+toml_parser MIT OR Apache-2.0
+toml_writer MIT OR Apache-2.0
+uuid Apache-2.0 OR MIT
+windows-collections MIT OR Apache-2.0
+windows-future MIT OR Apache-2.0
+windows-numerics MIT OR Apache-2.0
+windows-threading MIT OR Apache-2.0
+winnow MIT

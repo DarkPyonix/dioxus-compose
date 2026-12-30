@@ -6,6 +6,8 @@
 //! the seed that reproduces it, and `DXC_FUZZ_SECONDS` runs it for longer than the default.
 
 mod support;
+#[path = "support/work.rs"]
+mod work;
 
 use dioxus_compose_markdown::model::Block;
 use dioxus_compose_markdown::{
@@ -14,6 +16,10 @@ use dioxus_compose_markdown::{
 use std::time::{Duration, Instant};
 use support::Screen;
 use support::apps::{self, quiet};
+use work::{Counting, work_of};
+
+#[global_allocator]
+static GLOBAL: Counting = Counting;
 
 /// A small, fixed, seedable generator. Reproducibility matters more here than quality.
 struct Random(u64);
@@ -217,102 +223,49 @@ fn fr37_ten_thousand_levels_stay_within_the_cap() {
     }
 }
 
-/// Timed runs per input. The minimum of several runs is the least noise-affected estimate of
-/// the cost, because load only ever adds time.
-const SAMPLES: usize = 7;
+/// How long the largest pathological input may take before it counts as a hang. A parser that
+/// is linear in it needs a fraction of a second even in a debug build, and one that is
+/// quadratic anywhere, the parsing library included, needs far longer than this, so load on
+/// the machine moves neither to the other side.
+const HANG: Duration = Duration::from_secs(20);
 
-/// Each measured run should take long enough that scheduler noise is a small share of it.
-const MIN_RUN: Duration = Duration::from_millis(20);
-
-/// Largest input the test parses, in repetitions. Above this the measurement drifts from
-/// the cost of the parser: the nested structure and its buffers stop fitting in cache, and
-/// a release run doubled 640k to 1.28M repetitions at 2.67x with no quadratic work behind
-/// it. The test compares three sizes, n, 2n and 4n, with 4n at most this large.
-const MAX_LARGEST: usize = 320_000;
-
-/// How many times the whole comparison may be measured before the test fails.
-///
-/// Load on the machine only ever adds time, and a spike that lands on the large inputs and
-/// not the small one inflates the ratio with no change in the parser: a saturated CI runner
-/// once measured 2.55 per doubling for a parser that measures about 2 when idle. A parser
-/// that is really quadratic measures about 4 on every attempt, so passing on any one attempt
-/// still catches it, while one lucky quiet attempt is enough for a linear parser.
-const ATTEMPTS: usize = 3;
-
-/// Warms each text up once, then records `SAMPLES` timed runs of every text, taking them in
-/// turn (small, middle, large, small, ...) so a burst of load falls on all sizes alike
-/// rather than on whichever size happened to be measured at the time.
-fn interleaved_samples(texts: &[&str]) -> Vec<Vec<Duration>> {
-    for text in texts {
-        std::hint::black_box(parse(text, DEFAULT_MAX_DEPTH));
-    }
-    let mut samples = vec![Vec::with_capacity(SAMPLES); texts.len()];
-    for _ in 0..SAMPLES {
-        for (text, recorded) in texts.iter().zip(&mut samples) {
-            let started = Instant::now();
-            std::hint::black_box(parse(text, DEFAULT_MAX_DEPTH));
-            recorded.push(started.elapsed());
-        }
-    }
-    samples
-}
-
-fn minimum(samples: &[Duration]) -> Duration {
-    *samples.iter().min().unwrap()
-}
-
-/// Doubling a pathological input at most doubles the time, give or take noise: the
-/// criterion allows two and a half. The test takes the time at n, 2n and 4n and checks each
-/// doubling against the limit by its geometric mean, sqrt(t4n / tn). A linear parser gives
-/// about 2 per doubling and a quadratic one about 4, so the quadratic case fails clearly.
-/// The small input is grown until one run takes long enough to measure, within the cap.
-/// Each size's time is the minimum of several interleaved runs, and the comparison is
-/// repeated up to `ATTEMPTS` times, passing if any attempt is within the limit (see
-/// `ATTEMPTS` for why).
+/// Doubling a pathological input at most doubles the work, give or take the steps buffers grow
+/// in: the criterion allows two and a half. The work is what the parse allocates at n, 2n and
+/// 4n, checked by the geometric mean per doubling, sqrt(w4n / wn). Linear work gives about 2
+/// and quadratic work about 4. Work that allocates nothing shows only as time, which the
+/// `HANG` limit on the largest input catches.
 #[test]
 fn fr37_pathological_nesting_costs_linear_time() {
+    const SMALL: usize = 80_000;
     for unit in [">", "[", "- ", "*", "`", "<"] {
-        let mut count = 20_000;
-        while count * 4 * 2 <= MAX_LARGEST {
-            let small = format!("{}x\n", unit.repeat(count));
-            if minimum(&interleaved_samples(&[&small])[0]) >= MIN_RUN {
-                break;
-            }
-            count *= 2;
-        }
-        let texts = [
-            format!("{}x\n", unit.repeat(count)),
-            format!("{}x\n", unit.repeat(count * 2)),
-            format!("{}x\n", unit.repeat(count * 4)),
-        ];
-        let texts: Vec<&str> = texts.iter().map(String::as_str).collect();
-        let mut failures = Vec::new();
-        for attempt in 1..=ATTEMPTS {
-            let samples = interleaved_samples(&texts);
-            let small = minimum(&samples[0]).as_secs_f64().max(1e-9);
-            let middle = minimum(&samples[1]).as_secs_f64();
-            let large = minimum(&samples[2]).as_secs_f64();
-            let per_doubling = (large / small).sqrt();
-            if per_doubling <= 2.5 {
-                failures.clear();
-                break;
-            }
-            failures.push(format!(
-                "attempt {attempt}: {per_doubling:.2} per doubling (minimums {small:.6}s, \
-                 {middle:.6}s, {large:.6}s)\n  {count}: {:?}\n  {}: {:?}\n  {}: {:?}",
-                samples[0],
-                count * 2,
-                samples[1],
-                count * 4,
-                samples[2]
-            ));
+        let started = Instant::now();
+        let [small, middle, large] = [1, 2, 4].map(|times| {
+            let text = format!("{}x\n", unit.repeat(SMALL * times));
+            work_of(|| {
+                std::hint::black_box(parse(&text, DEFAULT_MAX_DEPTH));
+            })
+        });
+        let took = started.elapsed();
+        for (what, small, middle, large) in [
+            (
+                "allocations",
+                small.allocations,
+                middle.allocations,
+                large.allocations,
+            ),
+            ("bytes", small.bytes, middle.bytes, large.bytes),
+        ] {
+            let per_doubling = (large as f64 / small.max(1) as f64).sqrt();
+            assert!(
+                per_doubling <= 2.5,
+                "{unit:?}: {per_doubling:.2} times the {what} per doubling of {SMALL} repetitions \
+                 ({small}, {middle}, {large})"
+            );
         }
         assert!(
-            failures.is_empty(),
-            "{unit:?}: doubling the input from {count} to {} repetitions took more than 2.5 \
-             times as long per doubling on all {ATTEMPTS} attempts:\n{}",
-            count * 2,
-            failures.join("\n")
+            took < HANG,
+            "{unit:?}: parsing up to {} repetitions took {took:?}",
+            SMALL * 4
         );
     }
 }

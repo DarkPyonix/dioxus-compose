@@ -20,9 +20,9 @@ use std::rc::Rc;
 use dioxus_compose::html::prelude::*;
 use dioxus_compose::html::{
     AnimatedProperty, AnimatedValue, Animation, DisplayList, Easing, FillMode, HtmlConfig, HtmlDom,
-    Iterations, LiteralColours, ModifierSlot, NodeEntry, NodeId, PlanChange, PlanKey, PlanModifier,
-    PlayDirection, Rgba, StepPosition, TextMeasureRequest, TextMeasurer, TextMetrics,
-    TransformFunction, TransitionStart, WidthConstraint, diff,
+    Iterations, LiteralColours, Matrix3D, ModifierSlot, NodeEntry, NodeId, PlanChange, PlanKey,
+    PlanModifier, PlayDirection, Rgba, StepPosition, TextMeasureRequest, TextMeasurer, TextMetrics,
+    TransformFunction, TransformFunction3D, TransitionStart, WidthConstraint, diff,
 };
 use dioxus_core::ScopeId;
 
@@ -563,4 +563,237 @@ fn fr34_2_a_width_transition_is_ticked_by_the_host_and_sends_only_what_moved() {
     let idle = dom.tick(101.0, 800.0, 600.0, 1.0);
     assert!(idle.is_empty());
     assert_eq!(questions.get(), asked, "and the Host is idle again");
+}
+
+const THROUGH_3D_CSS: &str = r#"
+html, body { margin: 0; padding: 0; }
+#flip { width: 100px; height: 50px; transition: transform 1s linear; }
+#flip.on { transform: rotateY(180deg); }
+@keyframes tumble { from { transform: rotateX(0deg); } to { transform: rotateX(360deg); } }
+#tumbler { width: 40px; height: 40px; animation: tumble 2s linear infinite; }
+"#;
+
+fn through_3d() -> Element {
+    rsx! {
+        div { id: "flip", class: class_of("flip") }
+        div { id: "tumbler" }
+    }
+}
+
+/// A motion of `transform` that passes through a 3D transform is described for the
+/// renderer as 3D transforms, and nothing is named as skipped. What goes on the wire (the
+/// matrices, the cut of a long turn) is `fr34_2_motion_send.rs`.
+///
+/// - `#tumbler` runs `tumble`, from `rotateX(0deg)` to `rotateX(360deg)`. Its one
+///   animation of `transform` has only 3D keyframes, the first a turn of nothing about x,
+///   and the box rests on a 3D transform, the identity.
+/// - `#flip` declares `transition: transform 1s linear` and the `on` class turns it over
+///   with `rotateY(180deg)`: one transition between two 3D transforms, from the identity
+///   (no transform) to a turn of 180 degrees about y.
+/// - Taking the class off again at 3s goes back to no transform. The box still carries a
+///   3D transform, the identity, because it still declares the transition and the renderer
+///   plays the way back on that.
+#[test]
+fn fr34_2_a_motion_through_a_3d_transform_is_described_as_3d_transforms() {
+    let (mut dom, _) = open(through_3d, THROUGH_3D_CSS, false);
+    let first = dom.display_list().unwrap().clone();
+    let tumbler = entry(&dom, &first, "tumbler");
+    assert_eq!(tumbler.animations.len(), 1, "{:#?}", tumbler.animations);
+    let tumble = &tumbler.animations[0];
+    assert_eq!(tumble.property, AnimatedProperty::Transform);
+    assert_eq!(tumble.name.as_deref(), Some("tumble"));
+    let turns: Vec<(f32, f32, f32, f32)> = tumble
+        .keyframes
+        .iter()
+        .map(|keyframe| match &keyframe.value {
+            AnimatedValue::Transform3D(transform) => match transform.functions[..] {
+                [TransformFunction3D::Rotate(x, y, z, radians)] => (x, y, z, radians),
+                ref other => panic!("one rotate3d(), not {other:?}"),
+            },
+            other => panic!("a 3D keyframe, not {other:?}"),
+        })
+        .collect();
+    assert_eq!(turns.len(), 2, "{turns:?}");
+    assert_eq!((turns[0].0, turns[0].1, turns[0].2), (1.0, 0.0, 0.0));
+    assert!(close(turns[0].3, 0.0), "{turns:?}");
+    assert_eq!((turns[1].0, turns[1].1, turns[1].2), (1.0, 0.0, 0.0));
+    assert!(close(turns[1].3, std::f32::consts::TAU), "{turns:?}");
+    let resting = tumbler
+        .transform_3d
+        .as_ref()
+        .expect("#tumbler rests on a 3D transform");
+    assert!(tumbler.transform.is_none());
+    assert!(
+        resting
+            .matrix
+            .0
+            .iter()
+            .zip(Matrix3D::IDENTITY.0)
+            .all(|(a, b)| close(*a, b)),
+        "{resting:?}"
+    );
+    assert!(
+        first.skipped_transforms.is_empty(),
+        "{:#?}",
+        first.skipped_transforms
+    );
+
+    set("flip", true);
+    let list = relayout(&mut dom, 1.0);
+    let flip = entry(&dom, &list, "flip");
+    assert!(
+        flip.transform.is_none() && flip.transform_3d.is_some(),
+        "{flip:#?}"
+    );
+    let over = transition(&dom, &list, "flip", AnimatedProperty::Transform);
+    match (over.start(), over.end()) {
+        (AnimatedValue::Transform3D(from), AnimatedValue::Transform3D(to)) => {
+            assert!(from.functions.is_empty(), "{from:?}");
+            assert!(
+                matches!(
+                    to.functions[..],
+                    [TransformFunction3D::Rotate(0.0, 1.0, 0.0, radians)]
+                        if close(radians, std::f32::consts::PI)
+                ),
+                "{to:?}"
+            );
+            assert_eq!(to.origin, (50.0, 25.0));
+        }
+        other => panic!("two 3D ends, not {other:?}"),
+    }
+    assert!(
+        list.skipped_transforms.is_empty(),
+        "{:#?}",
+        list.skipped_transforms
+    );
+
+    set("flip", false);
+    let back = relayout(&mut dom, 3.0);
+    let flip = entry(&dom, &back, "flip");
+    let flat = flip
+        .transform_3d
+        .as_ref()
+        .expect("#flip still declares the transition, so it keeps a 3D transform");
+    assert!(flip.transform.is_none());
+    assert!(flat.functions.is_empty(), "{flat:?}");
+    let home = transition(&dom, &back, "flip", AnimatedProperty::Transform);
+    assert!(
+        matches!(home.end(), AnimatedValue::Transform3D(ref to) if to.functions.is_empty()),
+        "{home:#?}"
+    );
+    assert!(back.skipped_transforms.is_empty());
+}
+
+const COLOR_CSS: &str = r#"
+html, body { margin: 0; padding: 0; }
+#ink { width: 100px; height: 30px; color: rgb(255, 0, 0); transition: color 0.5s linear; }
+#ink.on { color: rgb(0, 0, 255); }
+@keyframes glow {
+    from { color: rgb(255, 0, 0); }
+    50% { color: rgb(0, 255, 0); }
+    to { color: rgb(0, 0, 255); }
+}
+#glow { width: 100px; height: 30px; animation: glow 1s ease-in-out infinite; }
+"#;
+
+fn color_motion() -> Element {
+    rsx! {
+        div { id: "ink", class: class_of("ink"), "Hello" }
+        div { id: "glow", "Pulse" }
+    }
+}
+
+/// `color` transitions and `@keyframes` animations are described for the renderer to play
+/// with zero Host work per frame, just like `opacity`, `transform` and `background-color`.
+#[test]
+fn fr34_2_color_transition_and_keyframes_run_on_the_renderer_with_no_host_work() {
+    let (mut dom, questions) = open(color_motion, COLOR_CSS, false);
+    let first = dom.display_list().unwrap().clone();
+    assert_eq!(entry(&dom, &first, "ink").color, Rgba::new(255, 0, 0, 255));
+    assert!(first.transitions.is_empty());
+
+    let glow = entry(&dom, &first, "glow");
+    assert_eq!(glow.color, Rgba::new(255, 0, 0, 255));
+    assert_eq!(glow.animations.len(), 1, "{:#?}", glow.animations);
+    let anim = &glow.animations[0];
+    assert_eq!(anim.property, AnimatedProperty::Color);
+    assert_eq!(anim.name.as_deref(), Some("glow"));
+    assert_eq!(anim.duration, 1.0);
+    assert_eq!(anim.easing, Easing::EaseInOut);
+    assert_eq!(anim.iterations, Iterations::Infinite);
+    assert_eq!(
+        anim.keyframes
+            .iter()
+            .map(|k| (k.offset, k.value.clone()))
+            .collect::<Vec<_>>(),
+        [
+            (0.0, AnimatedValue::Colour(Rgba::new(255, 0, 0, 255))),
+            (0.5, AnimatedValue::Colour(Rgba::new(0, 255, 0, 255))),
+            (1.0, AnimatedValue::Colour(Rgba::new(0, 0, 255, 255))),
+        ]
+    );
+    assert!(
+        !dom.needs_frames(),
+        "color animations play on the renderer, not on the Host"
+    );
+
+    set("ink", true);
+    let list = relayout(&mut dom, 1.0);
+    assert_eq!(entry(&dom, &list, "ink").color, Rgba::new(0, 0, 255, 255));
+    let trans = transition(&dom, &list, "ink", AnimatedProperty::Color);
+    assert_eq!(
+        trans.start(),
+        AnimatedValue::Colour(Rgba::new(255, 0, 0, 255))
+    );
+    assert_eq!(
+        trans.end(),
+        AnimatedValue::Colour(Rgba::new(0, 0, 255, 255))
+    );
+    assert_eq!((trans.duration, trans.delay), (0.5, 0.0));
+    assert_eq!(trans.easing, Easing::Linear);
+    assert!(!dom.needs_frames());
+
+    let asked = questions.get();
+    let ticked = dom.tick(1.25, 800.0, 600.0, 1.0);
+    assert!(ticked.is_empty(), "{ticked:#?}");
+    assert_eq!(questions.get(), asked, "ticking does no layout work");
+}
+
+/// Changing `reduced_motion` at runtime rewrites the author stylesheets and restyles the
+/// document so `@media (prefers-reduced-motion: ...)` follows the new setting.
+#[test]
+fn fr34_2_set_reduced_motion_updates_media_rules_at_runtime() {
+    let (mut dom, _) = open(reduced, REDUCED_CSS, false);
+    assert!(!dom.reduced_motion());
+    assert_eq!(
+        entry(&dom, dom.display_list().unwrap(), "spinner")
+            .animations
+            .len(),
+        1
+    );
+
+    assert!(dom.set_reduced_motion(true));
+    assert!(!dom.set_reduced_motion(true));
+    assert!(dom.reduced_motion());
+    set("fader", true);
+    let list = relayout(&mut dom, 1.0);
+    assert!(
+        entry(&dom, &list, "spinner").animations.is_empty(),
+        "reduce turns off the no-preference loop"
+    );
+    assert!(
+        list.transitions.is_empty(),
+        "reduce turns off the transition: {:#?}",
+        list.transitions
+    );
+    assert_eq!(entry(&dom, &list, "fader").opacity, 0.25);
+
+    assert!(dom.set_reduced_motion(false));
+    assert!(!dom.reduced_motion());
+    let list = relayout(&mut dom, 2.0);
+    assert_eq!(
+        entry(&dom, &list, "spinner").animations.len(),
+        1,
+        "no-preference restores the loop"
+    );
 }

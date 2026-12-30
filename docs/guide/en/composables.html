@@ -999,11 +999,12 @@
 
     <p>
       <code>DrawListBuilder</code> has <code>line</code>, <code>rect</code>,
-      <code>round_rect</code>, <code>circle</code>, <code>arc</code>, <code>polyline_ref</code> and
-      <code>text_at</code>. Check the signatures in
+      <code>round_rect</code>, <code>circle</code>, <code>arc</code>, <code>fill_path</code>,
+      <code>stroke_path</code> and <code>text_at</code>. Check the signatures in
       <code>dioxus-compose/src/drawing.rs</code> before writing a long list: the arguments are
-      positional, and filled-versus-stroked is the trailing stroke width rather than a separate
-      flag or a second method.
+      positional, and for a shape filled-versus-stroked is the trailing stroke width rather than
+      a separate flag or a second method. A <code>Path</code> is the exception, with one method
+      to fill it and one to stroke it.
     </p>
 
     <h2 id="window">Window size</h2>

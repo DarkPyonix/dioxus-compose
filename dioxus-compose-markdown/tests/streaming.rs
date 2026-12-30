@@ -2,13 +2,20 @@
 //! only the block the piece landed in.
 
 mod support;
+#[path = "support/work.rs"]
+mod work;
 
 use dioxus_compose::WidgetKind;
-use dioxus_compose::prelude::ReadableExt;
+use dioxus_compose::prelude::{ReadableExt, WritableExt};
 use dioxus_compose::protocol::Mutation;
 use dioxus_compose_markdown::{MarkdownOptions, MarkdownStream, parse};
+use std::collections::HashSet;
 use support::apps::{self, quiet};
 use support::{Screen, corpus, one_shot_dump};
+use work::{Counting, Work, usual_work};
+
+#[global_allocator]
+static GLOBAL: Counting = Counting;
 
 /// Streams `pieces` into a fresh screen, one frame per piece, and finishes.
 fn streamed_dump(pieces: &[&str], options: MarkdownOptions) -> String {
@@ -308,4 +315,182 @@ fn fr37_new_blocks_never_disturb_the_ones_above() {
         .find(|node| node.widget == WidgetKind::Text)
         .len();
     assert_eq!(texts, 42);
+}
+
+/// Finished list items and finished table rows freeze while their container is still
+/// growing: deltas to the last item or row touch only that item or row, and streaming cost
+/// on a 300-item list stays bounded relative to a short list.
+#[test]
+fn fr37_c6_finished_list_items_and_table_rows_freeze_on_300_items() {
+    // 1. 300-item list: items 0..299 freeze before the list ends.
+    let mut list_prefix = String::new();
+    for i in 0..299 {
+        list_prefix.push_str(&format!("- item {i}\n"));
+    }
+    let list_open = "- item 299 growing";
+    apps::reset("", quiet());
+    let mut screen = Screen::new(apps::streamed);
+    apps::push(&list_prefix);
+    screen.frame();
+    apps::push(list_open);
+    screen.frame();
+
+    let frozen_item_nodes: HashSet<u32> = (0..299)
+        .map(|i| text_node(&screen, &format!("item {i}")))
+        .collect();
+    let open_item_node = text_node(&screen, "item 299 growing");
+
+    for delta in [" more", " words", " here"] {
+        apps::push(delta);
+        let mutations = screen.frame_with(|_, mutations| format!("{mutations:?}"));
+        let expected = format!(
+            "{:?}",
+            vec![Mutation::AppendText {
+                node_id: open_item_node,
+                text: delta,
+            }]
+        );
+        assert_eq!(
+            mutations, expected,
+            "delta {delta:?} on item 299 should emit only one AppendText"
+        );
+    }
+
+    apps::finish();
+    let touched_on_finish = screen.frame_with(|_, mutations| {
+        mutations
+            .iter()
+            .filter(|mutation| match mutation {
+                Mutation::SetProp { node_id, .. }
+                | Mutation::AppendText { node_id, .. }
+                | Mutation::SetText { node_id, .. }
+                | Mutation::SetModifier { node_id, .. }
+                | Mutation::Remove { node_id }
+                | Mutation::Move { node_id, .. } => frozen_item_nodes.contains(node_id),
+                _ => false,
+            })
+            .count()
+    });
+    assert_eq!(
+        touched_on_finish, 0,
+        "finishing the 300-item list touched frozen list items"
+    );
+    let full_list = format!("{list_prefix}{list_open} more words here");
+    assert_eq!(screen.tree.dump(), one_shot_dump(&full_list, quiet()));
+
+    // 2. 300-row table: header and rows 0..299 freeze before the table ends.
+    let mut table_prefix = String::from("| Key | Value |\n|---|---|\n");
+    for i in 0..299 {
+        table_prefix.push_str(&format!("| row {i} | val {i} |\n"));
+    }
+    let table_open = "| row 299 | growing";
+    apps::reset("", quiet());
+    let mut table_screen = Screen::new(apps::streamed);
+    apps::push(&table_prefix);
+    table_screen.frame();
+    apps::push(table_open);
+    table_screen.frame();
+
+    let mut frozen_table_nodes: HashSet<u32> = HashSet::new();
+    frozen_table_nodes.insert(text_node(&table_screen, "Key"));
+    frozen_table_nodes.insert(text_node(&table_screen, "Value"));
+    for i in 0..299 {
+        frozen_table_nodes.insert(text_node(&table_screen, &format!("row {i}")));
+        frozen_table_nodes.insert(text_node(&table_screen, &format!("val {i}")));
+    }
+    let open_cell_node = text_node(&table_screen, "growing");
+
+    for delta in [" more", " text"] {
+        apps::push(delta);
+        let mutations = table_screen.frame_with(|_, mutations| format!("{mutations:?}"));
+        let expected = format!(
+            "{:?}",
+            vec![Mutation::AppendText {
+                node_id: open_cell_node,
+                text: delta,
+            }]
+        );
+        assert_eq!(
+            mutations, expected,
+            "delta {delta:?} on row 299 should emit only one AppendText"
+        );
+    }
+
+    apps::finish();
+    let touched_table_finish = table_screen.frame_with(|_, mutations| {
+        mutations
+            .iter()
+            .filter(|mutation| match mutation {
+                Mutation::SetProp { node_id, .. }
+                | Mutation::AppendText { node_id, .. }
+                | Mutation::SetText { node_id, .. }
+                | Mutation::SetModifier { node_id, .. }
+                | Mutation::Remove { node_id }
+                | Mutation::Move { node_id, .. } => frozen_table_nodes.contains(node_id),
+                _ => false,
+            })
+            .count()
+    });
+    assert_eq!(
+        touched_table_finish, 0,
+        "finishing the 300-row table touched frozen table rows"
+    );
+    let full_table = format!("{table_prefix}{table_open} more text");
+    assert_eq!(
+        table_screen.tree.dump(),
+        one_shot_dump(&full_table, quiet())
+    );
+
+    // 3. Cost: a delta on item 300 of a list, or on row 300 of a table, costs the Host
+    //    (parse, diff, encode) at most 1.2 times the allocated bytes, and no more
+    //    allocations, than the same delta at the start of a short one. Counted, not timed, so
+    //    load on the machine cannot move it. Only the Host's work is counted: the test's own
+    //    copy of the widget tree is not updated inside the counted loop.
+    let open_body = format!("- {}", "word ".repeat(200));
+    let open_row = format!("| row x | {} |", "word ".repeat(200));
+    let open_row = &open_row[..open_row.len() - 2];
+    let short_table = "| Key | Value |\n|---|---|\n| row 0 | val 0 |\n";
+
+    assert_delta_cost_bounded("list item 300", "- item 0\n", &list_prefix, &open_body);
+    assert_delta_cost_bounded("table row 300", short_table, &table_prefix, open_row);
+}
+
+/// How many more bytes a delta may allocate with a long frozen prefix in the same list or
+/// table than with a short one.
+const PREFIX_RATIO_CEILING: f64 = 1.2;
+
+/// Streams `prefix` and then `open` into a fresh screen, both as the short and the long
+/// variant, and checks that appending to the open item or row costs the Host at most
+/// [`PREFIX_RATIO_CEILING`] times the bytes, and no more allocations, with the long prefix
+/// than with the short one.
+#[track_caller]
+fn assert_delta_cost_bounded(what: &str, short_prefix: &str, long_prefix: &str, open: &str) {
+    let cost = |prefix: &str| -> Work {
+        apps::reset("", quiet());
+        let mut screen = Screen::new(apps::streamed);
+        let mut stream = apps::stream();
+        stream.write().push_delta(prefix);
+        screen.frame();
+        stream.write().push_delta(open);
+        screen.frame();
+        for _ in 0..10 {
+            stream.write().push_delta("a ");
+            screen.frame();
+        }
+        usual_work(200, || {
+            stream.write().push_delta("a ");
+            let batch = screen
+                .host
+                .render_frame(0)
+                .expect("a frame failed to encode");
+            std::hint::black_box(batch.len());
+        })
+    };
+    let (short, long) = (cost(short_prefix), cost(long_prefix));
+    assert!(
+        long.allocations <= short.allocations
+            && long.bytes as f64 <= short.bytes as f64 * PREFIX_RATIO_CEILING,
+        "a delta on {what} costs {long:?} and one at the start of a short one {short:?}; the \
+         frozen part is being looked at again"
+    );
 }

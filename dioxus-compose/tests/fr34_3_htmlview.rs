@@ -72,10 +72,10 @@ fn required_widths(mutations: &[Mutation<'_>]) -> Vec<f32> {
 }
 
 fn measure(host: &mut Host, node_id: u32, width_dp: f32) -> Vec<f32> {
-    let event = HostEvent {
+    let event = HostEvent::new(
         node_id,
-        handler_id: 0,
-        payload: EventPayload::WindowSizeChanged {
+        0,
+        EventPayload::WindowSizeChanged {
             width_dp,
             height_dp: 200.0,
             class: WindowSizeClass::from_width_dp(width_dp),
@@ -83,8 +83,9 @@ fn measure(host: &mut Host, node_id: u32, width_dp: f32) -> Vec<f32> {
             safe_area_leading: 0.0,
             safe_area_top: 0.0,
             safe_area_trailing: 0.0,
+            safe_area_bottom: 0.0,
         },
-    };
+    );
     let (batch, _) = host.dispatch(event).unwrap();
     required_widths(&decode_batch(batch).unwrap())
 }
@@ -201,10 +202,10 @@ fn fr34_3_island_scroll_gets_a_size_not_a_fill() {
     // Copied out now: the next dispatch borrows the host and the batch cannot outlive that.
     let mut modifiers = modifiers_of(&first, scroll);
     let (batch, _) = host
-        .dispatch(HostEvent {
-            node_id: node,
-            handler_id: 0,
-            payload: EventPayload::WindowSizeChanged {
+        .dispatch(HostEvent::new(
+            node,
+            0,
+            EventPayload::WindowSizeChanged {
                 width_dp: 420.0,
                 height_dp: 200.0,
                 class: WindowSizeClass::from_width_dp(420.0),
@@ -212,8 +213,9 @@ fn fr34_3_island_scroll_gets_a_size_not_a_fill() {
                 safe_area_leading: 0.0,
                 safe_area_top: 0.0,
                 safe_area_trailing: 0.0,
+                safe_area_bottom: 0.0,
             },
-        })
+        ))
         .unwrap();
     modifiers.extend(modifiers_of(&decode_batch(batch).unwrap(), scroll));
     assert!(
@@ -228,5 +230,40 @@ fn fr34_3_island_scroll_gets_a_size_not_a_fill() {
             .any(|modifier| matches!(modifier, Modifier::FillMaxWidth | Modifier::FillMaxHeight)),
         "the scroll only fills, which an unbounded box cannot satisfy: {modifiers:?}",
     );
+    reset_window_size();
+}
+
+/// The box asks the renderer for every width it is laid out at, not only a change of size
+/// class: a window going from 1280dp to 900dp and back stays Expanded, and the page has to
+/// be laid out at each width all the same.
+#[test]
+fn fr34_3_htmlview_asks_for_every_width_not_only_its_class() {
+    reset_window_size();
+    let mut host = Host::new(screen);
+    let first = decode_batch(host.rebuild().unwrap()).unwrap();
+    let asked: Vec<bool> = first
+        .iter()
+        .filter_map(|mutation| match mutation {
+            Mutation::SetModifier {
+                modifier: Modifier::ObserveSize { every_dp, .. },
+                ..
+            } => Some(*every_dp),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        asked,
+        [true],
+        "the HtmlView's box asks for a report at every dp change"
+    );
+
+    let node = observed_node(&first);
+    assert!(measure(&mut host, node, 1280.0).contains(&1280.0));
+    let widths = measure(&mut host, node, 900.0);
+    assert!(
+        widths.contains(&900.0),
+        "the page was not laid out again within the Expanded class: {widths:?}",
+    );
+    assert!(measure(&mut host, node, 1280.0).contains(&1280.0));
     reset_window_size();
 }

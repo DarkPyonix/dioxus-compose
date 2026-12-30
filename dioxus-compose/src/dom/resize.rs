@@ -72,7 +72,7 @@ impl ResizeObservers {
                 continue;
             };
             observed += 1;
-            let layout = &data.final_layout;
+            let layout = data.final_layout();
             let border = (layout.size.width, layout.size.height);
             let content = (
                 (border.0

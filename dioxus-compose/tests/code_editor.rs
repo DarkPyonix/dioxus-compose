@@ -3,7 +3,7 @@
 
 use std::cell::RefCell;
 
-use dioxus_compose::code::{SYNTAX_SPAN_LEN, SelectionChange};
+use dioxus_compose::code::SYNTAX_SPAN_LEN;
 use dioxus_compose::prelude::*;
 use dioxus_compose::protocol::{HostEvent, Mutation, PropertyValue, decode_batch, encode_event};
 use dioxus_compose::schema::RevealAlign;
@@ -50,6 +50,7 @@ enum Record {
         node_id: u32,
         offset_px: f64,
     },
+    Focus(u32),
     Other,
 }
 
@@ -150,6 +151,7 @@ fn records(batch: &[u8]) -> Vec<Record> {
             Mutation::SetScrollOffset { node_id, offset_px } => {
                 Record::SetScrollOffset { node_id, offset_px }
             }
+            Mutation::RequestFocus { node_id } => Record::Focus(node_id),
             _ => Record::Other,
         })
         .collect()
@@ -194,15 +196,7 @@ fn send_for_result(
     payload: EventPayload<'_>,
 ) -> (Vec<Record>, i64) {
     let mut wire = Vec::new();
-    encode_event(
-        &HostEvent {
-            node_id: node,
-            handler_id: handler,
-            payload,
-        },
-        &mut wire,
-    )
-    .unwrap();
+    encode_event(&HostEvent::new(node, handler, payload), &mut wire).unwrap();
     let (batch, result) = host.dispatch_event(&wire).unwrap();
     (records(batch), result)
 }
@@ -346,6 +340,9 @@ fn fr38_each_code_event_reaches_its_handler() {
             line: 0,
             column: 4,
             phase: HoverPhase::Rest,
+            modifiers: 2,
+            x_dp: 120.0,
+            y_dp: 48.5,
         },
     );
     send(
@@ -357,6 +354,9 @@ fn fr38_each_code_event_reaches_its_handler() {
             line: 0,
             column: 9,
             phase: HoverPhase::Leave,
+            modifiers: 0,
+            x_dp: 300.0,
+            y_dp: 52.0,
         },
     );
     HOVERS.with_borrow(|seen| {
@@ -367,11 +367,15 @@ fn fr38_each_code_event_reaches_its_handler() {
                     decoration: Some(42),
                     position: Position::new(0, 4),
                     phase: HoverPhase::Rest,
+                    modifiers: dioxus_compose::Modifiers::from_bits(2),
+                    pointer: (120.0, 48.5),
                 },
                 CodeHover {
                     decoration: None,
                     position: Position::new(0, 9),
                     phase: HoverPhase::Leave,
+                    modifiers: dioxus_compose::Modifiers::from_bits(0),
+                    pointer: (300.0, 52.0),
                 },
             ]
         );
@@ -519,6 +523,61 @@ fn fr38_code_lens_and_ghost_text_travel_in_the_decoration_list() {
     assert_eq!(list[2].id, 9);
 }
 
+fn tabs_app() -> Element {
+    let mut shown = use_signal(|| 0);
+    // Two empty files, so only the name tells them apart, and then one with no name.
+    let document_key = match shown() {
+        0 => Some("mac:/work:a.rs".to_string()),
+        1 => Some("mac:/work:b.rs".to_string()),
+        _ => None,
+    };
+    rsx! {
+        Column {
+            CodeEditor { text: "", document_key }
+            Button { text: "Next", on_click: move |_| shown += 1 }
+        }
+    }
+}
+
+/// The name of the document goes out when the editor is made and each time it changes, also
+/// between two documents with the same text. Taking it away goes out too, or the next document
+/// would be taken for the last one.
+#[test]
+fn fr38_a_document_key_follows_the_document_the_editor_shows() {
+    let mut host = Host::new(tabs_app);
+    let batch = records(host.rebuild().unwrap());
+    let editor = node_of(&batch, WidgetKind::CodeEditor);
+    assert_eq!(
+        prop_of(&batch, editor, PropertyKind::DocumentKey),
+        Some(Value::Text("mac:/work:a.rs".into()))
+    );
+    assert_eq!(
+        prop_of(
+            &button_named(&batch, &mut host, 0),
+            editor,
+            PropertyKind::DocumentKey
+        ),
+        Some(Value::Text("mac:/work:b.rs".into()))
+    );
+    assert_eq!(
+        prop_of(
+            &button_named(&batch, &mut host, 0),
+            editor,
+            PropertyKind::DocumentKey
+        ),
+        Some(Value::None)
+    );
+}
+
+/// An editor whose document has no name says nothing about one.
+#[test]
+fn fr38_an_editor_without_a_document_key_sends_none() {
+    let mut host = Host::new(editor_app);
+    let batch = records(host.rebuild().unwrap());
+    let editor = node_of(&batch, WidgetKind::CodeEditor);
+    assert_eq!(prop_of(&batch, editor, PropertyKind::DocumentKey), None);
+}
+
 fn detached_app() -> Element {
     let handle = use_code_editor();
     rsx! {
@@ -643,6 +702,55 @@ fn fr38_select_reveal_and_fold_asked_of_a_handle_go_out_to_its_editor() {
     );
 }
 
+fn focusing_app() -> Element {
+    let handle = use_code_editor();
+    let mut open = use_signal(|| false);
+    rsx! {
+        Column {
+            Button {
+                text: "Open",
+                on_click: move |_| {
+                    open.set(true);
+                    handle.focus();
+                    handle.focus();
+                },
+            }
+            if open() {
+                CodeEditor { text: "let a = 1;\n", handle }
+            }
+        }
+    }
+}
+
+fn focused(records: &[Record]) -> Vec<u32> {
+    records
+        .iter()
+        .filter_map(|record| match record {
+            Record::Focus(node_id) => Some(*node_id),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A focus asked of a handle goes out once with the batch of the call that asked, after the
+/// editor that the same call made, and again when it is asked again.
+#[test]
+fn fr38_a_focus_asked_of_a_handle_goes_out_once_to_its_editor() {
+    let mut host = Host::new(focusing_app);
+    let batch = records(host.rebuild().unwrap());
+    let opened = button_named(&batch, &mut host, 0);
+    let editor = node_of(&opened, WidgetKind::CodeEditor);
+    assert_eq!(focused(&opened), [editor]);
+    let created = opened
+        .iter()
+        .position(|r| *r == Record::Create(editor, WidgetKind::CodeEditor));
+    let asked = opened.iter().position(|r| *r == Record::Focus(editor));
+    assert!(created < asked, "{opened:?}");
+
+    let again = button_named(&batch, &mut host, 0);
+    assert_eq!(focused(&again), [editor]);
+}
+
 fn unattached_app() -> Element {
     // A handle no editor carries.
     let handle = CodeEditorHandle::new();
@@ -654,6 +762,7 @@ fn unattached_app() -> Element {
                     handle.select(0, Position::new(0, 0), Position::new(0, 1));
                     handle.reveal(0, CodeRange::of(0, 0, 0, 1), RevealAlign::Nearest);
                     handle.fold(0, true);
+                    handle.focus();
                 },
             }
         }
@@ -670,7 +779,10 @@ fn fr38_requests_of_a_handle_no_editor_carries_are_dropped() {
     assert!(
         !after.iter().any(|r| matches!(
             r,
-            Record::SetSelection { .. } | Record::RevealRange { .. } | Record::SetFolded { .. }
+            Record::SetSelection { .. }
+                | Record::RevealRange { .. }
+                | Record::SetFolded { .. }
+                | Record::Focus(_)
         )),
         "{after:?}"
     );
@@ -758,6 +870,53 @@ fn fr38_an_editor_that_names_none_of_its_look_sends_none_of_it() {
             prop_of(&batch, editor, property),
             None,
             "{property:?} was sent by an editor that did not name it"
+        );
+    }
+}
+
+/// The OpenType features an editor names go out as `FontFeatureSettings`, in the same
+/// 8-byte records `Text` sends, so `liga` 0 and `calt` 0 reach the Renderer as written.
+#[test]
+fn fr38_code_editor_font_feature_settings_reach_the_wire() {
+    fn unligated() -> Element {
+        rsx! {
+            CodeEditor {
+                text: "a -> b",
+                font_feature_settings: [(b"liga", 0), (b"calt", 0)],
+            }
+        }
+    }
+    let mut host = Host::new(unligated);
+    let batch = records(host.rebuild().unwrap());
+    let editor = node_of(&batch, WidgetKind::CodeEditor);
+    assert_eq!(
+        prop_of(&batch, editor, PropertyKind::FontFeatureSettings),
+        Some(Value::Bytes(b"liga\0\0\0\0calt\0\0\0\0".to_vec()))
+    );
+}
+
+/// An editor that names no features, or an empty list of them, sends no
+/// `FontFeatureSettings`, so the design system's features stand.
+#[test]
+fn fr38_code_editor_empty_font_features_send_nothing() {
+    fn unnamed() -> Element {
+        rsx! {
+            CodeEditor { text: "x" }
+        }
+    }
+    fn emptied() -> Element {
+        rsx! {
+            CodeEditor { text: "x", font_feature_settings: Vec::<([u8; 4], u32)>::new() }
+        }
+    }
+    for app in [unnamed as fn() -> Element, emptied] {
+        let mut host = Host::new(app);
+        let batch = records(host.rebuild().unwrap());
+        let editor = node_of(&batch, WidgetKind::CodeEditor);
+        assert_eq!(
+            prop_of(&batch, editor, PropertyKind::FontFeatureSettings),
+            None,
+            "an editor with no features sent some"
         );
     }
 }
@@ -1132,6 +1291,7 @@ fn code_pointer(
         delta_mode: WheelDeltaMode::Pixel,
         timestamp_nanos: 0,
         position,
+        gutter_line: None,
     }
 }
 
@@ -1184,10 +1344,10 @@ fn fr38_on_code_pointer_delivers_the_text_position_and_returns_consumption() {
 
     let mut wire = Vec::new();
     encode_event(
-        &HostEvent {
-            node_id: editor,
-            handler_id: handler,
-            payload: EventPayload::Pointer {
+        &HostEvent::new(
+            editor,
+            handler,
+            EventPayload::Pointer {
                 kind: PointerKind::Down,
                 pointer_id: 1,
                 pointer_type: PointerType::Mouse,
@@ -1202,7 +1362,7 @@ fn fr38_on_code_pointer_delivers_the_text_position_and_returns_consumption() {
                 delta_mode: WheelDeltaMode::Pixel,
                 timestamp_nanos: 0,
             },
-        },
+        ),
         &mut wire,
     )
     .unwrap();
@@ -1344,11 +1504,11 @@ fn press(host: &mut Host, first: &[Record], nth: usize) -> Vec<u8> {
     let button = buttons[nth];
     let mut wire = Vec::new();
     encode_event(
-        &HostEvent {
-            node_id: button,
-            handler_id: handler_of(first, button, PropertyKind::OnClick),
-            payload: EventPayload::Clicked,
-        },
+        &HostEvent::new(
+            button,
+            handler_of(first, button, PropertyKind::OnClick),
+            EventPayload::Clicked,
+        ),
         &mut wire,
     )
     .unwrap();
@@ -1499,14 +1659,14 @@ fn fr38_every_selection_reaches_on_selections_change_through_the_selection_liste
     let other = handler_of(&first, editor, PropertyKind::OnEditGroupResult);
     let mut wire = Vec::new();
     encode_event(
-        &HostEvent {
-            node_id: editor,
-            handler_id: other,
-            payload: EventPayload::SelectionsChanged {
+        &HostEvent::new(
+            editor,
+            other,
+            EventPayload::SelectionsChanged {
                 version: 4,
                 selections: &bytes,
             },
-        },
+        ),
         &mut wire,
     )
     .unwrap();
@@ -1574,4 +1734,51 @@ fn fr38_minimap_view_zones_and_word_wrap_arrive_and_are_withdrawn() {
             "{property:?}"
         );
     }
+}
+
+fn unattached_advanced_app() -> Element {
+    let handle = CodeEditorHandle::new();
+    rsx! {
+        Column {
+            Button {
+                text: "Trigger",
+                on_click: move |_| {
+                    handle.edit_group(1, 0, [(CodeRange::of(0, 0, 0, 0), "foo")]);
+                    handle.set_selections(0, [(Position::new(0, 0), Position::new(0, 1))]);
+                    handle.insert_snippet(0, CodeRange::of(0, 0, 0, 0), "bar");
+                },
+            }
+        }
+    }
+}
+
+/// A handle no editor carries drops grouped edits, selections and snippets before the boundary.
+#[test]
+fn fr38_grouped_edits_selections_and_snippets_for_unattached_handle_are_dropped() {
+    let mut host = Host::new(unattached_advanced_app);
+    let first = records(host.rebuild().unwrap());
+    let after = press(&mut host, &first, 0);
+    let mutations = decode_batch(&after).unwrap();
+    assert!(
+        !mutations.iter().any(|m| matches!(
+            m,
+            Mutation::EditCodeGroup { .. }
+                | Mutation::SetSelections { .. }
+                | Mutation::InsertSnippet { .. }
+        )),
+        "{mutations:?}"
+    );
+}
+
+/// `escape_snippet_text` escapes special snippet characters so they are inserted literally.
+#[test]
+fn fr38_escape_snippet_text_escapes_literal_characters() {
+    assert_eq!(escape_snippet_text("a$1}\\b"), "a\\$1\\}\\\\b");
+
+    let complex = r"fn test() { let $x = 1; } \ ${choice}";
+    let complex_escaped = escape_snippet_text(complex);
+    assert_eq!(
+        complex_escaped,
+        "fn test() { let \\$x = 1; \\} \\\\ \\${choice\\}"
+    );
 }

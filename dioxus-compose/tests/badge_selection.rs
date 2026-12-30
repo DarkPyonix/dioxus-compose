@@ -115,11 +115,7 @@ fn handler_of(records: &[Record], node: u32, property: PropertyKind) -> u64 {
 fn click(host: &mut Host, node: u32, handler: u64) -> Vec<Record> {
     let mut wire = Vec::new();
     encode_event(
-        &HostEvent {
-            node_id: node,
-            handler_id: handler,
-            payload: EventPayload::Clicked,
-        },
+        &HostEvent::new(node, handler, EventPayload::Clicked),
         &mut wire,
     )
     .unwrap();
@@ -369,6 +365,11 @@ fn fr33_no_event_tag_exists_for_selecting_or_copying() {
         // The answer to a clipboard read the application asked for itself, addressed to
         // the Host with no node: nothing the user selected or copied in a view.
         if event.name == "ClipboardText" {
+            continue;
+        }
+        // Which styles the selection of a rich text field has: bold, a colour, a list. It
+        // names no text, so nothing the user selected crosses with it.
+        if event.name == "TextFormatAtSelection" {
             continue;
         }
         assert!(

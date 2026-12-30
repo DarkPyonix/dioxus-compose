@@ -5,6 +5,7 @@
 //! none of them reaches the display list.
 
 use blitz_dom::BaseDocument;
+use style::Zero as _;
 use style::color::{AbsoluteColor, ColorSpace};
 use style::computed_values::text_wrap_mode::T as TextWrapMode;
 use style::computed_values::white_space_collapse::T as StyloWhiteSpaceCollapse;
@@ -20,6 +21,7 @@ use style::values::computed::{
 use style::values::specified::TextAlignKeyword;
 use style::values::specified::box_::{DisplayInside, DisplayOutside};
 
+use crate::html::NodeId;
 use crate::layout::measure::{
     OverflowWrap, TextLineHeight, TextStyle, TextWhiteSpace, WhiteSpaceCollapse, WordBreak,
 };
@@ -43,12 +45,12 @@ pub(crate) fn resolve_color(
     color: &style::values::computed::Color,
     style: &ComputedValues,
 ) -> Rgba {
-    let current = style.clone_color();
+    let current = style.slow_clone_color();
     rgba(&color.resolve_to_absolute(&current))
 }
 
 pub(crate) fn text_color(style: &ComputedValues) -> Rgba {
-    rgba(&style.clone_color())
+    rgba(&style.slow_clone_color())
 }
 
 fn generic_family_name(generic: GenericFontFamily) -> &'static str {
@@ -68,7 +70,7 @@ fn generic_family_name(generic: GenericFontFamily) -> &'static str {
 /// it to the text around it, and whose ancestors' decoration does not reach in: one taken
 /// out of flow (positioned absolutely or floated) or an atomic inline (`inline-block`,
 /// `inline-flex` and the like).
-pub(crate) fn text_decoration(doc: &BaseDocument, owner: usize) -> TextDecoration {
+pub(crate) fn text_decoration(doc: &BaseDocument, owner: NodeId) -> TextDecoration {
     let mut decoration = TextDecoration::default();
     let mut current = Some(owner);
     while let Some(id) = current {
@@ -76,16 +78,17 @@ pub(crate) fn text_decoration(doc: &BaseDocument, owner: usize) -> TextDecoratio
             break;
         };
         if let Some(style) = node.primary_styles() {
-            let line = style.clone_text_decoration_line();
+            let line = style.slow_clone_text_decoration_line();
             decoration.underline |= line.contains(TextDecorationLine::UNDERLINE);
             decoration.line_through |= line.contains(TextDecorationLine::LINE_THROUGH);
-            let display = style.clone_display();
+            let display = style.slow_clone_display();
             let atomic_inline = display.outside() == DisplayOutside::Inline
                 && display.inside() != DisplayInside::Flow
                 && display.inside() != DisplayInside::Contents;
-            let out_of_flow =
-                matches!(style.clone_position(), Position::Absolute | Position::Fixed)
-                    || style.clone_float() != Float::None;
+            let out_of_flow = matches!(
+                style.slow_clone_position(),
+                Position::Absolute | Position::Fixed
+            ) || style.slow_clone_float() != Float::None;
             if atomic_inline || out_of_flow {
                 break;
             }
@@ -96,12 +99,12 @@ pub(crate) fn text_decoration(doc: &BaseDocument, owner: usize) -> TextDecoratio
 }
 
 pub(crate) fn font_size(style: &ComputedValues) -> f32 {
-    style.clone_font_size().used_size().px()
+    style.slow_clone_font_size().used_size().px()
 }
 
 pub(crate) fn text_style(style: &ComputedValues) -> TextStyle {
     let font_size = font_size(style);
-    let family = style.clone_font_family();
+    let family = style.slow_clone_font_family();
     let font_family = family
         .families
         .list
@@ -114,7 +117,7 @@ pub(crate) fn text_style(style: &ComputedValues) -> TextStyle {
             SingleFontFamily::Generic(generic) => generic_family_name(*generic).to_string(),
         })
         .collect();
-    let line_height = match style.clone_line_height() {
+    let line_height = match style.slow_clone_line_height() {
         LineHeight::Normal => TextLineHeight::Normal,
         LineHeight::Number(number) => TextLineHeight::Px(font_size * number.0),
         LineHeight::Length(length) => TextLineHeight::Px(length.0.px()),
@@ -122,20 +125,20 @@ pub(crate) fn text_style(style: &ComputedValues) -> TextStyle {
     TextStyle {
         font_family,
         font_size,
-        font_weight: style.clone_font_weight().value(),
-        italic: style.clone_font_style() != StyloFontStyle::NORMAL,
+        font_weight: style.slow_clone_font_weight().value(),
+        italic: style.slow_clone_font_style() != StyloFontStyle::NORMAL,
         letter_spacing: style
-            .clone_letter_spacing()
+            .slow_clone_letter_spacing()
             .0
             .resolve(Length::new(font_size))
             .px(),
         line_height,
-        word_break: match style.clone_word_break() {
+        word_break: match style.slow_clone_word_break() {
             StyloWordBreak::BreakAll => WordBreak::BreakAll,
             StyloWordBreak::KeepAll => WordBreak::KeepAll,
             _ => WordBreak::Normal,
         },
-        overflow_wrap: match style.clone_overflow_wrap() {
+        overflow_wrap: match style.slow_clone_overflow_wrap() {
             StyloOverflowWrap::Anywhere => OverflowWrap::Anywhere,
             StyloOverflowWrap::BreakWord => OverflowWrap::BreakWord,
             _ => OverflowWrap::Normal,
@@ -144,7 +147,7 @@ pub(crate) fn text_style(style: &ComputedValues) -> TextStyle {
 }
 
 pub(crate) fn text_align(style: &ComputedValues) -> TextAlign {
-    match style.clone_text_align() {
+    match style.slow_clone_text_align() {
         TextAlignKeyword::Start => TextAlign::Start,
         TextAlignKeyword::End => TextAlign::End,
         TextAlignKeyword::Left | TextAlignKeyword::MozLeft => TextAlign::Left,
@@ -157,7 +160,7 @@ pub(crate) fn text_align(style: &ComputedValues) -> TextAlign {
 /// Whether runs of white space collapse to one space (`white-space: normal` and `nowrap`).
 pub(crate) fn collapses_white_space(style: &ComputedValues) -> bool {
     matches!(
-        style.clone_white_space_collapse(),
+        style.slow_clone_white_space_collapse(),
         StyloWhiteSpaceCollapse::Collapse
     )
 }
@@ -165,18 +168,21 @@ pub(crate) fn collapses_white_space(style: &ComputedValues) -> bool {
 /// `white-space`, read from its two longhands.
 pub(crate) fn white_space(style: &ComputedValues) -> TextWhiteSpace {
     TextWhiteSpace {
-        collapse: match style.clone_white_space_collapse() {
+        collapse: match style.slow_clone_white_space_collapse() {
             StyloWhiteSpaceCollapse::Collapse => WhiteSpaceCollapse::Collapse,
             StyloWhiteSpaceCollapse::Preserve => WhiteSpaceCollapse::Preserve,
             StyloWhiteSpaceCollapse::PreserveBreaks => WhiteSpaceCollapse::PreserveBreaks,
             StyloWhiteSpaceCollapse::BreakSpaces => WhiteSpaceCollapse::BreakSpaces,
+            // `preserve-spaces` keeps spaces and tabs as `preserve` does; this crate has no
+            // mode that also turns segment breaks into spaces, so it measures as `preserve`.
+            StyloWhiteSpaceCollapse::PreserveSpaces => WhiteSpaceCollapse::Preserve,
         },
-        wrap: !matches!(style.clone_text_wrap_mode(), TextWrapMode::Nowrap),
+        wrap: !matches!(style.slow_clone_text_wrap_mode(), TextWrapMode::Nowrap),
     }
 }
 
 pub(crate) fn text_transform(style: &ComputedValues) -> TextTransform {
-    style.clone_text_transform()
+    style.slow_clone_text_transform()
 }
 
 /// The text as `text-transform` draws it.
@@ -298,19 +304,25 @@ fn full_size_kana(c: char) -> char {
 /// Whether an inline element takes room of its own beside its text on the line: padding, a
 /// border or a margin on its left or right. Its text then no longer starts and ends where
 /// the run around it does, which one measurement of the whole run cannot describe.
+///
+/// A border counts only when its style draws one: stylo 0.24 keeps the computed
+/// `border-*-width` (`medium`, 3px) under `border-style: none`, as CSS now specifies, and
+/// only the used width is zero.
 pub(crate) fn has_inline_spacing(style: &ComputedValues) -> bool {
     let padding = style.get_padding();
     let margin = style.get_margin();
     let margin_takes_room = |margin: &Margin| match margin {
-        Margin::LengthPercentage(length) => !length.is_definitely_zero(),
+        Margin::LengthPercentage(length) => !length.is_zero(),
         // `auto` side margins of an inline box are zero.
         Margin::Auto => false,
         _ => true,
     };
-    !padding.padding_left.0.is_definitely_zero()
-        || !padding.padding_right.0.is_definitely_zero()
-        || style.clone_border_left_width().to_f32_px() != 0.0
-        || style.clone_border_right_width().to_f32_px() != 0.0
+    !padding.padding_left.0.is_zero()
+        || !padding.padding_right.0.is_zero()
+        || (!style.slow_clone_border_left_style().none_or_hidden()
+            && style.slow_clone_border_left_width().0.to_f32_px() != 0.0)
+        || (!style.slow_clone_border_right_style().none_or_hidden()
+            && style.slow_clone_border_right_width().0.to_f32_px() != 0.0)
         || margin_takes_room(&margin.margin_left)
         || margin_takes_room(&margin.margin_right)
 }

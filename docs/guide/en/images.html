@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Images and backgrounds · dioxus-compose guide</title>
-<meta name="description" content="Images on HTML screens: img, object-fit, CSS background images, linear and radial gradients, and the ImageResolver that decides what an image URL draws. Nothing is fetched. With code from samples/gallery.">
+<meta name="description" content="Images on HTML screens: img, object-fit, CSS background images, linear and radial gradients, and the ResourceResolver that decides what an image URL draws. Nothing is fetched. With code from samples/gallery.">
 <link rel="alternate" hreflang="en" href="images.html">
 <link rel="alternate" hreflang="ko" href="../ko/images.html">
 <link rel="alternate" hreflang="x-default" href="images.html">
@@ -80,7 +80,7 @@
     </p>
 <figure class="codeblock" data-copy="Copy" data-copied="Copied">
   <figcaption>dioxus_compose::html</figcaption>
-<pre><code><span class="k">pub</span> <span class="k">trait</span> <span class="ty">ImageResolver</span> {
+<pre><code><span class="k">pub</span> <span class="k">trait</span> <span class="ty">ResourceResolver</span> {
     <span class="c">/// The asset that draws the image at `url`, or None to draw nothing.</span>
     <span class="c">/// Asked while a plan is built, never during layout.</span>
     <span class="k">fn</span> <span class="f">resolve</span>(&amp;<span class="k">mut</span> <span class="k">self</span>, <span class="at">url</span>: &amp;str) -&gt; <span class="ty">Option</span>&lt;<span class="ty">AssetId</span>&gt;;
@@ -98,13 +98,19 @@
       image made for a screen of two device pixels per CSS pixel is half its pixel size here.
     </p>
     <p>
-      The resolver goes in <code>HtmlConfig::images</code>, or later through
-      <code>HtmlDom::set_image_resolver</code>. Without one, an <code>&lt;img&gt;</code> takes only
+      The resolver goes in <code>HtmlConfig::resources</code>, or later through
+      <code>HtmlDom::set_resource_resolver</code>. Without one, an <code>&lt;img&gt;</code> takes only
       the size its attributes and CSS give it, and no image draws anything.
+    </p>
+    <p>
+      The same resolver hands over fonts. A stylesheet's <code>@font-face</code> names its font
+      by URL, and <code>font(url)</code> returns that font's bytes, or <code>None</code>, the
+      default. A <code>data:</code> URL is decoded without asking. Each URL is asked about once
+      per document, and a <code>None</code> is remembered too.
     </p>
 <figure class="codeblock" data-copy="Copy" data-copied="Copied">
   <figcaption>samples/support/src/lib.rs, trimmed: a resolver that knows a fixed list</figcaption>
-<pre><code><span class="k">impl</span> <span class="ty">ImageResolver</span> <span class="k">for</span> <span class="ty">Images</span> {
+<pre><code><span class="k">impl</span> <span class="ty">ResourceResolver</span> <span class="k">for</span> <span class="ty">Images</span> {
     <span class="k">fn</span> <span class="f">resolve</span>(&amp;<span class="k">mut</span> <span class="k">self</span>, <span class="at">url</span>: &amp;str) -&gt; <span class="ty">Option</span>&lt;<span class="ty">AssetId</span>&gt; {
         <span class="k">self</span>.<span class="f">find</span>(url).<span class="f">map</span>(|(_, _, asset)| *asset)
     }

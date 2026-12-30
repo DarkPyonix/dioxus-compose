@@ -5,10 +5,16 @@
 //! 2. `dom.paste` into an `<input>` or `<textarea>` updates its value and emits `input`
 //!    unless prevented or the field is disabled/readonly.
 //! 3. `dom.copy` and `dom.cut` dispatch clipboard events to handlers.
-//! 4. Live Host: Mod+V on focused input issues `Mutation::ReadClipboard`, and the renderer's
-//!    `EventPayload::ClipboardText` reply delivers `onpaste` and updates the field.
-//! 5. Live Host: `EventPayload::CompositionChanged` and `TextChanged` deliver
-//!    `compositionstart`, `compositionupdate`, and `compositionend`.
+//! 4. Live Host: Mod+V on a focused box issues `Mutation::ReadClipboard`, and the renderer's
+//!    `EventPayload::ClipboardText` reply delivers `onpaste` with the text.
+//! 5. Live Host: Mod+V in a native field delivers `onpaste` the same way and inserts
+//!    nothing, because the field pastes at its own caret and reports its new text.
+//! 6. Live Host: `EventPayload::CompositionChanged` and `TextChanged` deliver
+//!    `compositionstart`, `compositionupdate`, and `compositionend`, carrying the composed
+//!    text and not the rest of the field.
+//!
+//! The shortcut is Command V on Apple systems and Control V elsewhere, so every test
+//! presses the one its own system uses.
 
 use std::cell::RefCell;
 
@@ -195,6 +201,49 @@ fn fr34_5_copy_and_cut_dispatch_clipboard_events() {
     assert_eq!(take_log(), vec!["cut event".to_string()]);
 }
 
+/// The paste shortcut on the system the test runs on: Command V on Apple systems,
+/// Control V elsewhere.
+fn mod_v() -> EventPayload<'static> {
+    let apple = cfg!(any(target_os = "macos", target_os = "ios"));
+    EventPayload::KeyDown {
+        key: WireKey::Other,
+        shift_key: false,
+        ctrl_key: !apple,
+        alt_key: false,
+        meta_key: apple,
+        repeat: false,
+        code: 0,
+        text: "v",
+    }
+}
+
+/// Presses the paste shortcut on `node` through `key_handler`, then answers the clipboard
+/// read it asks for with `clip_text`, as the renderer does.
+fn paste_through_the_renderer(host: &mut Host, node: u32, key_handler: u64, clip_text: &str) {
+    let (key_batch, _) = host
+        .dispatch(HostEvent::new(node, key_handler, mod_v()))
+        .expect("keydown dispatches");
+    let read_request = decode_batch(key_batch)
+        .expect("key batch decodes")
+        .into_iter()
+        .find_map(|m| match m {
+            Mutation::ReadClipboard { request } => Some(request),
+            _ => None,
+        })
+        .expect("the paste shortcut must ask the renderer for the clipboard");
+    host.dispatch(HostEvent::new(
+        0,
+        0,
+        EventPayload::ClipboardText {
+            request: read_request,
+            status: 1,
+            len: clip_text.len() as u32,
+            text: clip_text,
+        },
+    ))
+    .expect("clipboard reply dispatches");
+}
+
 fn field_handler(records: &[Mutation], node: u32, prop: PropertyKind) -> Option<u64> {
     records.iter().find_map(|m| match m {
         Mutation::SetProp {
@@ -219,7 +268,49 @@ fn created_text_field(records: &[Mutation]) -> u32 {
 }
 
 #[test]
-fn fr34_5_mod_v_reads_clipboard_and_dispatches_paste() {
+fn fr34_5_mod_v_on_a_focused_box_reads_clipboard_and_dispatches_paste() {
+    take_log();
+
+    fn app() -> Element {
+        rsx! {
+            div {
+                id: "terminal",
+                tabindex: "0",
+                onkeydown: move |_| {},
+                onpaste: move |evt| {
+                    let text = evt
+                        .data()
+                        .downcast::<ClipboardEventData>()
+                        .map(|d| d.text().to_string())
+                        .unwrap_or_default();
+                    log(format!("onpaste: {text}"));
+                },
+                "$ "
+            }
+        }
+    }
+
+    let mut host = Host::html(app, HtmlConfig::default);
+    let mutations = decode_batch(host.rebuild().expect("rebuild succeeds")).expect("decodes");
+    let (node, key_handler) = mutations
+        .iter()
+        .find_map(|m| match m {
+            Mutation::SetProp {
+                node_id,
+                property: PropertyKind::OnKeyDown,
+                value: PropertyValue::Integer(handler),
+            } => Some((*node_id, *handler as u64)),
+            _ => None,
+        })
+        .expect("the focusable box takes keys");
+
+    paste_through_the_renderer(&mut host, node, key_handler, "ls -la");
+
+    assert_eq!(take_log(), vec!["onpaste: ls -la".to_string()]);
+}
+
+#[test]
+fn fr34_5_mod_v_in_a_field_leaves_the_insertion_to_the_field() {
     take_log();
 
     fn app() -> Element {
@@ -241,74 +332,50 @@ fn fr34_5_mod_v_reads_clipboard_and_dispatches_paste() {
     }
 
     let mut host = Host::html(app, HtmlConfig::default);
-    let first_batch = host.rebuild().expect("rebuild succeeds");
-    let mutations = decode_batch(first_batch).expect("batch decodes");
+    let mutations = decode_batch(host.rebuild().expect("rebuild succeeds")).expect("decodes");
     let field = created_text_field(&mutations);
     let key_handler = field_handler(&mutations, field, PropertyKind::OnKeyDown)
         .expect("field has OnKeyDown handler");
+    let text_handler = field_handler(&mutations, field, PropertyKind::OnValueChange)
+        .expect("field has OnValueChange handler");
 
-    // 1. Dispatch Mod+V keydown event.
-    let is_mac = cfg!(target_os = "macos");
-    let (key_batch, _) = host
-        .dispatch(HostEvent {
-            node_id: field,
-            handler_id: key_handler,
-            payload: EventPayload::KeyDown {
-                key: WireKey::Other,
-                shift_key: false,
-                ctrl_key: !is_mac,
-                alt_key: false,
-                meta_key: is_mac,
-                repeat: false,
-                code: 0,
-                text: "v",
-            },
-        })
-        .expect("keydown dispatches");
-
-    let key_mutations = decode_batch(key_batch).expect("key batch decodes");
-    let read_request = key_mutations
-        .into_iter()
-        .find_map(|m| match m {
-            Mutation::ReadClipboard { request } => Some(request),
-            _ => None,
-        })
-        .expect("Mod+V must emit Mutation::ReadClipboard");
-
-    // 2. Dispatch renderer's ClipboardText reply with status 1 (TEXT).
-    let clip_text = "pasted";
-    let (reply_batch, _) = host
-        .dispatch(HostEvent {
-            node_id: 0,
-            handler_id: 0,
-            payload: EventPayload::ClipboardText {
-                request: read_request,
-                status: 1,
-                len: clip_text.len() as u32,
-                text: clip_text,
-            },
-        })
-        .expect("clipboard reply dispatches");
-
-    let _ = reply_batch;
+    // The field pastes at its caret as the key reaches it and reports its new text.
+    paste_through_the_renderer(&mut host, field, key_handler, "pasted");
+    let (batch, _) = host
+        .dispatch(HostEvent::new(
+            field,
+            text_handler,
+            EventPayload::TextChanged("pre-pasted-fix: "),
+        ))
+        .expect("text change dispatches");
 
     assert_eq!(
         take_log(),
         vec![
             "onpaste: pasted".to_string(),
-            "oninput: prefix: pasted".to_string(),
-        ]
+            "oninput: pre-pasted-fix: ".to_string(),
+        ],
+        "the page hears the paste once and the field's own text once"
+    );
+    let sent_back = decode_batch(batch)
+        .expect("decodes")
+        .into_iter()
+        .any(|m| matches!(m, Mutation::SetProp { node_id, property: PropertyKind::Text, .. } if node_id == field));
+    assert!(
+        !sent_back,
+        "the text the field reported must not be written back over it"
     );
 }
 
 #[test]
-fn fr34_5_composition_events_from_live_renderer() {
+fn fr34_5_composition_events_from_live_renderer_carry_the_composed_text() {
     take_log();
 
     fn app() -> Element {
         rsx! {
             input {
                 id: "korean-input",
+                value: "abc ",
                 oncompositionstart: move |evt| log(format!("start: {}", evt.data().data())),
                 oncompositionupdate: move |evt| log(format!("update: {}", evt.data().data())),
                 oncompositionend: move |evt| log(format!("end: {}", evt.data().data())),
@@ -327,47 +394,47 @@ fn fr34_5_composition_events_from_live_renderer() {
         .expect("field has OnValueChange handler");
 
     // 1. Composition starts: composing = true
-    host.dispatch(HostEvent {
-        node_id: field,
-        handler_id: comp_handler,
-        payload: EventPayload::CompositionChanged { composing: true },
-    })
+    host.dispatch(HostEvent::new(
+        field,
+        comp_handler,
+        EventPayload::CompositionChanged { composing: true },
+    ))
     .expect("composition start dispatches");
 
     assert_eq!(take_log(), vec!["start: ".to_string()]);
 
-    // 2. IME updates composed text: TextChanged("ㅎ")
-    host.dispatch(HostEvent {
-        node_id: field,
-        handler_id: text_handler,
-        payload: EventPayload::TextChanged("ㅎ"),
-    })
+    // 2. The IME composes after the text already there: TextChanged("abc ㅎ")
+    host.dispatch(HostEvent::new(
+        field,
+        text_handler,
+        EventPayload::TextChanged("abc ㅎ"),
+    ))
     .expect("text change dispatches");
 
     assert_eq!(
         take_log(),
-        vec!["update: ㅎ".to_string(), "input: ㅎ".to_string()]
+        vec!["update: ㅎ".to_string(), "input: abc ㅎ".to_string()]
     );
 
-    // 3. IME updates composed text again: TextChanged("하")
-    host.dispatch(HostEvent {
-        node_id: field,
-        handler_id: text_handler,
-        payload: EventPayload::TextChanged("하"),
-    })
+    // 3. The IME updates the composed syllable: TextChanged("abc 하")
+    host.dispatch(HostEvent::new(
+        field,
+        text_handler,
+        EventPayload::TextChanged("abc 하"),
+    ))
     .expect("text change dispatches");
 
     assert_eq!(
         take_log(),
-        vec!["update: 하".to_string(), "input: 하".to_string()]
+        vec!["update: 하".to_string(), "input: abc 하".to_string()]
     );
 
     // 4. Composition commits / ends: composing = false
-    host.dispatch(HostEvent {
-        node_id: field,
-        handler_id: comp_handler,
-        payload: EventPayload::CompositionChanged { composing: false },
-    })
+    host.dispatch(HostEvent::new(
+        field,
+        comp_handler,
+        EventPayload::CompositionChanged { composing: false },
+    ))
     .expect("composition end dispatches");
 
     assert_eq!(take_log(), vec!["end: 하".to_string()]);

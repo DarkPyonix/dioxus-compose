@@ -1,0 +1,13 @@
+# dx project configuration for the Composition sample.
+
+[application]
+name = "Composition"
+
+[bundle]
+identifier = "dev.darkpyonix.dioxuscompose.samples.composition"
+publisher = "DarkPyonix"
+short_description = "A composable shell that opens a Dioxus window in the same process."
+long_description = "A compose-rust shell opens and closes an editor window whose content is a Dioxus tree with an HTML page inside it, all in one process and one Host."
+
+[macos]
+bundle_name = "Composition"
