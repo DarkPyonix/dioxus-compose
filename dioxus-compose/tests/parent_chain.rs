@@ -373,7 +373,12 @@ fn nfr7_a_menu_of_empty_branches_in_a_list_item_never_loops_the_parent_chain() {
             &HostEvent::new(
                 list,
                 handler,
-                EventPayload::RangeRequested { start, count: 6 },
+                EventPayload::RangeRequested {
+                    start,
+                    count: 6,
+                    first_visible: start,
+                    focused: None,
+                },
             ),
             &mut wire,
         )
@@ -445,7 +450,12 @@ fn fr8_an_empty_box_in_a_list_item_keeps_the_item_under_its_own_parent() {
         &HostEvent::new(
             list,
             handler,
-            EventPayload::RangeRequested { start: 0, count: 4 },
+            EventPayload::RangeRequested {
+                start: 0,
+                count: 4,
+                first_visible: 0,
+                focused: None,
+            },
         ),
         &mut wire,
     )
@@ -616,7 +626,12 @@ fn nfr7_a_menu_whose_entries_arrive_only_when_open_never_loops_the_parent_chain(
             HostEvent::new(
                 list,
                 range,
-                EventPayload::RangeRequested { start, count: 6 },
+                EventPayload::RangeRequested {
+                    start,
+                    count: 6,
+                    first_visible: start,
+                    focused: None,
+                },
             ),
         );
         follow(&window, &mut parents);

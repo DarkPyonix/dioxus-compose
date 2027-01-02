@@ -1,12 +1,14 @@
 #![allow(non_snake_case)]
 
-use dioxus_core::{AttributeValue, Callback, Element, EventHandler};
+use dioxus_core::{Attribute, AttributeValue, Callback, Element, EventHandler};
 use dioxus_core_macro::{Props, component, rsx};
 use dioxus_hooks::use_signal;
 use dioxus_signals::WritableExt as _;
 
 use crate as dioxus_elements;
 use crate::hooks::use_node_size;
+use crate::lazy::{ask, use_lazy_items};
+use crate::modifiers::common_attributes;
 use compose_rust::drawing::DrawList;
 use compose_rust::schema::{
     Alignment, Arrangement, ButtonKind, ButtonVariant, ColorRole, CompactNavigation, Cursor,
@@ -439,15 +441,15 @@ fn role(value: Option<impl Into<u16>>) -> i64 {
 /// A Modifier value that was not set sends nothing at all, rather than a zero. No padding
 /// and a padding of zero look the same on screen, but only one of them should cost a
 /// mutation on every frame the widget appears in.
-fn opt_dp(value: Option<f32>) -> Option<f64> {
+pub(crate) fn opt_dp(value: Option<f32>) -> Option<f64> {
     value.map(f64::from)
 }
 
-fn opt_role(value: Option<impl Into<u16>>) -> Option<i64> {
+pub(crate) fn opt_role(value: Option<impl Into<u16>>) -> Option<i64> {
     value.map(|value| i64::from(value.into()))
 }
 
-fn opt_paint(value: Option<Paint>) -> Option<i64> {
+pub(crate) fn opt_paint(value: Option<Paint>) -> Option<i64> {
     value.map(|paint| paint.to_bits() as i64)
 }
 
@@ -2906,10 +2908,7 @@ pub fn LazyColumn(
     #[props(default)]
     on_nested_scroll: Option<EventHandler<NestedScroll>>,
 ) -> Element {
-    let mut range = use_signal(|| (0_usize, 0_usize));
-    let (start, count) = range();
-    let first = start.min(item_count);
-    let last = first.saturating_add(count).min(item_count);
+    let (items, asked) = use_lazy_items(item_count, key_of);
     rsx! {
         lazycolumn {
             nested_scroll_kinds: nested_scroll_kinds.map(|kinds| i64::from(kinds.bits())),
@@ -2945,15 +2944,12 @@ pub fn LazyColumn(
             fill_max_height,
             item_count: item_count as i64,
             onrangerequest: move |event: dioxus_core::Event<RangeRequest>| {
-                let requested = event.data();
-                range.set((requested.start(), requested.count()));
+                ask(asked, &event.data());
             },
             // The key sits on the loop's own element. Inside a nested block it would key
             // a fragment the loop does not see, and a reorder would rebuild every item.
-            for (index, item_key) in (first..last).map(|index| {
-                (index, key_of.map_or_else(|| index.to_string(), |key_of| key_of.call(index)))
-            }) {
-                composebox { key: "{item_key}", item_key, {item.call(index)} }
+            for (index, item_key) in items {
+                composebox { key: "{item_key}", item_key, item_index: index as i64, {item.call(index)} }
             }
         }
     }
@@ -3952,10 +3948,7 @@ pub fn LazyRow(
     #[props(default)]
     on_nested_scroll: Option<EventHandler<NestedScroll>>,
 ) -> Element {
-    let mut range = use_signal(|| (0_usize, 0_usize));
-    let (start, count) = range();
-    let first = start.min(item_count);
-    let last = first.saturating_add(count).min(item_count);
+    let (items, asked) = use_lazy_items(item_count, key_of);
     rsx! {
         lazyrow {
             nested_scroll_kinds: nested_scroll_kinds.map(|kinds| i64::from(kinds.bits())),
@@ -3991,15 +3984,12 @@ pub fn LazyRow(
             fill_max_height,
             item_count: item_count as i64,
             onrangerequest: move |event: dioxus_core::Event<RangeRequest>| {
-                let requested = event.data();
-                range.set((requested.start(), requested.count()));
+                ask(asked, &event.data());
             },
             // The key sits on the loop's own element. Inside a nested block it would key
             // a fragment the loop does not see, and a reorder would rebuild every item.
-            for (index, item_key) in (first..last).map(|index| {
-                (index, key_of.map_or_else(|| index.to_string(), |key_of| key_of.call(index)))
-            }) {
-                composebox { key: "{item_key}", item_key, {item.call(index)} }
+            for (index, item_key) in items {
+                composebox { key: "{item_key}", item_key, item_index: index as i64, {item.call(index)} }
             }
         }
     }
@@ -4235,6 +4225,10 @@ pub fn Image(
     /// plays it through one time. Left out, it plays as the file says.
     #[props(default)]
     playback: Option<compose_rust::schema::ImagePlayback>,
+    /// Hears that the picture could not be drawn, and why: the file cannot be read, it has
+    /// too many pixels, or the platform does not read its kind.
+    #[props(default)]
+    on_error: Option<EventHandler<compose_rust::ui::ImageFailure>>,
     asset_id: u32,
 ) -> Element {
     rsx! {
@@ -4272,6 +4266,7 @@ pub fn Image(
             image_playback: opt_role(
                 playback.filter(|playback| *playback != compose_rust::schema::ImagePlayback::Auto),
             ),
+            onimageerror: optional_listener(on_error, compose_rust::ui::ImageFailure::clone),
         }
     }
 }
@@ -5095,47 +5090,9 @@ pub fn WebView(
 /// than a picture, so the same declaration comes out as the icon each design system draws.
 #[component]
 pub fn Icon(
-    #[props(default)] weight: Option<f32>,
-    /// With `false`, `weight` takes up to its share of the room left without stretching a
-    /// shorter child to fill it, as Compose's `weight(w, fill = false)`.
-    #[props(default = true)]
-    weight_fill: bool,
-    #[props(default)] width: Option<f32>,
-    #[props(default)] height: Option<f32>,
-    #[props(default)] padding: Option<f32>,
-    #[props(default)] padding_role: Option<SpaceRole>,
-    #[props(default)] background: Option<Paint>,
-    #[props(default)] shape_role: Option<ShapeRole>,
-    #[props(default)] corner_radius: Option<f32>,
-    #[props(default)] corner_curve: Option<f32>,
-    #[props(default)] size_in: Option<SizeIn>,
-    /// What the application drew behind the node, blurred, desaturated and tinted
-    /// inside its outline. Left out, nothing is sent.
-    #[props(default)]
-    backdrop: Option<Backdrop>,
-    /// A registered brush the node and its children are seen through, as CSS
-    /// `mask-image`: where the brush is clear, so is the node. Left out, nothing is sent.
-    #[props(default)]
-    mask: Option<compose_rust::ui::Mask>,
-    /// Moves the node's size to the size it is laid out at, while its children keep
-    /// theirs and are cut by the moving bounds. Left out, a change of size is at once.
-    #[props(default)]
-    size_motion: Option<compose_rust::ui::SizeMotion>,
-    #[props(default)] aspect_ratio: Option<f32>,
-    #[props(default)] match_height_constraints_first: bool,
-    #[props(default)] min_touch_target: Option<f32>,
-    #[props(default)] overlay: Option<Paint>,
-    #[props(default)] sticky: bool,
-    #[props(default)] unbounded_width: bool,
-    #[props(default)] semantics: Option<Semantics>,
-    #[props(into, default)] accessible_name: Option<String>,
-    #[props(into, default)] descendant_key: Option<String>,
-    #[props(into, default)] active_descendant: Option<String>,
-    #[props(default)] border_width: Option<f32>,
-    #[props(default)] border_color: Option<Paint>,
-    #[props(default)] elevation: Option<f32>,
-    #[props(default)] fill_max_width: bool,
-    #[props(default)] fill_max_height: bool,
+    /// The modifiers every widget takes, each written as a prop of its own.
+    #[props(extends = modifier)]
+    attributes: Vec<Attribute>,
     /// A registered icon, drawn as its asset says.
     #[props(default)]
     asset_id: u32,
@@ -5148,37 +5105,10 @@ pub fn Icon(
 ) -> Element {
     rsx! {
         icon {
-            weight: opt_dp(weight.filter(|_| weight_fill)),
-            weight_unfilled: opt_dp(weight.filter(|_| !weight_fill)),
-            width: opt_dp(width),
-            height: opt_dp(height),
-            padding: opt_dp(padding),
-            padding_role: opt_role(padding_role),
-            background: opt_paint(background),
-            shape_role: opt_role(shape_role),
-            corner_radius: opt_dp(corner_radius),
-            corner_curve: opt_dp(corner_curve),
-            size_in: size_in.map(SizeIn::attribute),
-            backdrop: backdrop.map(Backdrop::attribute),
-            mask: mask.map(AttributeValue::any_value),
-            size_motion: size_motion.map(AttributeValue::any_value),
-            aspect_ratio: aspect_ratio_attr(aspect_ratio, match_height_constraints_first),
-            min_touch_target: opt_dp(min_touch_target),
-            overlay: opt_paint(overlay),
-            sticky: sticky.then_some(true),
-            unbounded_width: unbounded_width.then_some(true),
-            semantics: semantics.map(Semantics::attribute),
-            accessible_name,
-            descendant_key,
-            active_descendant,
-            border_width: opt_dp(border_width),
-            border_color: opt_paint(border_color),
-            elevation: opt_dp(elevation),
-            fill_max_width,
-            fill_max_height,
             asset: icon_asset.is_none().then_some(i64::from(asset_id)),
             icon_asset: icon_asset.map(i64::from),
             color: color.map_or(0, |paint| paint.to_bits() as i64),
+            ..common_attributes(attributes),
         }
     }
 }
@@ -6623,14 +6553,24 @@ pub fn Sheet(
 /// Nothing about that arithmetic reaches the application, which is the point: a screen
 /// that computed its own inset would be wrong the moment the Renderer chose differently.
 ///
-/// ```ignore
-/// rsx! {
-///     Scaffold {
-///         top_bar: rsx! { TopAppBar { title: "Standard" } },
-///         bottom_bar: rsx! { Navigation { /* destinations */ } },
-///         Column { /* the page */ }
+/// ```
+/// use dioxus_compose::prelude::*;
+///
+/// fn screen() -> Element {
+///     rsx! {
+///         Scaffold {
+///             top_bar: rsx! { TopAppBar { title: "Standard" } },
+///             bottom_bar: rsx! {
+///                 Navigation {
+///                     NavigationItem { text: "Inbox", icon: IconRole::Inbox }
+///                     NavigationItem { text: "Sent", icon: IconRole::Send }
+///                 }
+///             },
+///             Column { Text { text: "The page" } }
+///         }
 ///     }
 /// }
+/// # dioxus_compose::Host::new(screen).rebuild().unwrap();
 /// ```
 #[component]
 pub fn Scaffold(
@@ -6761,10 +6701,7 @@ pub fn LazyGrid(
     #[props(default)]
     on_nested_scroll: Option<EventHandler<NestedScroll>>,
 ) -> Element {
-    let mut range = use_signal(|| (0_usize, 0_usize));
-    let (start, count) = range();
-    let first = start.min(item_count);
-    let last = first.saturating_add(count).min(item_count);
+    let (items, asked) = use_lazy_items(item_count, key_of);
     rsx! {
         lazygrid {
             nested_scroll_kinds: nested_scroll_kinds.map(|kinds| i64::from(kinds.bits())),
@@ -6802,15 +6739,12 @@ pub fn LazyGrid(
             columns: columns.map(i64::from),
             min_column_width: min_column_width.map(f64::from),
             onrangerequest: move |event: dioxus_core::Event<RangeRequest>| {
-                let requested = event.data();
-                range.set((requested.start(), requested.count()));
+                ask(asked, &event.data());
             },
             // The key sits on the loop's own element. Inside a nested block it would key
             // a fragment the loop does not see, and a reorder would rebuild every item.
-            for (index, item_key) in (first..last).map(|index| {
-                (index, key_of.map_or_else(|| index.to_string(), |key_of| key_of.call(index)))
-            }) {
-                composebox { key: "{item_key}", item_key, {item.call(index)} }
+            for (index, item_key) in items {
+                composebox { key: "{item_key}", item_key, item_index: index as i64, {item.call(index)} }
             }
         }
     }
@@ -7891,13 +7825,37 @@ impl ColumnSpec {
 /// rows. There is no horizontal scrolling: when the width runs short, the `Weight`
 /// columns give way.
 ///
-/// ```ignore
-/// Table {
-///     columns: vec![ColumnSpec::content("name"), ColumnSpec::weight("status", 1.0)],
-///     row_count: rows.len(),
-///     row_key: move |i| rows[i].id.to_string(),
-///     cell: move |(row, col): (usize, usize)| rsx! { Text { text: rows[row].cell(col) } },
+/// ```
+/// use dioxus_compose::prelude::*;
+///
+/// #[derive(Clone, PartialEq)]
+/// struct Job {
+///     id: u32,
+///     name: String,
+///     status: String,
 /// }
+///
+/// impl Job {
+///     fn cell(&self, col: usize) -> String {
+///         if col == 0 { self.name.clone() } else { self.status.clone() }
+///     }
+/// }
+///
+/// fn jobs() -> Element {
+///     let rows = use_signal(|| {
+///         vec![Job { id: 1, name: "build".into(), status: "running".into() }]
+///     })();
+///     let keys = rows.clone();
+///     rsx! {
+///         Table {
+///             columns: vec![ColumnSpec::content("name"), ColumnSpec::weight("status", 1.0)],
+///             row_count: rows.len(),
+///             row_key: move |i: usize| keys[i].id.to_string(),
+///             cell: move |(row, col): (usize, usize)| rsx! { Text { text: rows[row].cell(col) } },
+///         }
+///     }
+/// }
+/// # dioxus_compose::Host::new(jobs).rebuild().unwrap();
 /// ```
 #[component]
 pub fn Table(

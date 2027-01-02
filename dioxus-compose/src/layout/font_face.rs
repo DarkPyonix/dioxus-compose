@@ -21,6 +21,7 @@ use std::rc::Rc;
 
 use blitz_dom::BaseDocument;
 use blitz_dom::node::SpecialElementData;
+use compose_rust::asset::{AssetHold, hold};
 use compose_rust::schema::AssetKind;
 use style::font_face::Source;
 use style::stylesheets::{CssRule, CustomMediaMap, StylesheetInDocument};
@@ -39,7 +40,7 @@ enum Slant {
 /// One `@font-face` rule that loaded: its asset and the descriptors that pick it.
 #[derive(Clone, Debug, PartialEq)]
 struct Face {
-    id: u32,
+    font: AssetHold,
     /// The `font-weight` range, both ends inclusive.
     weight: (f32, f32),
     slant: Slant,
@@ -87,7 +88,7 @@ impl DeclaredFonts {
                     .partial_cmp(&weight_rank(b.weight, weight))
                     .unwrap_or(std::cmp::Ordering::Equal)
             })
-            .map(|face| face.id)
+            .map(|face| face.font.id())
     }
 }
 
@@ -154,9 +155,9 @@ pub(crate) fn in_layout() -> DeclaredFonts {
 /// The faces a document declares, and the URLs already loaded for it.
 #[derive(Default)]
 pub(crate) struct FontFaces {
-    /// What each URL loaded to: its asset id, or `None` when it could not be loaded, so a
+    /// What each URL loaded to: a share in its asset, or `None` when it could not be loaded, so a
     /// URL nobody can answer is not asked about again on every pass.
-    loaded: HashMap<String, Option<u32>>,
+    loaded: HashMap<String, Option<AssetHold>>,
     families: DeclaredFonts,
 }
 
@@ -233,7 +234,7 @@ impl FontFaces {
                 };
                 let name: &str = family.name.as_ref();
                 // A face is the first source of its list that loads, as in a browser.
-                let id = sources.0.iter().find_map(|source| match source {
+                let font = sources.0.iter().find_map(|source| match source {
                     Source::Url(url) => {
                         let written = match url.url.url() {
                             Some(resolved) => as_written(resolved.as_str()),
@@ -243,7 +244,7 @@ impl FontFaces {
                     }
                     Source::Local(_) => None,
                 });
-                let Some(id) = id else {
+                let Some(font) = font else {
                     continue;
                 };
                 // A range whose bounds are a `calc()` that cannot be resolved here counts as
@@ -268,7 +269,11 @@ impl FontFaces {
                     }
                     Some(_) => Slant::Oblique,
                 };
-                let entry = Face { id, weight, slant };
+                let entry = Face {
+                    font,
+                    weight,
+                    slant,
+                };
                 match families
                     .iter_mut()
                     .find(|(known, _)| known.eq_ignore_ascii_case(name))
@@ -291,22 +296,26 @@ impl FontFaces {
         changed
     }
 
-    /// The asset id of the face at `url`, registering its bytes the first time.
-    fn load(&mut self, url: &str, resolver: &mut Option<&mut dyn ResourceResolver>) -> Option<u32> {
+    /// A share in the face at `url`, registering its bytes the first time. The face stays
+    /// registered while the document, or text drawn in it, is left.
+    fn load(
+        &mut self,
+        url: &str,
+        resolver: &mut Option<&mut dyn ResourceResolver>,
+    ) -> Option<AssetHold> {
         if let Some(known) = self.loaded.get(url) {
-            return *known;
+            return known.clone();
         }
-        let id = if url.starts_with("data:") {
-            decode_data_url(url)
-                .map(|bytes| compose_rust::asset::register_owned(AssetKind::Font, bytes))
+        let font = if url.starts_with("data:") {
+            decode_data_url(url).map(|bytes| hold(AssetKind::Font, bytes))
         } else {
             resolver
                 .as_deref_mut()
                 .and_then(|resolver| resolver.font(url))
-                .map(|bytes| compose_rust::asset::asset(AssetKind::Font, bytes))
+                .map(|bytes| hold(AssetKind::Font, bytes))
         };
-        self.loaded.insert(url.to_string(), id);
-        id
+        self.loaded.insert(url.to_string(), font.clone());
+        font
     }
 }
 
