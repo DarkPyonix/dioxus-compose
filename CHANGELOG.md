@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### An HTML element with `onclick` looks as its CSS says
+
+The renderer laid its own hover layer and press look over every HTML element with an `onclick`. A
+transparent cover over the whole window turned the window lighter while the mouse was over it. Only
+`:hover` and `:active` change such an element now, as in a browser. (#404)
+
 ### A lazy list keeps its place and its focused field
 
 With `key_of`, items added or removed before the first one in view leave that item and its offset

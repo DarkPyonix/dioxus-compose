@@ -30,7 +30,7 @@ use compose_rust::drawing::DrawList;
 use compose_rust::fonts::FontRefs;
 use compose_rust::protocol::{Mutation, PropertyValue};
 use compose_rust::schema::{
-    AnimationControl, AnimationEvents, Color, Modifier, Paint, PropertyKind,
+    AnimationControl, AnimationEvents, Color, ColorRole, Modifier, Paint, PropertyKind,
     TextAlign as WireAlign, TextOverflow, TileMode, TypeRole, WidgetKind,
 };
 use compose_rust::spans::{TextSpan, TextSpans};
@@ -499,6 +499,24 @@ impl Default for PlanBridge {
         Self::new()
     }
 }
+
+/// How an element that takes clicks looks under the mouse and while it is pressed: as its CSS
+/// says, with `:hover` and `:active`, as in a browser. Without these the renderer lays its own
+/// hover layer and press tint over it, which on a cover over the whole window is the window.
+/// The ring of keyboard focus stays the renderer's.
+const CSS_ONLY_LOOK: [Modifier; 2] = [
+    // A fill, though it shows nothing: with none the renderer draws its own.
+    Modifier::HoverStyle {
+        fill: Some(Paint::Role(ColorRole::Surface)),
+        fill_alpha: 0.0,
+        border: None,
+        content_alpha: 1.0,
+    },
+    Modifier::PressFeedback {
+        scale: 1.0,
+        tint_alpha: 0.0,
+    },
+];
 
 impl PlanBridge {
     pub fn new() -> Self {
@@ -2450,6 +2468,7 @@ impl PlanBridge {
         }
         if let Some(handler_id) = click {
             modifiers.push(Modifier::Clickable { handler_id });
+            modifiers.extend(CSS_ONLY_LOOK);
         }
         let semantics = semantics_of(node, clicks);
         if let Some(semantics) = &semantics {
