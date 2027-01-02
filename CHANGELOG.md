@@ -16,6 +16,15 @@ focus is kept while it is scrolled out of sight, with its unfinished input-metho
 `RangeRequest` also carries the first item in view and the focused one, so `RangeRequest::new`
 takes four arguments. (DarkPyonix/compose-rust#1395, DarkPyonix/compose-rust#1396)
 
+### Widgets take their modifiers through a trait
+
+A screen is written as before. The modifiers of 44 widgets, and of `WebView` (`width`, `padding`,
+`background` and the rest), are now methods of `ModifierExtension`, which the prelude exports: a file
+that imports a widget by name and not the prelude has to import `dioxus_compose::ModifierExtension`
+as well. They are no longer fields of a widget's `Props` struct. A widget that sets no modifier sends
+no modifier record, where it sent two empty ones, and a `shape_role` comes back when the
+`corner_radius` over it is taken away. (#408)
+
 ### An `Image` says when its picture could not be drawn
 
 `Image` takes `on_error`, which gives an `ImageFailure`: a reason (`Unreadable`, `TooLarge` or
@@ -25,6 +34,12 @@ takes four arguments. (DarkPyonix/compose-rust#1395, DarkPyonix/compose-rust#139
 
 `window` takes `title_bar_height` in dp. macOS centres the window buttons of a full size window in
 a bar of that height; the other platforms ignore it. (DarkPyonix/compose-rust#1302)
+
+### HTML: a row's padding no longer widens it
+
+A flex row sized by its content, with an item that adds less than its own base size (an icon with
+`flex: none` and a negative margin), counted every other item that can wrap as at least as wide as
+the row's own padding and border. The row now takes what its items ask for. (#408)
 
 ### HTML: one page's colours no longer take an icon from another page
 

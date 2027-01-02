@@ -97,10 +97,10 @@ fn first_text_node(mutations: &[Mutation<'_>]) -> u32 {
 
 /// A `Text` marked as streaming that only grew sends the tail, and nothing else.
 ///
-/// This is what lets a paragraph of a streamed document grow without the whole paragraph
-/// crossing the boundary again on every token.
+/// This is what lets a long streamed paragraph grow without the whole paragraph crossing
+/// the boundary again on every token.
 #[test]
-fn fr37_a_streaming_text_that_grows_sends_only_the_tail() {
+fn fr9_a_streaming_text_that_grows_sends_only_the_tail() {
     use dioxus_compose::PropertyKind;
     use dioxus_compose::protocol::PropertyValue;
     use std::sync::Mutex;
@@ -164,7 +164,7 @@ fn fr37_a_streaming_text_that_grows_sends_only_the_tail() {
 
 /// A `Text` that is not marked keeps sending its whole string, as it always did.
 #[test]
-fn fr37_an_unmarked_text_still_sends_the_whole_string() {
+fn fr9_an_unmarked_text_still_sends_the_whole_string() {
     use dioxus_compose::protocol::PropertyValue;
     use std::sync::Mutex;
 
@@ -199,7 +199,7 @@ fn fr37_an_unmarked_text_still_sends_the_whole_string() {
 /// A press on a link run reaches the `Text`'s `on_link` with the value the run was given,
 /// and two links in one string report two different values.
 #[test]
-fn fr37_a_link_run_reports_its_own_value_to_on_link() {
+fn fr26_a_link_run_reports_its_own_value_to_on_link() {
     use dioxus_compose::protocol::{HostEvent, PropertyValue};
     use dioxus_compose::schema::{EventPayload, PropertyKind};
     use dioxus_compose::spans::{TextSpan, TextSpans};
