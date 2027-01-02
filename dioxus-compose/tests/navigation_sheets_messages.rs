@@ -58,6 +58,7 @@ fn records(batch: &[u8]) -> Vec<Record> {
                 duration,
                 placement,
                 offset_dp,
+                window_id: _,
             } => Some(Record::Message {
                 handler_id,
                 text: text.to_owned(),

@@ -366,6 +366,8 @@ impl Prop {
 struct LayerSpec {
     area: Rect,
     corners: Option<[f32; 4]>,
+    /// The smoothing of those corners, where they are not plain arcs.
+    curve: Option<f32>,
     tiles: Vec<Rect>,
     paint: Paint,
 }
@@ -401,9 +403,6 @@ struct Placed {
     /// The text-input handler of a box whose element takes text input, and that element.
     /// The handler is what marks the box to the renderer.
     text_input: Option<(u64, NodeId)>,
-    /// Whether the renderer was told the box takes text input, and so runs an input
-    /// method on it while it has the focus.
-    text_input_marked: bool,
     /// The pointer subscription as sent: the handler, the DOM node, the kinds taken, the
     /// cursor and the user-select values.
     pointer: Option<PointerSent>,
@@ -449,6 +448,9 @@ pub struct PlanBridge {
     zoom_sent: Option<f32>,
     /// The size the scroll of a whole-screen page was last given.
     viewport_sent: Option<(f32, f32)>,
+    /// The canvas colour the island root of a whole-screen page was last painted in, and
+    /// `None` while it paints nothing.
+    island_fill: Option<Rgba>,
     nodes: HashMap<PlanKey, Placed>,
     handlers: HashMap<u64, BridgeHandler>,
     /// The plan applied last, or only its revision when it was lent rather than handed over.
@@ -519,6 +521,7 @@ impl PlanBridge {
             zoom: 1.0,
             zoom_sent: None,
             viewport_sent: None,
+            island_fill: None,
             nodes: HashMap::new(),
             handlers: HashMap::new(),
             previous: None,
@@ -611,7 +614,7 @@ impl PlanBridge {
     pub fn runs_input_method(&self, node: NodeId) -> bool {
         self.nodes
             .get(&PlanKey::Node(node))
-            .is_some_and(|placed| placed.text_input_marked)
+            .is_some_and(|placed| placed.text_input.is_some())
     }
 
     /// The scroll node every page is placed in, once a plan has been applied. A caller that
@@ -630,6 +633,14 @@ impl PlanBridge {
     pub fn focus_target_id(&self, node: NodeId) -> Option<u32> {
         self.node_id(PlanKey::Field(node))
             .or_else(|| self.node_id(PlanKey::Node(node)))
+    }
+
+    /// Whether the renderer says when `node` gains and loses the focus, which it does for the
+    /// text fields: they take the focus from a press by themselves.
+    pub(crate) fn reports_focus(&self, node: NodeId) -> bool {
+        self.nodes
+            .get(&PlanKey::Field(node))
+            .is_some_and(|placed| matches!(placed.kind, PlanKind::TextField(_)))
     }
 
     /// Whether the renderer node drawn for `key` is inside the one drawn for `ancestor`.
@@ -716,6 +727,42 @@ impl PlanBridge {
             property: PropertyKind::IslandZoom,
             value: PropertyValue::Float(self.zoom),
         });
+    }
+
+    /// Paints the island root of a whole-screen page in the page's canvas colour, and
+    /// clears it when the page has none.
+    ///
+    /// The window fills the band above its content, the strip beside its own buttons, with
+    /// the colour its root node paints, and with the design system's background when the
+    /// root paints none. The canvas colour is drawn by the page node, two levels below the
+    /// island root, where the window does not look, so a dark page sat under a band in the
+    /// theme's light background. A browser paints the canvas over the whole window, and
+    /// the root carrying the colour gives the band the page's colour in the same way.
+    fn sync_island_fill(&mut self, page: &PlanNode, batch: &mut Batch) {
+        let Some(island) = self.island_node else {
+            return;
+        };
+        let fill = page.modifiers.iter().find_map(|modifier| match modifier {
+            PlanModifier::Background(color) => Some(*color),
+            _ => None,
+        });
+        if fill == self.island_fill {
+            return;
+        }
+        self.island_fill = fill;
+        batch.write(Mutation::SetModifier {
+            node_id: island,
+            index: self.island_fill_slot(),
+            modifier: fill.map_or(Modifier::Empty, |color| {
+                Modifier::Background(literal(color))
+            }),
+        });
+    }
+
+    /// The modifier slot the island root's colour is written in: after its fill and the
+    /// size observation when it has one.
+    fn island_fill_slot(&self) -> u16 {
+        if self.island_token.is_some() { 3 } else { 2 }
     }
 
     /// Writes into `batch` what turns the renderer's tree into `plan`: everything on the
@@ -947,6 +994,7 @@ impl PlanBridge {
             }
         }
         self.sync_zoom(viewport, batch);
+        self.sync_island_fill(&plan.root, batch);
         let asked = match &changes_seen {
             Some((revision, moved, kind_changed)) => {
                 Asked::of(clicks, *revision, *moved, kind_changed)
@@ -1450,7 +1498,6 @@ impl PlanBridge {
                 keys: None,
                 key_up: None,
                 text_input: None,
-                text_input_marked: false,
                 pointer: None,
                 shown: String::new(),
                 active_descendant: None,
@@ -2388,8 +2435,7 @@ impl PlanBridge {
                 );
                 handler = Some(handler_id);
             }
-            placed.text_input_marked =
-                write_text_input_mark(batch, placed.id, handler) && handler.is_some();
+            write_text_input_mark(batch, placed.id, handler);
         }
 
         let mut modifiers = wire_modifiers(node, &pins, pin_origin);
@@ -2497,6 +2543,7 @@ impl PlanBridge {
             node_size(node)
         };
         let corners = node_corners(node);
+        let curve = node_corner_curve(node);
         for modifier in &node.modifiers {
             let PlanModifier::BackgroundBrush {
                 brush,
@@ -2532,6 +2579,7 @@ impl PlanBridge {
             specs.push(LayerSpec {
                 area: *area,
                 corners: corners.filter(|_| covers_node),
+                curve: curve.filter(|_| covers_node),
                 tiles: tiles(area, tile, *repeat_x, *repeat_y),
                 paint,
             });
@@ -2558,6 +2606,9 @@ impl PlanBridge {
                 bottom_right,
                 bottom_left,
             });
+        }
+        if let Some(smoothing) = spec.curve {
+            modifiers.push(Modifier::CornerCurve { smoothing });
         }
         modifiers.push(Modifier::Clip(true));
         for (index, modifier) in modifiers.into_iter().enumerate() {
@@ -2705,15 +2756,13 @@ fn text_input_target(node: &PlanNode, clicks: &dyn ClickTargets) -> Option<NodeI
 
 /// Tells the renderer that the box `node_id` takes text input, reported to `handler`, or,
 /// with `None`, that it no longer does. Called only when that changes, so an unchanged
-/// frame writes nothing. Returns whether the renderer was told.
-///
-/// The pinned renderer has no property for it yet, so nothing is written, the box stays
-/// without an input method, and its keys stay with the page as they always have. Once it
-/// has one, this writes `PropertyKind::OnTextInput` with the handler id, or
-/// `PropertyValue::None`, and returns `true`.
-fn write_text_input_mark(batch: &mut Batch, node_id: u32, handler: Option<u64>) -> bool {
-    let _ = (batch, node_id, handler);
-    false
+/// frame writes nothing.
+fn write_text_input_mark(batch: &mut Batch, node_id: u32, handler: Option<u64>) {
+    batch.write(Mutation::SetProp {
+        node_id,
+        property: PropertyKind::OnTextInput,
+        value: handler.map_or(PropertyValue::None, |id| PropertyValue::Integer(id as i64)),
+    });
 }
 
 /// Whether the text field of the element `dom` is inside `node`.
@@ -2857,6 +2906,9 @@ fn wire_modifiers(
                 bottom_right: corners.bottom_right,
                 bottom_left: corners.bottom_left,
             },
+            PlanModifier::CornerCurve(smoothing) => Modifier::CornerCurve {
+                smoothing: *smoothing,
+            },
             PlanModifier::Shadow {
                 x,
                 y,
@@ -2929,6 +2981,7 @@ fn pin_modifiers(out: &mut Vec<Modifier>, pins: &[AnimatedProperty], origin: (f3
         matches!(
             modifier,
             Modifier::CornerEach { .. }
+                | Modifier::CornerCurve { .. }
                 | Modifier::Shadow { .. }
                 | Modifier::Background(_)
                 | Modifier::Border { .. }
@@ -3037,6 +3090,14 @@ fn node_corners(node: &PlanNode) -> Option<[f32; 4]> {
             corners.bottom_right,
             corners.bottom_left,
         ]),
+        _ => None,
+    })
+}
+
+/// The smoothing of a node's rounded corners, if they are not plain arcs.
+fn node_corner_curve(node: &PlanNode) -> Option<f32> {
+    node.modifiers.iter().find_map(|modifier| match modifier {
+        PlanModifier::CornerCurve(smoothing) => Some(*smoothing),
         _ => None,
     })
 }
@@ -3680,8 +3741,8 @@ mod text_input_tests {
         assert_eq!(handler.event, BridgeEvent::TextInput);
         assert_eq!(handler.node, terminal);
         assert!(
-            !bridge.runs_input_method(terminal),
-            "a renderer that was not told runs no input method on the box"
+            bridge.runs_input_method(terminal),
+            "the renderer runs an input method on a marked box"
         );
 
         // A frame in which the page says the same keeps the mark it gave.
@@ -3696,6 +3757,7 @@ mod text_input_tests {
         frame(&mut dom, &mut bridge);
         let terminal = dom.element_by_id("terminal").expect("the box is there");
         assert_eq!(mark(&bridge, terminal), None, "no listener, no mark");
+        assert!(!bridge.runs_input_method(terminal));
         assert_eq!(
             bridge.handler(handler_id),
             None,

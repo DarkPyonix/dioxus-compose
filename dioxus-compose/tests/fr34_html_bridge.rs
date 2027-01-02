@@ -653,6 +653,34 @@ fn fr42_overflow_hidden_sends_clip_visible_does_not() {
     );
 }
 
+fn squircle() -> Element {
+    rsx! {
+        div { style: "width: 200px; height: 100px; border-radius: 26px; corner-shape: squircle; background-color: rgb(255, 0, 0); box-shadow: 0 2px 4px rgb(0, 0, 0)" }
+    }
+}
+
+/// The curve goes to the renderer right after the corners it curves, before what is drawn in
+/// that shape.
+#[test]
+fn fr34_corner_shape_reaches_the_renderer_with_the_corners() {
+    let mut host = Host::html(squircle, config);
+    let first = tree(records(host.rebuild().unwrap()));
+    let modifiers = modifiers_of(
+        &first,
+        node_with(&first, &Modifier::Background(rgb(255, 0, 0))),
+    );
+    let at = |wanted: fn(&Modifier) -> bool| {
+        modifiers
+            .iter()
+            .position(wanted)
+            .unwrap_or_else(|| panic!("a modifier is missing: {modifiers:?}"))
+    };
+    let corners = at(|modifier| matches!(modifier, Modifier::CornerEach { .. }));
+    let curve = at(|modifier| matches!(modifier, Modifier::CornerCurve { .. }));
+    let shadow = at(|modifier| matches!(modifier, Modifier::Shadow { .. }));
+    assert!(corners + 1 == curve && curve < shadow, "{modifiers:?}");
+}
+
 fn rounded_scroller() -> Element {
     rsx! {
         div { style: "width: 120px; overflow-x: auto; border-radius: 8px; background-color: rgb(0, 0, 255)",

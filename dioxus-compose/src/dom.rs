@@ -64,6 +64,7 @@ use crate::paint::motion::{
 #[cfg(feature = "frame-phases")]
 use crate::paint::plan::PlanStats;
 use crate::paint::plan::{ColourResolver, IncrementalPlan, Plan, PlanChange, plan_from_images};
+pub(crate) use pointer::PressFocus;
 pub use pointer::{
     AppRegion, Cursor, PointerInput, PointerKind, PointerSubscription, PointerType, UserSelect,
     WheelMode,
@@ -275,6 +276,14 @@ fn apply_appearance(list: &mut DisplayList, appearance_is_none: impl Fn(NodeId) 
     }
 }
 
+/// Says on each entry whether the page does something with a press on it, which the document
+/// does not know: listeners are the page's.
+fn mark_presses(list: &mut DisplayList, takes_press: impl Fn(NodeId) -> bool) {
+    for entry in &mut list.entries {
+        entry.takes_press = takes_press(entry.node);
+    }
+}
+
 /// How an [`HtmlDom`] is set up.
 pub struct HtmlConfig {
     /// Author stylesheets, applied in order after the user-agent sheet, as if each were a
@@ -402,6 +411,9 @@ pub struct HtmlDom {
     /// (listeners, clicks, keys, semantics, cursor, user-select). Holds only for a bridge
     /// whose previous plan was made at `layout_revision` `from`.
     answers_changed: AnswersChanged,
+    /// Whether a render since the last layout added or removed a listener. An entry of the
+    /// display list says whether its box takes presses, so none is reused then.
+    listeners_changed: bool,
     /// Focus requests queued from `MountedData::set_focus`.
     focus_requests: Rc<RefCell<Vec<(NodeId, bool)>>>,
     /// `showModal()` (true) and `close()` (false) calls queued from [`DialogElement`].
@@ -547,6 +559,7 @@ impl HtmlDom {
             planned_revision: None,
             planned_from: None,
             answers_changed: AnswersChanged::default(),
+            listeners_changed: false,
             focus_requests: Rc::default(),
             dialog_requests: Rc::default(),
             modal_dialogs: std::collections::HashSet::new(),
@@ -607,6 +620,7 @@ impl HtmlDom {
         if self.state.listeners_dirty {
             self.pointer.kinds.borrow_mut().take();
             self.state.listeners_dirty = false;
+            self.listeners_changed = true;
         }
         self.flush_mounts();
     }
@@ -854,6 +868,8 @@ impl HtmlDom {
         }
         let style_span = frame_phase!(StyleResolve);
         let stylesheet_dirty = std::mem::take(&mut self.state.stylesheet_dirty);
+        let listeners_changed =
+            std::mem::take(&mut self.listeners_changed) || self.state.listeners_dirty;
         // Only styles changed, on particular nodes: the boxes are the ones of the last
         // build, and an entry whose node and the nodes around it kept their styles, and
         // whose box sits where it did, can be taken from the last list.
@@ -1012,6 +1028,8 @@ impl HtmlDom {
         // Motions a renderer plays are described anew on every build, so a build that
         // describes them takes nothing from the list before.
         let reuse = styles_only
+            // An entry says whether its box takes presses.
+            && !listeners_changed
             && !described
             && was_initialized
             && self.incremental_paint
@@ -1045,6 +1063,7 @@ impl HtmlDom {
             let mut list = built.list;
             // After the last use of `playing`, which holds the motion state mutably.
             apply_appearance(&mut list, |node| self.appearance_is_none(node));
+            mark_presses(&mut list, |node| self.takes_press(node));
             if animating {
                 list.transitions = transitions(&scan, self.current.as_ref(), &list);
             }
@@ -1073,6 +1092,7 @@ impl HtmlDom {
             );
             let mut list = built.list;
             apply_appearance(&mut list, |node| self.appearance_is_none(node));
+            mark_presses(&mut list, |node| self.takes_press(node));
             let change = match built.prior {
                 PriorChanges::Taken(taken) => ListChange::Known(taken.diff(&list)),
                 PriorChanges::Whole(whole) => ListChange::Since(Some(whole)),
@@ -1140,9 +1160,12 @@ impl HtmlDom {
             self.layout_work = crate::layout::work();
         }
         self.send_resizes();
+        if std::mem::take(&mut self.pointer.look_again) {
+            self.follow_pointer();
+        }
         self.current
             .as_ref()
-            .expect("the display list was stored on the line above")
+            .expect("the display list was stored above")
     }
 
     /// Delivers `resize` to each element whose content box size changed in the layout
@@ -1397,13 +1420,7 @@ impl HtmlDom {
         if scrolls.reported.is_empty() {
             list.hit_test(x, y)
         } else {
-            list.hit_test_scrolled(x, y, |id| {
-                scrolls
-                    .reported
-                    .get(&id)
-                    .map(|pos| (pos.x as f32, pos.y as f32))
-                    .unwrap_or((0.0, 0.0))
-            })
+            list.hit_test_scrolled(x, y, |container| scrolls.offset(container))
         }
     }
 
@@ -1962,16 +1979,20 @@ impl HtmlDom {
 
     /// What a renderer calls when it reports where the scroll container `node` is, in the
     /// page's CSS pixels: keeps the position for `MountedData::get_scroll_offset` and
-    /// `get_scroll_size`, and sends `scroll` to the element's own handler. Like a
-    /// browser's `scroll` on an element, it does not bubble.
+    /// `get_scroll_size`, moves `:hover` to what is under a resting pointer now, and sends
+    /// `scroll` to the element's own handler. Like a browser's `scroll` on an element, it
+    /// does not bubble.
     pub fn scroll_changed(&mut self, node: NodeId, position: ScrollPosition) {
+        self.pointer.forget_touch();
         let previous = self.scrolls.borrow_mut().reported.insert(node, position);
-        if previous != Some(position)
-            && self.layout_state.positions.values().any(|&pos| {
+        if previous != Some(position) {
+            if self.layout_state.positions.values().any(|&pos| {
                 pos == style::properties::generated::longhands::position::computed_value::T::Sticky
-            })
-        {
-            self.state.dirty = true;
+            }) {
+                self.state.dirty = true;
+                self.pointer.look_again = true;
+            }
+            self.follow_pointer();
         }
         if self.state.listeners(node).contains(&"scroll")
             && let Some(element) = self.state.element_of(node)
@@ -2967,6 +2988,14 @@ impl RenderedElementBacking for MountedElement {
     }
 }
 
+/// Whether an element of the kind of `node` can take the focus: one with a `tabindex` of any
+/// value, or a control. Whether it is disabled is not asked.
+fn can_take_focus(node: &blitz_dom::Node) -> bool {
+    node.attr(local("tabindex"))
+        .is_some_and(|value| value.trim().parse::<i32>().is_ok())
+        || is_focusable_control(node)
+}
+
 fn is_tab_focusable(doc: &BaseDocument, _id: NodeId, node: &blitz_dom::Node) -> bool {
     if let Some(tabindex) = node
         .attr(local("tabindex"))
@@ -2974,16 +3003,19 @@ fn is_tab_focusable(doc: &BaseDocument, _id: NodeId, node: &blitz_dom::Node) -> 
     {
         return tabindex >= 0;
     }
+    let _ = doc;
+    is_focusable_control(node)
+}
+
+/// Whether `node` is an element that takes the focus without a `tabindex`.
+fn is_focusable_control(node: &blitz_dom::Node) -> bool {
     match form::tag(node) {
         Some("input") => !node
             .attr(local("type"))
             .is_some_and(|t| t.eq_ignore_ascii_case("hidden")),
         Some("button" | "select" | "textarea") => true,
         Some("a") => node.attr(local("href")).is_some(),
-        _ => {
-            let _ = doc;
-            false
-        }
+        _ => false,
     }
 }
 

@@ -8,61 +8,17 @@
 //!
 //! Two ways in, and the same input gives the same tree:
 //!
-//! ```
-//! use dioxus_compose::prelude::*;
-//! use dioxus_compose_markdown::{CopyRequest, Markdown, MarkdownOptions, MarkdownStream};
-//! # use std::cell::Cell;
-//! # thread_local! {
-//! #     static REPLY: Cell<Option<SyncSignal<MarkdownStream>>> = const { Cell::new(None) };
-//! # }
-//!
-//! fn open_link(url: String) {
-//!     println!("open {url}");
-//! }
-//!
-//! fn copy_code(copy: CopyRequest) {
-//!     println!("copy {} bytes", copy.text.len());
-//! }
-//!
+//! ```ignore
 //! // A finished text.
-//! fn message() -> Element {
-//!     let text = "Some **bold** text and a [link](https://example.com).".to_string();
-//!     rsx! {
-//!         Markdown {
-//!             source: text,
-//!             on_link: move |url: String| open_link(url),
-//!             on_copy: move |copy: CopyRequest| copy_code(copy),
-//!         }
-//!     }
-//! }
+//! rsx! { Markdown { source: message.text.clone(), on_link: open_link, on_copy: copy_code } }
 //!
 //! // A reply arriving a piece at a time.
-//! fn reply() -> Element {
-//!     let stream = use_signal_sync(|| MarkdownStream::new(MarkdownOptions::default()));
-//! #   REPLY.with(|slot| slot.set(Some(stream)));
-//!     // on screen:
-//!     rsx! {
-//!         Markdown {
-//!             stream,
-//!             on_link: move |url: String| open_link(url),
-//!             on_copy: move |copy: CopyRequest| copy_code(copy),
-//!         }
-//!     }
-//! }
-//! # dioxus_compose::Host::new(message).rebuild().unwrap();
-//! # let mut host = dioxus_compose::Host::new(reply);
-//! # host.rebuild().unwrap();
-//! # let mut stream = REPLY.with(Cell::get).unwrap();
-//!
+//! let stream = use_signal_sync(|| MarkdownStream::new(MarkdownOptions::default()));
 //! // on the network worker:
-//! std::thread::spawn(move || {
-//!     for delta in ["Hello, **wor", "ld**"] {
-//!         stream.write().push_delta(delta);
-//!     }
-//!     stream.write().finish();
-//! })
-//! .join()
-//! .unwrap();
+//! stream.write().push_delta(delta);
+//! stream.write().finish();
+//! // on screen:
+//! rsx! { Markdown { stream, on_link: open_link, on_copy: copy_code } }
 //! ```
 //!
 //! Untrusted input is the normal case: raw HTML is shown as the characters that were

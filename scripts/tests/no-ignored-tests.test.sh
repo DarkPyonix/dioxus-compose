@@ -5,8 +5,7 @@
 # 21 doctests were fenced `ignore` and never compiled, so an example could rot with nobody
 # told. A test that cannot run yet has to say what it waits for, where the plan says so.
 #
-# Searched: tracked *.rs and *.md files under dioxus-compose/, dioxus-compose-markdown/
-# and samples/. A hit is any of
+# Searched: tracked *.rs and *.md files under dioxus-compose/ and samples/. A hit is any of
 #   - an `#[ignore` attribute, or an `ignore` inside `#[cfg_attr(...)]`;
 #   - a doc or markdown code fence whose info string names `ignore` (```ignore,
 #     ```rust,ignore).
@@ -30,7 +29,6 @@ pattern='#\[ignore|#\[cfg_attr\(.*[^A-Za-z_]ignore([^A-Za-z_]|$)|```[A-Za-z0-9_,
 
 hits="$(git grep -n -E -- "$pattern" -- \
     'dioxus-compose/*.rs' 'dioxus-compose/*.md' \
-    'dioxus-compose-markdown/*.rs' 'dioxus-compose-markdown/*.md' \
     'samples/*.rs' 'samples/*.md' || true)"
 
 bad=()

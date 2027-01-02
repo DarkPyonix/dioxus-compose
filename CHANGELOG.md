@@ -2,6 +2,84 @@
 
 ## Unreleased
 
+### Known problem: a held Alt can be reported as let go
+
+When the layout changes under a resting pointer while Alt is held, a code editor's hover event says
+that Alt was let go, so a card shown for the held key can close by itself. Moving the pointer brings
+it back. The fix is in the next version. (DarkPyonix/compose-rust#1419)
+
+### An editor's undo history can belong to its document
+
+`CodeEditor` takes `document_key`, a name for the document it shows. The undo history and the
+selection then move with the document to an editor in another window, and are there again when
+an editor comes back to it. The name has to be one document's alone: a path also names the same
+path on another computer. (DarkPyonix/compose-rust#1296)
+
+### HTML: the pointer finds the row it is over in a scrolled container
+
+Inside a container that was scrolled, `:hover`, `:active` and the pointer listeners went to
+the box that would have been there with nothing scrolled. They go to the one that is drawn
+there. (#374)
+
+The same goes for what a box with `overflow: hidden`, or a panel of its own, holds inside a
+scrolled container: a button in a list row was missed and the row found instead, and the part
+of an inner panel that a scroll brought into view was never found.
+
+### HTML: `:hover` follows a scroll under a pointer that rests
+
+When a list scrolled under a pointer that did not move, `:hover` stayed on the row that had been
+there. It goes to the row that is under the pointer now, as in a browser. (#390)
+
+### HTML: `:hover` shows at once in a page inside an `HtmlView`
+
+A page in an `HtmlView` or a `DioxusView` showed a new `:hover` or `:active` only when something
+else redrew the page, and kept the old one as long. It follows the pointer now, as a page that
+is the whole window already did. (#374)
+
+### An application quits cleanly with a page open
+
+A process that ended with an `HtmlView`, a `WidgetView` or a `DioxusView` still mounted could
+end in a panic on its way out, and the system then reported a crash. It ends normally.
+
+### HTML: a transparent box that takes presses keeps its place in the order
+
+A box with a `z-index` below a list's could take the list's presses when it painted nothing
+and came later in the page, as a scrim behind an open menu does. The list gets them, as in a
+browser.
+
+### `CodeEditorHandle::focus`
+
+Gives the editor the keyboard, for an application that opened a file from a list or a search
+field. It works for an editor on its own, inside a page, and one made in the same call.
+
+### HTML: `corner-shape` is drawn
+
+`@supports (corner-shape: squircle)` was true and the corner was still drawn as a plain arc,
+so a page that gives its squircles a larger radius looked much too round. `square`,
+`squircle` and any `superellipse()` above 1 are now drawn, on the background, the border, the
+shadow and the edge `overflow: hidden` cuts at. The other values (`bevel`, `scoop`, `notch`
+and `superellipse()` below 1), and a box whose four corners have different shapes, are still
+drawn as `round`, and `@supports` is true for them too, because the style engine can only turn
+the property on or off as a whole. (#372)
+
+### HTML: an input method on a focusable box
+
+An element with a `tabindex` that listens for `compositionstart`, `compositionupdate` or
+`compositionend` takes text from the platform's input method while it has the focus, though it
+is not a field. The composition arrives as those events, and text committed without one as
+`input`. A key its `onkeydown` prevents does not reach the input method, so such an element
+should prevent only the keys it handles itself and take characters from `input`.
+
+### HTML: a press moves the focus
+
+Pressing an element that can take the focus focuses it, as in a browser, whether or not it
+has a `click` or pointer handler: one with a `tabindex` of any value, a control, or a link
+with `href`, or the nearest such element around the press. A press on anything else ends the
+page's focus. `prevent_default` in `onmousedown` or `onpointerdown` keeps the focus where it
+is. A finger moves it when it is lifted, so scrolling does not raise the keyboard. Before,
+only a clickable box took the focus from a press, so a `div` with a `tabindex` and an
+`onkeydown` never heard a key after a click in it.
+
 ### HTML: blitz-dom 0.3.0-beta.7
 
 The HTML and CSS path runs on blitz-dom 0.3.0-beta.7 (with blitz-html and blitz-traits of

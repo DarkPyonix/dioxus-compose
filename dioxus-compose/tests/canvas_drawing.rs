@@ -198,21 +198,76 @@ fn fr17_an_unchanged_command_list_allocates_nothing() {
     );
 }
 
-#[test]
-fn fr17_a_point_heavy_path_crosses_as_an_asset_id() {
-    let list = DrawList::builder()
-        .polyline_ref(Paint::Role(ColorRole::Primary), 7, 2.0)
-        .build();
+/// A filled area under a curve, and the curve stroked on top: the chart the Ember monitor
+/// draws, built from the names this crate exports and nothing from compose-rust directly.
+fn area_chart(samples: &[(f32, f32)]) -> DrawList {
+    let line = dioxus_compose::Path::monotone_cubic_through(samples);
+    let area = line
+        .clone()
+        .line_to(120.0, 60.0)
+        .line_to(0.0, 60.0)
+        .close()
+        .fill_type(PathFillType::NonZero);
+    DrawList::builder()
+        .path(&area, Some(Paint::Role(ColorRole::PrimaryContainer)), None)
+        .path(
+            &line,
+            None,
+            Some((Paint::Role(ColorRole::Primary), Stroke::new(1.5).round())),
+        )
+        .build()
+}
 
-    // However many points the path has, the record is the same size, because the points
-    // never enter it.
-    assert_eq!(list.as_bytes().len(), dioxus_compose::drawing::COMMAND_LEN);
+fn area_chart_app() -> Element {
+    let samples = use_signal(|| {
+        vec![
+            (0.0_f32, 50.0_f32),
+            (30.0, 20.0),
+            (60.0, 35.0),
+            (120.0, 5.0),
+        ]
+    });
+    rsx! {
+        Canvas { commands: area_chart(&samples()) }
+    }
+}
+
+#[test]
+fn fr17_a_path_chart_is_authored_in_rsx_alone() {
+    let mut host = Host::new(area_chart_app);
+    let records = canvas_records(host.rebuild().unwrap());
     assert_eq!(
-        list.decode().unwrap()[0],
-        DrawCommand::PolylineRef {
-            paint: Paint::Role(ColorRole::Primary),
-            asset_id: 7,
-            stroke_width: 2.0,
-        },
+        records.len(),
+        1,
+        "one Canvas carries the chart: {records:?}"
     );
+
+    let commands = DrawList::from_bytes(records[0].1.clone()).decode().unwrap();
+    let paths: Vec<_> = commands
+        .iter()
+        .filter_map(|command| match command {
+            DrawCommand::Path {
+                paint,
+                stroke_width,
+                point_count,
+                ..
+            } => Some((*paint, *stroke_width, *point_count)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        paths.len(),
+        2,
+        "a filled area and a stroked line: {commands:#?}"
+    );
+
+    // The fill comes first so the line sits on top, and both keep their colour roles for the
+    // design system to resolve.
+    assert_eq!(paths[0].0, Paint::Role(ColorRole::PrimaryContainer));
+    assert_eq!(paths[0].1, 0.0, "a stroke width of zero fills");
+    assert_eq!(paths[1].0, Paint::Role(ColorRole::Primary));
+    assert_eq!(paths[1].1, 1.5);
+    // The curve's points travel in the list itself, so the area has the line's points plus
+    // the two corners that close it.
+    assert_eq!(paths[0].2, paths[1].2 + 2);
 }

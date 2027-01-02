@@ -510,7 +510,15 @@ fn fr36_notification_records_are_in_the_protocol_vectors() {
         let mut kinds = Vec::new();
         let mut position = 0;
         while position < bytes.len() {
-            let event = decode_event(&bytes[position..]).unwrap();
+            // An event is read from what is left of the buffer, except a web view's: that
+            // one must end where its record ends, and its header gives the whole length.
+            let stated = usize::from(u16::from_le_bytes([
+                bytes[position + 2],
+                bytes[position + 3],
+            ]));
+            let event = decode_event(&bytes[position..])
+                .or_else(|_| decode_event(&bytes[position..position + stated]))
+                .unwrap();
             // A record's header gives only its fixed part; a string or a blob some events
             // carry follows it. Writing the event again gives the whole length, whatever
             // the event, so a payload added to the protocol later is stepped over too.

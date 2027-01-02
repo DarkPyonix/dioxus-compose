@@ -29,6 +29,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::marker::PhantomData;
+use std::mem::ManuallyDrop;
 use std::pin::pin;
 use std::rc::Rc;
 use std::task::Context;
@@ -80,6 +81,9 @@ struct Island {
     /// The size the page's layout gave the widget's box, as the tree reads it with
     /// [`use_widget_box`].
     box_size: Signal<(f32, f32)>,
+    /// Which sides of the box the page's stylesheet left `auto`, width then height: on
+    /// those the box takes the size the renderer measures for the tree.
+    auto_axes: Signal<(bool, bool)>,
     /// Counts the props the tree's root was handed. The root reads it, so a new count draws
     /// the root again.
     props_drawn: Signal<u64>,
@@ -87,13 +91,19 @@ struct Island {
 
 #[derive(Default)]
 struct Registry {
-    islands: HashMap<u32, Island>,
+    /// Dropped one by one as their handles go, never with the thread: a `VirtualDom` hands its
+    /// signals back to a thread local of its own on drop, and when the thread ends that one may
+    /// be gone first, where the panic ends the process.
+    islands: ManuallyDrop<HashMap<u32, Island>>,
     next_token: u32,
     next_slot: u32,
     free_slots: Vec<u32>,
     /// The pages that need another frame: a widget was written that the renderer has not
     /// measured, or a widget tree changed after the page was laid out.
     pending: HashSet<u32>,
+    /// The editor of each page that was asked to take the keyboard, by the page. The page
+    /// writes it with its own focus, whose change would otherwise take the keyboard back.
+    focus: HashMap<u32, u32>,
 }
 
 impl Registry {
@@ -163,7 +173,10 @@ impl IslandHandle {
                 let box_size = dom.in_scope(ScopeId::ROOT, || {
                     Signal::new_in_scope((0.0, 0.0), ScopeId::ROOT)
                 });
-                dom.provide_root_context(WidgetBox(box_size));
+                let auto_axes = dom.in_scope(ScopeId::ROOT, || {
+                    Signal::new_in_scope((true, true), ScopeId::ROOT)
+                });
+                dom.provide_root_context(WidgetBox(box_size, auto_axes));
                 let props_drawn =
                     dom.in_scope(ScopeId::ROOT, || Signal::new_in_scope(0, ScopeId::ROOT));
                 dom.provide_root_context(PropsDrawn(props_drawn));
@@ -187,6 +200,7 @@ impl IslandHandle {
                         size: None,
                         dirty: false,
                         box_size,
+                        auto_axes,
                         props_drawn,
                     },
                 );
@@ -501,6 +515,12 @@ pub(crate) fn render_islands(owner: u32, batch: &mut Batch) {
             if island.owner != owner {
                 return false;
             }
+            if let crate::hooks::EditorRequest::Focus { .. } = request {
+                if let Some(editor) = island.renderer.editor_node(token) {
+                    registry.focus.insert(owner, editor);
+                }
+                return true;
+            }
             std::mem::swap(island.renderer.batch_mut(), batch);
             island.renderer.apply_editor_request(request);
             std::mem::swap(island.renderer.batch_mut(), batch);
@@ -512,6 +532,12 @@ pub(crate) fn render_islands(owner: u32, batch: &mut Batch) {
     });
 }
 
+/// The code editor in the page `owner` that was asked to take the keyboard since the page last
+/// drew.
+pub(crate) fn take_focus(owner: u32) -> Option<u32> {
+    REGISTRY.with_borrow_mut(|registry| registry.focus.remove(&owner))
+}
+
 /// Asks the renderer how big every attached widget is, in one call, with at most `width`
 /// dp of room, and returns the page nodes whose measured size changed. A widget that was
 /// written in an earlier call is applied by now; one that was written in this call is not
@@ -520,7 +546,7 @@ pub(crate) fn refresh(owner: u32, width: f32) -> Vec<NodeId> {
     REGISTRY.with_borrow_mut(|registry| {
         let mut requests = MeasureRequests::new();
         let mut tokens = Vec::new();
-        for (&token, island) in &registry.islands {
+        for (&token, island) in registry.islands.iter() {
             if let (true, true, Some(root)) = (island.owner == owner, island.attached, island.root)
             {
                 let _ = requests.node(
@@ -660,7 +686,46 @@ pub(crate) fn owner_of_editor(token: u32) -> Option<u32> {
 /// The widget's box as the page's layout placed it, handed to the tree through its root
 /// context.
 #[derive(Clone, Copy)]
-struct WidgetBox(Signal<(f32, f32)>);
+#[cfg_attr(
+    not(feature = "webview"),
+    expect(dead_code, reason = "only a web view reads which sides are auto")
+)]
+struct WidgetBox(Signal<(f32, f32)>, Signal<(bool, bool)>);
+
+/// For the root of a widget tree placed in a page: the box the page gave it, and which
+/// sides of that box the stylesheet left `auto` (width, then height). The root is the
+/// tree's root component, or a component that one draws directly, so an application can
+/// give a web view its handlers in a root component of its own. `None` anywhere deeper,
+/// whose size its own parent decides.
+///
+/// A root with no size of its own, such as a web view, reads it to take the page's size on
+/// a side the stylesheet set and to say its own on a side left `auto`, where the box
+/// follows the tree.
+#[cfg(feature = "webview")]
+pub(crate) fn root_box() -> Option<((f32, f32), (bool, bool))> {
+    let runtime = dioxus_core::Runtime::try_current()?;
+    let scope = runtime.try_current_scope_id()?;
+    if scope != ScopeId::APP && runtime.parent_scope(scope) != Some(ScopeId::APP) {
+        return None;
+    }
+    let WidgetBox(size, auto_axes) = dioxus_core::try_consume_context::<WidgetBox>()?;
+    Some((size(), auto_axes()))
+}
+
+/// Records which sides of the box of widget `token` the page's stylesheet left `auto`.
+pub(crate) fn note_auto_axes(token: u32, auto_axes: (bool, bool)) {
+    REGISTRY.with_borrow_mut(|registry| {
+        let Some(island) = registry.islands.get_mut(&token) else {
+            return;
+        };
+        let mut signal = island.auto_axes;
+        if *signal.peek() != auto_axes {
+            island.dom.in_scope(ScopeId::ROOT, || signal.set(auto_axes));
+            let owner = island.owner;
+            registry.pending.insert(owner);
+        }
+    });
+}
 
 /// The size, in dp, that the page's layout gave the box this widget tree is in: `(0, 0)`
 /// until the page has been laid out once. A widget that should fill a box a stylesheet
@@ -670,7 +735,7 @@ struct WidgetBox(Signal<(f32, f32)>);
 ///
 /// Call it from inside a [`WidgetView`] tree only.
 pub fn use_widget_box() -> (f32, f32) {
-    let WidgetBox(size) = dioxus_core::consume_context::<WidgetBox>();
+    let WidgetBox(size, _) = dioxus_core::consume_context::<WidgetBox>();
     size()
 }
 

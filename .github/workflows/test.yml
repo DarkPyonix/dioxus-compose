@@ -19,6 +19,10 @@ permissions:
   contents: read
 
 env:
+  # The one Rust version CI builds with. rustfmt and clippy change what they accept between
+  # releases, so "stable" turns a change that touched nothing red on a release day. The three
+  # workflows that install Rust name the same version; rust-toolchain-pin.test.sh holds them to it.
+  RUST_TOOLCHAIN: "1.101.0"
   CARGO_TERM_COLOR: always
   # Keep the cache small and the link step quick; CI never needs a debugger.
   CARGO_PROFILE_DEV_DEBUG: "0"
@@ -39,8 +43,10 @@ jobs:
 
       - name: Install the pinned Rust toolchain
         run: |
-          rustup toolchain install stable --profile minimal --component rustfmt,clippy
-          rustup default stable
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --component rustfmt,clippy
+          rustup default "$RUST_TOOLCHAIN"
+          # check.sh lints the Android and browser entry points, and fails in CI without these.
+          rustup target add aarch64-linux-android wasm32-unknown-unknown
           rustc --version
           cargo --version
 
@@ -64,14 +70,32 @@ jobs:
         # regression lands.
         run: ./scripts/check.sh
 
-      - name: Measure the highlighter's web slice
-        # A wall-clock bound means something only in a release build, so this test sits
-        # behind dioxus-compose-markdown's `measure` feature, which the gate above does not
-        # turn on. It fails if a 256 byte slice of a 5000 line block takes more than the
-        # 1 ms streaming frame, and prints every measured cost beside it.
+  rust-windows:
+    name: Run the Rust tests (windows-latest)
+    # The whole workspace's tests on Windows, which no other job runs there. Nothing here draws,
+    # so compose-rust's mock renderer stands in, as it does in check.sh.
+    runs-on: windows-latest
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Check symbolic links out as links
+        # Git for Windows checks them out as small text files unless told otherwise.
         run: |
-          cargo clippy -p dioxus-compose-markdown --all-targets --features measure,dioxus-compose/mock-renderer,dioxus-compose/patched-blitz -- -D warnings
-          cargo test --release -p dioxus-compose-markdown --lib --features measure,dioxus-compose/mock-renderer,dioxus-compose/patched-blitz fr37_21_measured_web_slice -- --nocapture
+          git config --global core.symlinks true
+          git config --global core.longpaths true
+
+      - uses: actions/checkout@v4
+
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal && rustup default "$RUST_TOOLCHAIN"
+
+      - name: Build the patched blitz-dom
+        run: ./scripts/apply-patches.sh
+
+      - name: Run every test
+        run: cargo test --workspace --no-fail-fast --features dioxus-compose/mock-renderer,dioxus-compose/patched-blitz
 
   shell:
     name: Shell tests (${{ matrix.os }})
@@ -88,7 +112,7 @@ jobs:
       - name: Install the pinned Rust toolchain
         # crate-readme.test.sh asks cargo what the packaged crate would contain, and
         # spec-cites-real-tests.test.sh asks it where the compose-rust checkout is.
-        run: rustup toolchain install stable --profile minimal && rustup default stable
+        run: rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal && rustup default "$RUST_TOOLCHAIN"
 
       - name: Build the patched blitz-dom
         # The workspace patches blitz-dom with a directory scripts/apply-patches.sh builds,

@@ -38,6 +38,9 @@ pub(crate) struct WriterState {
     /// Set once the page has had a `draggable` attribute, so that a page without one never
     /// pays for looking for draggable elements.
     pub(crate) seen_draggable: bool,
+    /// Set once the page has had an element that can take the focus, so that a page without
+    /// one asks for no presses.
+    pub(crate) seen_focusable: bool,
     /// The text the renderer last committed to a field, per node, kept until the app sets
     /// the field's `value` again. The renderer owns a field's text while the user edits it,
     /// so this, not the `value` attribute, is what the field holds now.
@@ -306,6 +309,11 @@ impl<'a> DomWriter<'a> {
             if n.attr(local("draggable")).is_some() {
                 // A draggable element subscribes to the pointer, as a listener does.
                 self.state.seen_draggable = true;
+                self.state.listeners_dirty = true;
+            }
+            if !self.state.seen_focusable && super::can_take_focus(n) {
+                // A press moves the focus, so the page has to hear of presses from now on.
+                self.state.seen_focusable = true;
                 self.state.listeners_dirty = true;
             }
             if n.data.is_element_with_tag_name(&local("style")) {
@@ -893,6 +901,11 @@ impl WriteMutations for DomWriter<'_> {
         if namespace.is_none() && name == "draggable" {
             // A draggable element subscribes to the pointer, as a listener does.
             self.state.seen_draggable = true;
+            self.state.listeners_dirty = true;
+        }
+        if namespace.is_none() && matches!(name, "tabindex" | "href") && !self.state.seen_focusable
+        {
+            self.state.seen_focusable = true;
             self.state.listeners_dirty = true;
         }
         let style_only = namespace == Some("style")
