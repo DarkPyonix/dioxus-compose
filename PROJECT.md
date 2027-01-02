@@ -14,14 +14,17 @@ Rust(Dioxus)로 선언형 UI를 쓰고, AOT 컴파일된 Compose Multiplatform�
 
 ## 범위
 
-**포함**
-- Rust 측 Dioxus 커스텀 렌더러: `dioxus-core` Mutations를 경계 프로토콜로 직렬화합니다.
+**포함 (이 저장소)**
+- Rust 측 Dioxus 커스텀 렌더러: `dioxus-core` Mutations를 compose-rust의 경계 프로토콜로 씁니다.
+- HTML과 CSS로 쓴 Dioxus 화면을 Host에서 배치해 Compose로 그리는 경로(FR-34).
+
+**compose-rust에 있는 것** ([DarkPyonix/compose-rust](https://github.com/DarkPyonix/compose-rust))
 - Kotlin 측 위젯 스키마 인터프리터: 프로토콜을 해석해 Compose 트리로 구성합니다.
 - 좁은 C ABI 경계와 스키마 코드젠(Rust 단일 소스 → Kotlin 타입).
-- 데스크톱 native-image(`--shared`) 빌드 파이프라인과 iOS Kotlin/Native 빌드.
+- 데스크톱과 iOS의 Kotlin/Native 렌더러 빌드.
 - JVM 개발 셸: 개발 중 hot reload와 `@Preview`를 쓰기 위한 것입니다.
 - Android 타깃. Kotlin 호스트 + 생성된 JNI 심(SPEC PR-5).
-- Web(wasmJs) 타깃. JS 브리지 없이 wasm 모듈끼리 직결합니다(SPEC PR-6, 실현 가능성 검증 필요).
+- Web(wasmJs) 타깃. Renderer와 Host의 wasm 모듈이 메모리를 공유합니다(SPEC PR-6).
 
 **제외 (현재)**
 - Compose API 전체를 Rust로 미러링하는 것. 코어 스키마는 세 디자인 시스템 공통 축에 있는 위젯 29개로 한정하고(FR-15), 특정 시스템 고유 위젯은 FR-11 확장 패키지가 맡습니다.
@@ -48,6 +51,8 @@ SPEC과 코드가 어긋나면 SPEC이 기준입니다. SPEC이 틀렸다면 SPE
 자동화할 수 없는 것은 SPEC에 수동 검증임을 명시합니다. IME(§6)와 접근성(§7)이 여기에 해당하며, 네이티브 이미지 빌드에서 사람이 직접 확인합니다.
 
 ## 마일스톤
+
+M2(Dioxus 연결)를 뺀 M0~M8의 대상 코드는 compose-rust에 있습니다.
 
 | # | 이름 | 완료 조건 | 관련 SPEC |
 |---|---|---|---|
