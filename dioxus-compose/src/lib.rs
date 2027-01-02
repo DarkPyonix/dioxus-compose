@@ -120,7 +120,10 @@ pub mod html;
 mod html_view;
 mod html_widget;
 mod layout;
+mod lazy;
 mod list_detail;
+#[macro_use]
+mod modifiers;
 mod paint;
 pub mod renderer;
 pub mod theme_variables;
@@ -166,6 +169,9 @@ pub use widgets::{
 };
 // What a media player plays, reports and fails with.
 pub use compose_rust::schema::{MediaErrorCode, MediaState};
+// Why a picture could not be drawn.
+pub use compose_rust::schema::ImageErrorCode;
+pub use compose_rust::ui::ImageFailure;
 pub use compose_rust::ui::{MediaEvent, MediaFailure, MediaSource};
 // What an input method gives a container that takes text without being a text field.
 pub use compose_rust::{TextInput, TextInputPhase};
@@ -265,6 +271,7 @@ pub use hover::{HoverHandle, use_hover};
 pub use html_view::HtmlView;
 pub use html_widget::use_widget_box;
 pub use list_detail::ListDetail;
+pub use modifiers::ModifierExtension;
 pub use widgets::{
     AbsoluteBox, AudioPlayer, BackRequest, Backdrop, BackgroundLayer, Badge, Button, Canvas, Card,
     Checkbox, Chip, CodeEditor, Column, ColumnSpec, ColumnWidth, ComposeBox as Box, DatePicker,
@@ -286,8 +293,15 @@ pub use host::web_start as __web_start;
 /// root component is registered from `JNI_OnLoad`, which the generated shims reach through
 /// the symbol this macro defines.
 ///
-/// ```ignore
+/// ```
+/// use dioxus_compose::prelude::*;
+///
+/// fn app() -> Element {
+///     rsx! { Text { text: "Hello" } }
+/// }
+///
 /// dioxus_compose::android_main!(app);
+/// # fn main() {}
 /// ```
 ///
 /// The export exists only in a build for Android. Anywhere else nothing calls it, and an
@@ -319,8 +333,15 @@ macro_rules! android_main {
 /// at load time; a browser refuses to instantiate a module whose imports are not all
 /// supplied, so the entry point is defined where the root component is.
 ///
-/// ```ignore
+/// ```
+/// use dioxus_compose::prelude::*;
+///
+/// fn app() -> Element {
+///     rsx! { Text { text: "Hello" } }
+/// }
+///
 /// dioxus_compose::web_main!(app);
+/// # fn main() {}
 /// ```
 #[macro_export]
 macro_rules! web_main {
@@ -374,6 +395,9 @@ pub mod prelude {
         use_design_system, use_hover, use_node_size, use_theme, use_window_requested,
         use_window_safe_area, use_window_size, use_zoom,
     };
+    // The modifiers a widget takes are methods of this trait on the widget's builder, so
+    // `Icon { width: 24.0 }` needs it in scope.
+    pub use crate::ModifierExtension;
     // Under its own name, and the one thing in this list that could shadow something a
     // reader already has: an application that draws its own `Window` component would find
     // this one instead. It is here because the alternative is a fully qualified path in
@@ -425,6 +449,7 @@ pub mod prelude {
         SyntaxSpans, use_code_editor,
     };
     // A rich text field's handle, and the formatting and document it speaks in.
+    pub use crate::{ImageErrorCode, ImageFailure};
     pub use crate::{RichTextHandle, use_rich_text};
     #[cfg(feature = "webview")]
     pub use crate::{
@@ -469,149 +494,6 @@ pub mod elements {
 
     pub use crate::extensions::elements::*;
 
-    /// The Modifier attributes every widget accepts.
-    ///
-    /// In Compose a Modifier applies to any composable, and the same has to be true here
-    /// or an application cannot give a widget padding, a background, a corner or a border.
-    /// Without them a sample can only place bare text and buttons against the window edge,
-    /// which is what these samples looked like before this existed.
-    ///
-    /// They are declared once, on every widget, rather than listed per element, because
-    /// the set that applies to a Card and to a Text is the same set.
-    macro_rules! modifier_attributes {
-        () => {
-            pub const weight: AttributeDescription = ("weight", None, false);
-            pub const weight_unfilled: AttributeDescription = ("weight_unfilled", None, false);
-            pub const fill_max_width: AttributeDescription = ("fill_max_width", None, false);
-            pub const fill_max_height: AttributeDescription = ("fill_max_height", None, false);
-            pub const width: AttributeDescription = ("width", None, false);
-            pub const height: AttributeDescription = ("height", None, false);
-            pub const padding: AttributeDescription = ("padding", None, false);
-            pub const padding_role: AttributeDescription = ("padding_role", None, false);
-            pub const background: AttributeDescription = ("background", None, false);
-            pub const shape_role: AttributeDescription = ("shape_role", None, false);
-            pub const corner_radius: AttributeDescription = ("corner_radius", None, false);
-            pub const border_width: AttributeDescription = ("border_width", None, false);
-            pub const border_color: AttributeDescription = ("border_color", None, false);
-            pub const elevation: AttributeDescription = ("elevation", None, false);
-            pub const onclickable: AttributeDescription = ("onclickable", None, false);
-            pub const observe_size: AttributeDescription = ("observe_size", None, false);
-            // How important this node's changes are. Every widget takes it, because
-            // anything that appears, moves or resizes has changes to run.
-            pub const motion: AttributeDescription = ("motion", None, false);
-            // What this node's surface is made of, where it has one.
-            pub const material: AttributeDescription = ("material", None, false);
-            // What the application drew behind the node, blurred, desaturated and tinted
-            // with values of its own, as one `Modifier::Backdrop`.
-            pub const backdrop: AttributeDescription = ("backdrop", None, false);
-            // A registered brush the node is seen through, as one `Modifier::Mask`.
-            pub const mask: AttributeDescription = ("mask", None, false);
-            // The node's size moving to the size it is laid out at, as one
-            // `Modifier::SizeMotion`.
-            pub const size_motion: AttributeDescription = ("size_motion", None, false);
-            // Willingness to have files dropped, said by having somewhere to report them.
-            // A node without a handler is never told files are over it, which is what
-            // keeps a screen from lighting up every container it has.
-            pub const onfilesentered: AttributeDescription = ("onfilesentered", None, false);
-            pub const onfilesleft: AttributeDescription = ("onfilesleft", None, false);
-            pub const onfilesdropped: AttributeDescription = ("onfilesdropped", None, false);
-            // Pointer input is subscribed to by naming the kinds, and a handler is only
-            // announced to the Renderer for a node that names some.
-            pub const pointer_kinds: AttributeDescription = ("pointer_kinds", None, false);
-            pub const onpointer: AttributeDescription = ("onpointer", None, false);
-            // The scrolls inside a node are subscribed to the same way: the phases as a
-            // mask, and the handler that hears them.
-            pub const nested_scroll_kinds: AttributeDescription =
-                ("nested_scroll_kinds", None, false);
-            pub const onnestedscroll: AttributeDescription = ("onnestedscroll", None, false);
-            // A container that draws its own text takes it from the input method by having
-            // somewhere to report it, and says where its caret is drawn.
-            pub const ontextinput: AttributeDescription = ("ontextinput", None, false);
-            pub const text_input_caret: AttributeDescription = ("text_input_caret", None, false);
-            // What the Host resolved from CSS for the node, or the application chose.
-            pub const cursor: AttributeDescription = ("cursor", None, false);
-            pub const user_select: AttributeDescription = ("user_select", None, false);
-            // The elements an HTML and CSS screen is drawn with. The ones with more than one
-            // number carry the whole `compose_rust::Modifier`, so the numbers of one box
-            // arrive together as one record.
-            pub const offset: AttributeDescription = ("offset", None, false);
-            pub const required_size: AttributeDescription = ("required_size", None, false);
-            pub const border_each: AttributeDescription = ("border_each", None, false);
-            pub const corner_each: AttributeDescription = ("corner_each", None, false);
-            pub const shadow: AttributeDescription = ("shadow", None, false);
-            pub const clip: AttributeDescription = ("clip", None, false);
-            pub const alpha: AttributeDescription = ("alpha", None, false);
-            pub const transform: AttributeDescription = ("transform", None, false);
-            // Values the Renderer animates to on its own clock whenever they change.
-            pub const animated_alpha: AttributeDescription = ("animated_alpha", None, false);
-            pub const animated_background: AttributeDescription =
-                ("animated_background", None, false);
-            pub const animated_offset: AttributeDescription = ("animated_offset", None, false);
-            pub const tear_off_key: AttributeDescription = ("tear_off_key", None, false);
-            pub const onwindowdragover: AttributeDescription = ("onwindowdragover", None, false);
-            #[cfg(feature = "webview")]
-            pub const onwebnavigationstarting: AttributeDescription =
-                ("onwebnavigationstarting", None, false);
-            #[cfg(feature = "webview")]
-            pub const onwebnewwindowrequested: AttributeDescription =
-                ("onwebnewwindowrequested", None, false);
-            #[cfg(feature = "webview")]
-            pub const onwebloadfinished: AttributeDescription = ("onwebloadfinished", None, false);
-            #[cfg(feature = "webview")]
-            pub const onwebtitlechanged: AttributeDescription = ("onwebtitlechanged", None, false);
-            #[cfg(feature = "webview")]
-            pub const onwebmessage: AttributeDescription = ("onwebmessage", None, false);
-            #[cfg(feature = "webview")]
-            pub const onwebresourcerequested: AttributeDescription =
-                ("onwebresourcerequested", None, false);
-            #[cfg(feature = "webview")]
-            pub const onwebresourcecancelled: AttributeDescription =
-                ("onwebresourcecancelled", None, false);
-            #[cfg(feature = "webview")]
-            pub const onwebscriptresult: AttributeDescription = ("onwebscriptresult", None, false);
-            #[cfg(feature = "webview")]
-            pub const onwebfocusleaving: AttributeDescription = ("onwebfocusleaving", None, false);
-            #[cfg(feature = "webview")]
-            pub const onwebprocessgone: AttributeDescription = ("onwebprocessgone", None, false);
-            #[cfg(feature = "webview")]
-            pub const onwebviewunavailable: AttributeDescription =
-                ("onwebviewunavailable", None, false);
-            pub const on_window_drag_over: AttributeDescription = ("onwindowdragover", None, false);
-            pub const match_parent_size: AttributeDescription = ("match_parent_size", None, false);
-            pub const window_drag: AttributeDescription = ("window_drag", None, false);
-            pub const press_feedback: AttributeDescription = ("press_feedback", None, false);
-            // A CSS 3D transform, carried as the whole `Modifier::Transform3D`. It takes the
-            // chain position a 2D `transform` takes, so a node has one or the other.
-            pub const transform_3d: AttributeDescription = ("transform_3d", None, false);
-            // What the node is to assistive technology, as a `Modifier::Semantics`, and the
-            // name it reads, which is a property because a string does not fit a modifier.
-            pub const semantics: AttributeDescription = ("semantics", None, false);
-            pub const accessible_name: AttributeDescription = ("accessible_name", None, false);
-            // The option a combobox's keys point at while focus stays on the combobox, as
-            // `aria-activedescendant` does on a page: the option names itself with
-            // `descendant_key`, and the combobox names that key with `active_descendant`.
-            pub const descendant_key: AttributeDescription = ("descendant_key", None, false);
-            pub const active_descendant: AttributeDescription = ("active_descendant", None, false);
-            // How the node's rounded corners curve, from 0 to 1.
-            pub const corner_curve: AttributeDescription = ("corner_curve", None, false);
-            // Background image layers over the background colour, up to four, each a
-            // `BackgroundBrush` modifier of its own.
-            pub const background_brush: AttributeDescription = ("background_brush", None, false);
-            // The bounds the node's size is kept within, as a `Modifier::SizeIn`, and the
-            // width over height it is sized to, as a number or a `Modifier::AspectRatio`.
-            pub const size_in: AttributeDescription = ("size_in", None, false);
-            pub const aspect_ratio: AttributeDescription = ("aspect_ratio", None, false);
-            // The least size in dp of the area that takes the node's presses.
-            pub const min_touch_target: AttributeDescription = ("min_touch_target", None, false);
-            // A paint laid over the node and its content, in its background's outline.
-            pub const overlay: AttributeDescription = ("overlay", None, false);
-            // Pinned to the start edge of the scrolling container it is in.
-            pub const sticky: AttributeDescription = ("sticky", None, false);
-            // Measured with no maximum width, so an observed size is what its content asks.
-            pub const unbounded_width: AttributeDescription = ("unbounded_width", None, false);
-        };
-    }
-
     macro_rules! element {
         // A widget with no attributes of its own still takes Modifiers, so this arm is the
         // same as the one below with an empty list rather than a smaller module.
@@ -648,7 +530,7 @@ pub mod elements {
         "Row",
         [arrangement, spacing, space_role, alignment, radio_group]
     );
-    element!(composebox, "Box", [item_key, alignment]);
+    element!(composebox, "Box", [item_key, item_index, alignment]);
     // The type role plus one attribute per override axis, so changing one axis is one
     // SetProp and the rest of the text's styling is not resent.
     element!(
@@ -1063,6 +945,9 @@ pub mod elements {
         pub const resizable: AttributeDescription = ("resizable", None, false);
         pub const chrome: AttributeDescription = ("chrome", None, false);
         pub const title_bar: AttributeDescription = ("title_bar", None, false);
+        // The height in dp of the bar the application draws at the top of a full size window.
+        // macOS centres the window buttons in it; the other platforms ignore it.
+        pub const title_bar_height: AttributeDescription = ("title_bar_height", None, false);
         pub const icon: AttributeDescription = ("icon", None, false);
         pub const position: AttributeDescription = ("position", None, false);
         pub const restore_key: AttributeDescription = ("restore_key", None, false);
@@ -1077,6 +962,8 @@ pub mod elements {
         pub const window_resizable: AttributeDescription = ("window_resizable", None, false);
         pub const window_chrome: AttributeDescription = ("window_chrome", None, false);
         pub const window_title_bar: AttributeDescription = ("window_title_bar", None, false);
+        pub const window_title_bar_height: AttributeDescription =
+            ("window_title_bar_height", None, false);
         pub const window_icon: AttributeDescription = ("window_icon", None, false);
         pub const window_position: AttributeDescription = ("window_position", None, false);
         pub const window_restore_key: AttributeDescription = ("window_restore_key", None, false);
@@ -1350,6 +1237,8 @@ pub mod events {
     // A media player's state, and its position while it plays; and why one failed.
     optional_event!(onmediastatechanged, compose_rust::ui::MediaEvent);
     optional_event!(onmediaerror, compose_rust::ui::MediaFailure);
+    // Why a picture could not be drawn.
+    optional_event!(onimageerror, compose_rust::ui::ImageFailure);
     event!(onrangerequest, crate::RangeRequest);
     // A dismissal carries no value, so it reuses the empty event payload a click uses.
     event!(ondismiss, ());

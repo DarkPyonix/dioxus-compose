@@ -256,7 +256,16 @@ impl Screen {
     fn window(&mut self, start: u32, count: u32) -> Vec<Record> {
         let list = self.list();
         let handler = int(&self.first, list, PropertyKind::OnRangeRequested).unwrap() as u64;
-        self.dispatch(list, handler, EventPayload::RangeRequested { start, count })
+        self.dispatch(
+            list,
+            handler,
+            EventPayload::RangeRequested {
+                start,
+                count,
+                first_visible: start,
+                focused: None,
+            },
+        )
     }
 
     fn press(&mut self, label: &str) -> Vec<Record> {
