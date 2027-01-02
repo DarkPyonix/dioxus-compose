@@ -339,12 +339,6 @@ fn fr34_1_translation_folds_into_the_place_and_a_3d_transform_is_kept_whole() {
     let zero = entry(&dom, &list, "zero");
     assert!(zero.transform.is_none() && zero.transform_3d.is_none());
     assert_eq!((zero.rect.x, zero.rect.y), (20.0, 400.0));
-
-    assert!(
-        list.skipped_transforms.is_empty(),
-        "{:#?}",
-        list.skipped_transforms
-    );
 }
 
 const BESIDE_2D: &str = r#"
@@ -396,11 +390,6 @@ fn fr34_1_a_3d_transform_is_drawn_beside_2d_siblings() {
             (100.0, 125.0 + half),
         ],
         "#tilt",
-    );
-    assert!(
-        list.skipped_transforms.is_empty(),
-        "{:#?}",
-        list.skipped_transforms
     );
 
     let turn = entry(&dom, &list, "turn");
@@ -634,7 +623,6 @@ fn fr34_1_flat_3d_functions_stay_2d_and_the_rest_are_one_3d_matrix() {
         let mut dom = HtmlDom::with_config(one_box, config(&style));
         let list = dom.layout(800.0, 600.0, 1.0).clone();
         let subject = entry(&dom, &list, "subject");
-        let skipped = &list.skipped_transforms;
         let rect = (subject.rect.x, subject.rect.y);
 
         match expect {
@@ -646,7 +634,6 @@ fn fr34_1_flat_3d_functions_stay_2d_and_the_rest_are_one_3d_matrix() {
                     .unwrap_or_else(|| panic!("`{css}` is a 3D matrix"));
                 assert_eq!(transform.origin, (50.0, 25.0), "`{css}`");
                 assert_eq!(rect, (20.0, 20.0), "`{css}` stays at its layout place");
-                assert!(skipped.is_empty(), "`{css}` is drawn: {skipped:#?}");
                 if *css == "transform: translate(10px) rotateY(30deg)" {
                     // The translation is the last column of the one matrix.
                     assert!(
@@ -662,7 +649,6 @@ fn fr34_1_flat_3d_functions_stay_2d_and_the_rest_are_one_3d_matrix() {
                     "`{css}`"
                 );
                 assert_eq!(rect, (20.0, 20.0), "`{css}`");
-                assert!(skipped.is_empty(), "`{css}` is not 3D: {skipped:#?}");
             }
             Expect::Folded(dx, dy) => {
                 assert!(
@@ -670,7 +656,6 @@ fn fr34_1_flat_3d_functions_stay_2d_and_the_rest_are_one_3d_matrix() {
                     "`{css}` is folded into the place"
                 );
                 assert_eq!(rect, (20.0 + dx, 20.0 + dy), "`{css}`");
-                assert!(skipped.is_empty(), "`{css}` is not 3D: {skipped:#?}");
             }
             Expect::Matrix => {
                 assert!(
@@ -678,7 +663,6 @@ fn fr34_1_flat_3d_functions_stay_2d_and_the_rest_are_one_3d_matrix() {
                     "`{css}` is drawn as a 2D matrix"
                 );
                 assert_eq!(rect, (20.0, 20.0), "`{css}` keeps the layout place");
-                assert!(skipped.is_empty(), "`{css}` is not 3D: {skipped:#?}");
             }
         }
     }

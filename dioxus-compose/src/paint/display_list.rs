@@ -1349,18 +1349,6 @@ pub struct TransitionStart {
     pub animation: Animation,
 }
 
-/// A motion of `transform` that is not played. Nothing is listed as one now: a motion
-/// that passes through a 3D transform is played as 4x4 matrices
-/// ([`AnimatedValue::Transform3D`]). The type stays so that code reading
-/// [`DisplayList::skipped_transforms`] keeps compiling.
-#[derive(Clone, Debug, PartialEq)]
-pub struct SkippedTransform {
-    pub node: NodeId,
-    pub tag: String,
-    /// The motion as CSS writes it: the `@keyframes` block, or the transition.
-    pub transform: String,
-}
-
 /// An element with `transform-style: preserve-3d`. Its children do not share a 3D space:
 /// each is drawn flat into the element's plane, as with `transform-style: flat`.
 #[derive(Clone, Debug, PartialEq)]
@@ -1486,9 +1474,6 @@ pub struct DisplayList {
     pub entries: Vec<NodeEntry>,
     /// The transitions this layout started, for a renderer to play.
     pub transitions: Vec<TransitionStart>,
-    /// The motions of `transform` this layout does not play. Always empty: a motion
-    /// through a 3D transform is played as matrices.
-    pub skipped_transforms: Vec<SkippedTransform>,
     /// The elements whose `transform-style: preserve-3d` is drawn flat.
     pub flattened_spaces: Vec<FlattenedSpace>,
 }
