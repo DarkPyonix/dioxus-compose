@@ -2,12 +2,6 @@
 
 ## Unreleased
 
-### An HTML element with `onclick` looks as its CSS says
-
-The renderer laid its own hover layer and press look over every HTML element with an `onclick`. A
-transparent cover over the whole window turned the window lighter while the mouse was over it. Only
-`:hover` and `:active` change such an element now, as in a browser. (#404)
-
 ### A lazy list keeps its place and its focused field
 
 With `key_of`, items added or removed before the first one in view leave that item and its offset
@@ -40,6 +34,12 @@ a bar of that height; the other platforms ignore it. (DarkPyonix/compose-rust#13
 A flex row sized by its content, with an item that adds less than its own base size (an icon with
 `flex: none` and a negative margin), counted every other item that can wrap as at least as wide as
 the row's own padding and border. The row now takes what its items ask for. (#408)
+
+### An HTML element with `onclick` looks as its CSS says
+
+The renderer laid its own hover layer and press look over every HTML element with an `onclick`. A
+transparent cover over the whole window turned the window lighter while the mouse was over it. Only
+`:hover` and `:active` change such an element now, as in a browser. (#404)
 
 ### HTML: one page's colours no longer take an icon from another page
 
@@ -226,6 +226,7 @@ be written in `rsx!`.
   `outline_color`, the box's border in every state.
 
 ### HTML: italic labels measured as drawn, and SVG images in currentColor
+
 ### rsx: compose-rust 0.0.11's widgets, properties and modifiers
 
 Everything compose-rust 0.0.11 added to the schema can be written in `rsx!`.
