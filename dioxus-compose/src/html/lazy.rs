@@ -74,15 +74,16 @@ pub fn use_lazy_rows_state() -> LazyRowsState {
 /// A list of `count` rows of HTML of which only the rows in view, and a few beside them,
 /// exist.
 ///
-/// ```ignore
-/// rsx! {
-///     LazyRows {
-///         class: "diff",
-///         count: lines.len(),
-///         key_of: move |index: usize| lines.id(index),
-///         row: move |index: usize| rsx! {
-///             div { class: "line", "{lines.text(index)}" }
-///         },
+/// ```
+/// use dioxus_compose::html::prelude::*;
+///
+/// fn numbers() -> Element {
+///     rsx! {
+///         LazyRows {
+///             class: "numbers",
+///             count: 10_000,
+///             row: |index: usize| rsx! { div { class: "line", "{index}" } },
+///         }
 ///     }
 /// }
 /// ```
