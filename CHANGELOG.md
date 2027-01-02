@@ -2,13 +2,6 @@
 
 ## Unreleased
 
-### Breaking: nine pointer props are gone
-
-`on_pointer_enter`, `on_pointer_leave`, `on_pointer_move`, `on_long_press`, `on_context_menu`,
-`on_drag_start`, `on_drag_move`, `on_drag_end` and `on_scroll` only passed on a pointer event under
-another name: `on_long_press` and `on_drag_start` ran at every press. Write `pointer_kinds` and
-`on_pointer` instead, and read `event.kind()`. (#408)
-
 ### A lazy list keeps its place and its focused field
 
 With `key_of`, items added or removed before the first one in view leave that item and its offset
@@ -30,6 +23,13 @@ no modifier record, where it sent two empty ones, and a `shape_role` comes back 
 
 `Image` takes `on_error`, which gives an `ImageFailure`: a reason (`Unreadable`, `TooLarge` or
 `Unsupported`) and a text for a log. (DarkPyonix/compose-rust#1399)
+
+### Breaking: nine pointer props are gone
+
+`on_pointer_enter`, `on_pointer_leave`, `on_pointer_move`, `on_long_press`, `on_context_menu`,
+`on_drag_start`, `on_drag_move`, `on_drag_end` and `on_scroll` only passed on a pointer event under
+another name: `on_long_press` and `on_drag_start` ran at every press. Write `pointer_kinds` and
+`on_pointer` instead, and read `event.kind()`. (#408)
 
 ### A window takes the height of the application's own bar
 
@@ -227,6 +227,7 @@ be written in `rsx!`.
   `outline_color`, the box's border in every state.
 
 ### HTML: italic labels measured as drawn, and SVG images in currentColor
+
 ### rsx: compose-rust 0.0.11's widgets, properties and modifiers
 
 Everything compose-rust 0.0.11 added to the schema can be written in `rsx!`.
