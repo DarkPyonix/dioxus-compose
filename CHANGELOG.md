@@ -40,6 +40,13 @@ no modifier record, where it sent two empty ones, and a `shape_role` comes back 
 `Image` takes `on_error`, which gives an `ImageFailure`: a reason (`Unreadable`, `TooLarge` or
 `Unsupported`) and a text for a log. (DarkPyonix/compose-rust#1399)
 
+### Breaking: nine pointer props are gone
+
+`on_pointer_enter`, `on_pointer_leave`, `on_pointer_move`, `on_long_press`, `on_context_menu`,
+`on_drag_start`, `on_drag_move`, `on_drag_end` and `on_scroll` only passed on a pointer event under
+another name: `on_long_press` and `on_drag_start` ran at every press. Write `pointer_kinds` and
+`on_pointer` instead, and read `event.kind()`. (#408)
+
 ### A window takes the height of the application's own bar
 
 `window` takes `title_bar_height` in dp. macOS centres the window buttons of a full size window in
