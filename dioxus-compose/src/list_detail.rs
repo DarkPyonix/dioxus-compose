@@ -5,6 +5,7 @@ use dioxus_core::{Element, EventHandler};
 use dioxus_core_macro::{Props, component, rsx};
 
 use crate::hooks::use_node_size;
+use crate::modifiers::ModifierExtension as _;
 use crate::widgets::{Column, SplitPane};
 
 /// A list and the detail of what is selected in it.
