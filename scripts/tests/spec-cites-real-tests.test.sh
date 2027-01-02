@@ -41,11 +41,13 @@ if [[ -n "$compose_rust_version" ]]; then
     fi
 fi
 
+# Every function there is, read once: a search of the tree per name took minutes.
+functions="$(grep -rhoE '(fn|fun) [A-Za-z0-9_]+' --include='*.rs' --include='*.kt' \
+    "${roots[@]}" 2>/dev/null | awk '{ print $2 }' | sort -u)"
+
 # Which names count is decided by scripts/spec-cited-tests.sh, which skips planned ones.
 while read -r name; do
-    if ! grep -rq "fn $name\b\|fun $name\b" \
-        --include='*.rs' --include='*.kt' \
-        "${roots[@]}" 2>/dev/null; then
+    if ! grep -qxF -- "$name" <<<"$functions"; then
         missing+=("$name")
     fi
 done < <(scripts/spec-cited-tests.sh docs/SPEC.md)
