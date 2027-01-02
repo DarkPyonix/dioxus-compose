@@ -13,9 +13,9 @@ dioxus-compose lets Rust code author declarative UI with **Dioxus** (`dioxus-cor
 - compose-rust (github.com/DarkPyonix/compose-rust, pinned by rev in
   `dioxus-compose/Cargo.toml`): the boundary, the protocol, the schema, codegen, the
   Kotlin renderer and the design systems. A change to any of those is made there.
-- `docs/INTENT.md`: why the project exists, decisions (D1–D9), rejected alternatives.
+- `docs/INTENT.md`: why the project exists, decisions (D1–D21, there is no D18), rejected alternatives.
 - `docs/SPEC.md`: requirements (`FR-*`, `NFR-*`, `PR-*`) with acceptance criteria.
-- `PROJECT.md`: scope, milestones (M0–M7), open questions.
+- `PROJECT.md`: scope, milestones (M0–M8, M12, M13), open questions.
 
 ## Spec Driven Development
 
