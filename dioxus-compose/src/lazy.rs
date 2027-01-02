@@ -111,7 +111,7 @@ fn moved(
     let mut found: Option<(usize, usize)> = None;
     for distance in 0..=total.max(*was) {
         let below = was.checked_sub(distance);
-        let above = Some(was + distance).filter(|_| distance > 0);
+        let above = (distance > 0).then_some(was + distance);
         for place in [below, above].into_iter().flatten() {
             if place >= total {
                 continue;
