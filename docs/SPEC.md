@@ -2111,7 +2111,7 @@ HTML과 CSS로 쓴 화면이 긴 목록(수만 줄의 diff, 프로그램 출력,
 6. 키보드 초점이 있는 행은 범위 밖에서도 남습니다 (`fr34_6_the_row_with_the_focus_stays_out_of_range`).
 7. 창의 폭이 바뀌면 행을 새 폭으로 다시 배치하고, 행은 같은 노드입니다 (`fr34_6_a_narrower_window_lays_the_rows_out_again`).
 8. 행 안의 상자는 다른 행과 겹쳐도 그 행 안에 그려집니다 (`fr34_6_what_is_in_a_row_stays_in_it`).
-9. `scroll_to_row`는 아직 없는 행으로도 스크롤합니다 (`fr34_6_scroll_to_row_names_a_row_that_does_not_exist`).
+9. `scroll_to_row`는 아직 없는 행으로도 스크롤합니다 (`fr34_6_scroll_to_row_names_a_row_that_does_not_exist`). 목록이 없는 동안 부르면 다음에 그려지는 목록이 그 행을 보입니다 (`fr34_6_scroll_to_row_waits_for_the_next_list_when_the_list_is_gone`).
 10. 스크롤된 목록에서 포인터 이벤트는 그 자리에 그려진 행으로 갑니다 (`fr34_6_a_press_finds_the_row_where_the_list_has_scrolled`).
 11. 가로로 스크롤하는 요소 안에 폭을 정한 목록을 두면 모든 행이 함께 움직입니다 (`fr34_6_rows_scroll_sideways_together_in_an_outer_element`).
 

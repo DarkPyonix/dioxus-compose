@@ -757,6 +757,44 @@ fn fr34_6_scroll_to_row_names_a_row_that_does_not_exist() {
     assert!(screen.shown.is_empty(), "asked once, written once");
 }
 
+fn closed_and_opened() -> Element {
+    let rows = use_lazy_rows_state();
+    let mut open = use_signal(|| true);
+    rsx! {
+        div { class: "hit", onclick: move |_| open.toggle(), "toggle" }
+        div {
+            class: "hit",
+            onclick: move |_| rows.scroll_to_row(40, ScrollToOptions::default()),
+            "go"
+        }
+        if open() {
+            LazyRows {
+                class: "list",
+                count: 1_000,
+                state: rows,
+                row: |index: usize| rsx! { div { class: "row", "{index}" } },
+            }
+        }
+    }
+}
+
+#[test]
+fn fr34_6_scroll_to_row_waits_for_the_next_list_when_the_list_is_gone() {
+    let mut screen = Screen::new(closed_and_opened);
+    screen.click("toggle");
+    screen.frame();
+    screen.click("go");
+    screen.frame();
+    assert!(screen.shown.is_empty(), "there is no list to move");
+    screen.click("toggle");
+    let mut shown = screen.shown.clone();
+    screen.frame();
+    shown.append(&mut screen.shown);
+    let list = screen.list();
+    assert_eq!(shown.len(), 1, "{shown:?}");
+    assert_eq!((shown[0].0, shown[0].1), (list, 40));
+}
+
 fn sideways() -> Element {
     rsx! {
         div { class: "wide",

@@ -6,10 +6,11 @@
 //! lists do ([`use_lazy_items`]), and CSS lays each one out at the list's width. Nothing here
 //! reads a scroll offset or guesses a row's height.
 
+use std::cell::RefCell;
 use std::rc::Rc;
 
 use compose_rust::RangeRequest;
-use dioxus_core::{Attribute, AttributeValue, Callback, Element, Event, use_hook};
+use dioxus_core::{Attribute, AttributeValue, Callback, Element, Event, use_drop, use_hook};
 use dioxus_core_macro::{Props, component, rsx};
 use dioxus_html as dioxus_elements;
 use dioxus_html::{MountedData, ScrollToOptions};
@@ -33,8 +34,8 @@ pub struct LazyRowsState(CopyValue<Target>);
 impl LazyRowsState {
     /// Scrolls the list so that the row at `index` is in view, whether or not the row
     /// exists yet. `options.vertical` says where in the view it goes, and the default
-    /// options move only as far as it takes to show the row. Asked before the list is first
-    /// drawn, the last call takes effect when it is.
+    /// options move only as far as it takes to show the row. Asked while no list is drawn,
+    /// the last call takes effect when one is.
     pub fn scroll_to_row(mut self, index: usize, options: ScrollToOptions) {
         let mut target = self.0.write();
         match &target.list {
@@ -49,6 +50,19 @@ impl LazyRowsState {
             scroll_to_row(&list, index, &options);
         }
         target.list = Some(list);
+    }
+
+    /// The list went away, so the next move waits for another one. Nothing changes when
+    /// another list already took its place, or when the state went first.
+    fn unmounted(mut self, list: &Rc<MountedData>) {
+        if let Ok(mut target) = self.0.try_write()
+            && target
+                .list
+                .as_ref()
+                .is_some_and(|held| Rc::ptr_eq(held, list))
+        {
+            target.list = None;
+        }
     }
 }
 
@@ -110,6 +124,15 @@ pub fn LazyRows(
 ) -> Element {
     let (items, asked) = use_lazy_items(count, key_of);
     let style = style.unwrap_or_default();
+    let drawn = use_hook(|| Rc::new(RefCell::new(None::<Rc<MountedData>>)));
+    use_drop({
+        let drawn = drawn.clone();
+        move || {
+            if let (Some(state), Some(list)) = (state, drawn.borrow().as_ref()) {
+                state.unmounted(list);
+            }
+        }
+    });
     // `rsx!` has no name for this listener, which only the renderer's list calls.
     let on_range = use_hook(|| {
         Attribute::new(
@@ -132,6 +155,7 @@ pub fn LazyRows(
             "data-compose-lazy-rows": "{count}",
             onmounted: move |event: Event<MountedData>| {
                 if let Some(state) = state {
+                    drawn.replace(Some(event.data()));
                     state.mounted(event.data());
                 }
             },
