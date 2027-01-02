@@ -10,6 +10,14 @@ focus is kept while it is scrolled out of sight, with its unfinished input-metho
 `RangeRequest` also carries the first item in view and the focused one, so `RangeRequest::new`
 takes four arguments. (DarkPyonix/compose-rust#1395, DarkPyonix/compose-rust#1396)
 
+### `Icon` takes its modifiers through a trait
+
+An `Icon` is written as before. Its modifiers (`width`, `padding`, `background` and the rest) are now
+methods of `ModifierExtension`, which the prelude exports: a file that imports `Icon` by name and
+not the prelude has to import `dioxus_compose::ModifierExtension` as well. An `Icon` that sets no
+modifier sends no modifier record, where it sent two empty ones, and a `shape_role` comes back when
+the `corner_radius` over it is taken away. (#408)
+
 ### An `Image` says when its picture could not be drawn
 
 `Image` takes `on_error`, which gives an `ImageFailure`: a reason (`Unreadable`, `TooLarge` or

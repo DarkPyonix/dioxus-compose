@@ -9,6 +9,9 @@ use crate as dioxus_elements;
 use dioxus_core::Element;
 use dioxus_core_macro::{Props, component, rsx};
 
+// `#[props(extends = modifier)]` looks for the trait here, under this name.
+pub use crate::modifiers::ModifierExtension;
+
 pub mod elements {
     #![allow(non_upper_case_globals)]
 
