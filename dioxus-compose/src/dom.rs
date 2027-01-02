@@ -88,7 +88,9 @@ use writer::{DomWriter, WriterState, attribute_name, element_name};
 ///   border-box`), as in Chromium.
 /// - A checkbox and a radio button are Chromium's: 13 by 13, `border-box`, with Chromium's
 ///   margins, and without the padding, border and background blitz-dom's `input` rule gives
-///   every input. The renderer's control fills the box, so neither is drawn around it.
+///   every input. The renderer's control fills the box, so neither is drawn around it. Their
+///   `appearance` is `auto`, where the property itself starts as `none`.
+/// - The label of a control is not text to select, unless the page says so.
 pub(crate) fn form_controls_sheet() -> UserAgentStylesheet {
     static SHEET: std::sync::LazyLock<UserAgentStylesheet> =
         std::sync::LazyLock::new(|| UserAgentStylesheet::parse(FORM_CONTROLS_CSS));
@@ -116,6 +118,12 @@ button, input[type=\"button\"], input[type=\"submit\"], input[type=\"reset\"] {
 input[type=\"checkbox\"], input[type=\"radio\"] {
     box-sizing: border-box; width: 13px; height: 13px;
     padding: initial; border: initial; border-radius: initial; background-color: initial;
+}
+input[type=\"checkbox\"], input[type=\"radio\"] { appearance: auto; }
+button, select, option, optgroup,
+input:is([type=\"button\"], [type=\"submit\"], [type=\"reset\"], [type=\"checkbox\"],
+    [type=\"radio\"], [type=\"color\"], [type=\"file\"], [type=\"image\"], [type=\"range\"]) {
+    user-select: none;
 }
 input[type=\"checkbox\"] { margin: 3px 3px 3px 4px; }
 input[type=\"radio\"] { margin: 3px 3px 0 5px; }
@@ -242,8 +250,7 @@ fn touched_nodes(
     touched
 }
 
-/// Draws checkboxes and radio buttons the way their `appearance` says, which the style
-/// engine this document uses does not read.
+/// Draws checkboxes and radio buttons the way their `appearance` says.
 ///
 /// With `appearance: auto` the renderer's control is the whole picture, as a browser's
 /// native control is: the border, background and corner rounding of the box (the
@@ -884,7 +891,7 @@ impl HtmlDom {
         if stylesheet_dirty || viewport_changed {
             self.forget_author_styles();
         } else if tree_dirty || pointer_restyle {
-            self.invalidate_author_user_select();
+            self.invalidate_author_regions();
             if self.state.listeners_dirty {
                 self.pointer.kinds.borrow_mut().take();
                 self.state.listeners_dirty = false;
