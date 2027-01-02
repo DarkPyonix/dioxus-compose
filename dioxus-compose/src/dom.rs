@@ -911,6 +911,7 @@ impl HtmlDom {
         // already names the face. A viewport change can change which `@media` blocks
         // apply, and so which faces.
         if stylesheet_dirty || tree_dirty || viewport_changed || !was_initialized {
+            self.motion.read_keyframes(&mut self.doc);
             let resolver = self
                 .images
                 .as_deref_mut()

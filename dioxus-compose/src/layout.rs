@@ -46,6 +46,7 @@
 //! ([`measure`]), the conversions from stylo's computed values ([`convert`]), backgrounds
 //! and replaced images ([`background`]), and the image lookup ([`image`]).
 
+pub(crate) mod author_rules;
 pub(crate) mod background;
 pub(crate) mod convert;
 pub(crate) mod font_face;
