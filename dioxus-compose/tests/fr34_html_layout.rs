@@ -831,6 +831,26 @@ td { padding: 8px 12px; }
     assert_eq!(scroll.content_width, 120.0);
 }
 
+/// A root with a margin starts away from the viewport's corner, and a fixed box does not.
+#[test]
+fn fr34_fixed_boxes_ignore_the_margin_of_the_root() {
+    let html = r#"<!DOCTYPE html><html><head><style>
+html { margin: 30px 0 0 40px; }
+body { margin: 0; }
+#cover { position: fixed; top: 0; right: 0; bottom: 0; left: 0; }
+#child { width: 20px; height: 20px; }
+#still { position: fixed; width: 10px; height: 10px; }
+</style></head><body><div id="cover"><div id="child"></div></div><div id="still"></div></body></html>"#;
+    let mut doc = parse(html, 800, 600);
+    let mut measurer = FakeMeasurer::new(10.0, 20.0);
+    let list = layout_document(&mut doc, &mut measurer);
+
+    assert_rect(entry(&list, &doc, "cover").rect, 0.0, 0.0, 800.0, 600.0);
+    assert_rect(entry(&list, &doc, "child").rect, 0.0, 0.0, 20.0, 20.0);
+    // No insets: where it would have been in flow, inside the root.
+    assert_rect(entry(&list, &doc, "still").rect, 40.0, 30.0, 10.0, 10.0);
+}
+
 /// `position: fixed` boxes are placed and sized against the viewport, however deep they
 /// sit and whatever their ancestors' offsets, positions, clips and scroll containers.
 #[test]

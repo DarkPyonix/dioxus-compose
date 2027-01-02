@@ -99,6 +99,11 @@ and `superellipse()` below 1), and a box whose four corners have different shape
 drawn as `round`, and `@supports` is true for them too, because the style engine can only turn
 the property on or off as a whole. (#372)
 
+### HTML: a fixed box in a page whose root has a margin
+
+A `position: fixed` box without insets was drawn away from its place by the margin of `<html>`.
+(#408)
+
 ### HTML: an input method on a focusable box
 
 An element with a `tabindex` that listens for `compositionstart`, `compositionupdate` or
