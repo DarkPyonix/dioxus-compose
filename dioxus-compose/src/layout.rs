@@ -48,7 +48,6 @@
 
 pub(crate) mod background;
 pub(crate) mod convert;
-mod flex_intrinsic;
 pub(crate) mod font_face;
 pub(crate) mod image;
 pub(crate) mod inline_spans;
@@ -1475,7 +1474,7 @@ impl MeasuredTree<'_> {
     }
 
     /// The Taffy style the pass lays `id` out with.
-    pub(super) fn style(&self, id: NodeId) -> &Style<Atom> {
+    fn style(&self, id: NodeId) -> &Style<Atom> {
         self.style_of(dom_node_id(id))
     }
 
@@ -3331,11 +3330,6 @@ impl LayoutPartialTree for MeasuredTree<'_> {
                     );
                     if column && inputs.available_space.height == AvailableSpace::MinContent {
                         inputs.available_space.height = AvailableSpace::MaxContent;
-                    }
-                    // Taffy loses some items' contributions when it sums a row's
-                    // content width; that sum is made here instead.
-                    if let Some(width) = tree.row_flex_intrinsic_width(node_id, inputs) {
-                        inputs.known_dimensions.width = Some(width);
                     }
                     // Taffy 0.9 dropped the main-axis gaps of a line whose free space went to
                     // `auto` margins, and the pass used to put them back. Taffy 0.16 keeps

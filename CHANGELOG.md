@@ -29,6 +29,12 @@ no modifier record, where it sent two empty ones, and a `shape_role` comes back 
 `window` takes `title_bar_height` in dp. macOS centres the window buttons of a full size window in
 a bar of that height; the other platforms ignore it. (DarkPyonix/compose-rust#1302)
 
+### HTML: a row's padding no longer widens it
+
+A flex row sized by its content, with an item that adds less than its own base size (an icon with
+`flex: none` and a negative margin), counted every other item that can wrap as at least as wide as
+the row's own padding and border. The row now takes what its items ask for. (#408)
+
 ### HTML: one page's colours no longer take an icon from another page
 
 An SVG icon drawn in the CSS `color` is registered once per colour, and the crate kept the last sixteen of one icon. The count was shared by every page on the screen, so a colour animation on one page could remove an icon another page still showed. Each picture now holds its own registration, and the renderer lets go of it when the last page stops drawing it. A font from `@font-face` goes with the last document that uses it as well. (#398)
