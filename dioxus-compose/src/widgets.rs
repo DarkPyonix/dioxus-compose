@@ -7,6 +7,7 @@ use dioxus_signals::WritableExt as _;
 
 use crate as dioxus_elements;
 use crate::hooks::use_node_size;
+use crate::lazy::{ask, use_lazy_items};
 use compose_rust::drawing::DrawList;
 use compose_rust::schema::{
     Alignment, Arrangement, ButtonKind, ButtonVariant, ColorRole, CompactNavigation, Cursor,
@@ -2906,10 +2907,7 @@ pub fn LazyColumn(
     #[props(default)]
     on_nested_scroll: Option<EventHandler<NestedScroll>>,
 ) -> Element {
-    let mut range = use_signal(|| (0_usize, 0_usize));
-    let (start, count) = range();
-    let first = start.min(item_count);
-    let last = first.saturating_add(count).min(item_count);
+    let (items, asked) = use_lazy_items(item_count, key_of);
     rsx! {
         lazycolumn {
             nested_scroll_kinds: nested_scroll_kinds.map(|kinds| i64::from(kinds.bits())),
@@ -2945,15 +2943,12 @@ pub fn LazyColumn(
             fill_max_height,
             item_count: item_count as i64,
             onrangerequest: move |event: dioxus_core::Event<RangeRequest>| {
-                let requested = event.data();
-                range.set((requested.start(), requested.count()));
+                ask(asked, &event.data());
             },
             // The key sits on the loop's own element. Inside a nested block it would key
             // a fragment the loop does not see, and a reorder would rebuild every item.
-            for (index, item_key) in (first..last).map(|index| {
-                (index, key_of.map_or_else(|| index.to_string(), |key_of| key_of.call(index)))
-            }) {
-                composebox { key: "{item_key}", item_key, {item.call(index)} }
+            for (index, item_key) in items {
+                composebox { key: "{item_key}", item_key, item_index: index as i64, {item.call(index)} }
             }
         }
     }
@@ -3952,10 +3947,7 @@ pub fn LazyRow(
     #[props(default)]
     on_nested_scroll: Option<EventHandler<NestedScroll>>,
 ) -> Element {
-    let mut range = use_signal(|| (0_usize, 0_usize));
-    let (start, count) = range();
-    let first = start.min(item_count);
-    let last = first.saturating_add(count).min(item_count);
+    let (items, asked) = use_lazy_items(item_count, key_of);
     rsx! {
         lazyrow {
             nested_scroll_kinds: nested_scroll_kinds.map(|kinds| i64::from(kinds.bits())),
@@ -3991,15 +3983,12 @@ pub fn LazyRow(
             fill_max_height,
             item_count: item_count as i64,
             onrangerequest: move |event: dioxus_core::Event<RangeRequest>| {
-                let requested = event.data();
-                range.set((requested.start(), requested.count()));
+                ask(asked, &event.data());
             },
             // The key sits on the loop's own element. Inside a nested block it would key
             // a fragment the loop does not see, and a reorder would rebuild every item.
-            for (index, item_key) in (first..last).map(|index| {
-                (index, key_of.map_or_else(|| index.to_string(), |key_of| key_of.call(index)))
-            }) {
-                composebox { key: "{item_key}", item_key, {item.call(index)} }
+            for (index, item_key) in items {
+                composebox { key: "{item_key}", item_key, item_index: index as i64, {item.call(index)} }
             }
         }
     }
@@ -4235,6 +4224,10 @@ pub fn Image(
     /// plays it through one time. Left out, it plays as the file says.
     #[props(default)]
     playback: Option<compose_rust::schema::ImagePlayback>,
+    /// Hears that the picture could not be drawn, and why: the file cannot be read, it has
+    /// too many pixels, or the platform does not read its kind.
+    #[props(default)]
+    on_error: Option<EventHandler<compose_rust::ui::ImageFailure>>,
     asset_id: u32,
 ) -> Element {
     rsx! {
@@ -4272,6 +4265,7 @@ pub fn Image(
             image_playback: opt_role(
                 playback.filter(|playback| *playback != compose_rust::schema::ImagePlayback::Auto),
             ),
+            onimageerror: optional_listener(on_error, compose_rust::ui::ImageFailure::clone),
         }
     }
 }
@@ -6761,10 +6755,7 @@ pub fn LazyGrid(
     #[props(default)]
     on_nested_scroll: Option<EventHandler<NestedScroll>>,
 ) -> Element {
-    let mut range = use_signal(|| (0_usize, 0_usize));
-    let (start, count) = range();
-    let first = start.min(item_count);
-    let last = first.saturating_add(count).min(item_count);
+    let (items, asked) = use_lazy_items(item_count, key_of);
     rsx! {
         lazygrid {
             nested_scroll_kinds: nested_scroll_kinds.map(|kinds| i64::from(kinds.bits())),
@@ -6802,15 +6793,12 @@ pub fn LazyGrid(
             columns: columns.map(i64::from),
             min_column_width: min_column_width.map(f64::from),
             onrangerequest: move |event: dioxus_core::Event<RangeRequest>| {
-                let requested = event.data();
-                range.set((requested.start(), requested.count()));
+                ask(asked, &event.data());
             },
             // The key sits on the loop's own element. Inside a nested block it would key
             // a fragment the loop does not see, and a reorder would rebuild every item.
-            for (index, item_key) in (first..last).map(|index| {
-                (index, key_of.map_or_else(|| index.to_string(), |key_of| key_of.call(index)))
-            }) {
-                composebox { key: "{item_key}", item_key, {item.call(index)} }
+            for (index, item_key) in items {
+                composebox { key: "{item_key}", item_key, item_index: index as i64, {item.call(index)} }
             }
         }
     }

@@ -1064,7 +1064,10 @@ class NodeTable {
             // this out of the first batch and builds the window from it, so by the time
             // the batch is applied the window already looks the way it says. Keeping it
             // here as well is what lets a later rebuild change it.
-            is Mutation.SetWindow -> window = mutation.window
+            is Mutation.SetWindow -> {
+                window = mutation.window
+                assets.iconAsset = mutation.window.icon
+            }
             // A theme for one window, and bringing one forward. The theme is kept with the
             // window's node and read by the scene drawn for it; the focus request waits for
             // the window manager, which owns the platform windows, and is acted on after
@@ -1077,6 +1080,10 @@ class NodeTable {
             // never registered, is reported and the rest of the batch still applies.
             is Mutation.RegisterAsset ->
                 assets.register(mutation.assetId, mutation.kind, mutation.bytes)?.let(errors::add)
+
+            // A font that is part of the program is read where it is and never copied.
+            is Mutation.RegisterStaticFont ->
+                assets.registerStaticFont(mutation.assetId, mutation.address, mutation.length)?.let(errors::add)
 
             is Mutation.ReleaseAsset -> assets.release(mutation.assetId)?.let(errors::add)
 
@@ -2608,7 +2615,7 @@ class NodeTable {
                     widget == WidgetKind.LazyColumn ||
                         widget == WidgetKind.LazyRow ||
                         widget == WidgetKind.LazyGrid
-                PropertyKind.ItemKey -> true
+                PropertyKind.ItemKey, PropertyKind.ItemIndex -> true
 
                 // Design primitives, resolved against the design system's token table when
                 // the node is drawn.
@@ -2962,6 +2969,7 @@ class NodeTable {
                 PropertyKind.ReportSize,
                 PropertyKind.WindowChrome,
                 PropertyKind.WindowTitleBar,
+                PropertyKind.WindowTitleBarHeight,
                 PropertyKind.WindowIcon,
                 PropertyKind.WindowPosition,
                 PropertyKind.WindowRestoreKey,
@@ -3019,8 +3027,9 @@ class NodeTable {
                 // optical size, so only an image has a box to lay it into.
                 PropertyKind.ContentScale -> widget == WidgetKind.Image || widget == WidgetKind.VideoPlayer
 
-                // Whether an animated picture plays. Only an image plays one.
-                PropertyKind.ImagePlayback -> widget == WidgetKind.Image
+                // Whether an animated picture plays, and the handler told that a picture could not
+                // be drawn. Only an image has them.
+                PropertyKind.ImagePlayback, PropertyKind.OnImageError -> widget == WidgetKind.Image
 
                 // Whether a bar across the top of a screen draws the design system's
                 // hairline separator underneath.

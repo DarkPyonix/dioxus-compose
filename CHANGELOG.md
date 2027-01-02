@@ -2,6 +2,28 @@
 
 ## Unreleased
 
+### A lazy list keeps its place and its focused field
+
+With `key_of`, items added or removed before the first one in view leave that item and its offset
+where they are, in a `LazyColumn`, a `LazyRow` and a `LazyGrid`. The item that has the keyboard
+focus is kept while it is scrolled out of sight, with its unfinished input-method text.
+`RangeRequest` also carries the first item in view and the focused one, so `RangeRequest::new`
+takes four arguments. (DarkPyonix/compose-rust#1395, DarkPyonix/compose-rust#1396)
+
+### An `Image` says when its picture could not be drawn
+
+`Image` takes `on_error`, which gives an `ImageFailure`: a reason (`Unreadable`, `TooLarge` or
+`Unsupported`) and a text for a log. (DarkPyonix/compose-rust#1399)
+
+### A window takes the height of the application's own bar
+
+`window` takes `title_bar_height` in dp. macOS centres the window buttons of a full size window in
+a bar of that height; the other platforms ignore it. (DarkPyonix/compose-rust#1302)
+
+### HTML: one page's colours no longer take an icon from another page
+
+An SVG icon drawn in the CSS `color` is registered once per colour, and the crate kept the last sixteen of one icon. The count was shared by every page on the screen, so a colour animation on one page could remove an icon another page still showed. Each picture now holds its own registration, and the renderer lets go of it when the last page stops drawing it. A font from `@font-face` goes with the last document that uses it as well. (#398)
+
 ### Known problem: a held Alt can be reported as let go
 
 When the layout changes under a resting pointer while Alt is held, a code editor's hover event says

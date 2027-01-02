@@ -120,6 +120,7 @@ pub mod html;
 mod html_view;
 mod html_widget;
 mod layout;
+mod lazy;
 mod list_detail;
 mod paint;
 pub mod renderer;
@@ -166,6 +167,9 @@ pub use widgets::{
 };
 // What a media player plays, reports and fails with.
 pub use compose_rust::schema::{MediaErrorCode, MediaState};
+// Why a picture could not be drawn.
+pub use compose_rust::schema::ImageErrorCode;
+pub use compose_rust::ui::ImageFailure;
 pub use compose_rust::ui::{MediaEvent, MediaFailure, MediaSource};
 // What an input method gives a container that takes text without being a text field.
 pub use compose_rust::{TextInput, TextInputPhase};
@@ -425,6 +429,7 @@ pub mod prelude {
         SyntaxSpans, use_code_editor,
     };
     // A rich text field's handle, and the formatting and document it speaks in.
+    pub use crate::{ImageErrorCode, ImageFailure};
     pub use crate::{RichTextHandle, use_rich_text};
     #[cfg(feature = "webview")]
     pub use crate::{
@@ -648,7 +653,7 @@ pub mod elements {
         "Row",
         [arrangement, spacing, space_role, alignment, radio_group]
     );
-    element!(composebox, "Box", [item_key, alignment]);
+    element!(composebox, "Box", [item_key, item_index, alignment]);
     // The type role plus one attribute per override axis, so changing one axis is one
     // SetProp and the rest of the text's styling is not resent.
     element!(
@@ -1063,6 +1068,9 @@ pub mod elements {
         pub const resizable: AttributeDescription = ("resizable", None, false);
         pub const chrome: AttributeDescription = ("chrome", None, false);
         pub const title_bar: AttributeDescription = ("title_bar", None, false);
+        // The height in dp of the bar the application draws at the top of a full size window.
+        // macOS centres the window buttons in it; the other platforms ignore it.
+        pub const title_bar_height: AttributeDescription = ("title_bar_height", None, false);
         pub const icon: AttributeDescription = ("icon", None, false);
         pub const position: AttributeDescription = ("position", None, false);
         pub const restore_key: AttributeDescription = ("restore_key", None, false);
@@ -1077,6 +1085,8 @@ pub mod elements {
         pub const window_resizable: AttributeDescription = ("window_resizable", None, false);
         pub const window_chrome: AttributeDescription = ("window_chrome", None, false);
         pub const window_title_bar: AttributeDescription = ("window_title_bar", None, false);
+        pub const window_title_bar_height: AttributeDescription =
+            ("window_title_bar_height", None, false);
         pub const window_icon: AttributeDescription = ("window_icon", None, false);
         pub const window_position: AttributeDescription = ("window_position", None, false);
         pub const window_restore_key: AttributeDescription = ("window_restore_key", None, false);
@@ -1350,6 +1360,8 @@ pub mod events {
     // A media player's state, and its position while it plays; and why one failed.
     optional_event!(onmediastatechanged, compose_rust::ui::MediaEvent);
     optional_event!(onmediaerror, compose_rust::ui::MediaFailure);
+    // Why a picture could not be drawn.
+    optional_event!(onimageerror, compose_rust::ui::ImageFailure);
     event!(onrangerequest, crate::RangeRequest);
     // A dismissal carries no value, so it reuses the empty event payload a click uses.
     event!(ondismiss, ());

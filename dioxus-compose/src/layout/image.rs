@@ -19,6 +19,7 @@
 use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::hash::Hash;
 use std::sync::Arc;
 
 use blitz_dom::node::{ImageData, RasterImageData, SpecialElementData};
@@ -26,6 +27,7 @@ use blitz_dom::{BaseDocument, NodeData};
 use blitz_traits::net::Url;
 use style::values::computed::url::ComputedUrl;
 
+use compose_rust::asset::{self, AssetHold};
 use compose_rust::schema::AssetKind;
 
 use crate::html::NodeId;
@@ -100,143 +102,128 @@ pub trait ResourceResolver {
     }
 }
 
-/// How many colours one SVG keeps registered at once. A colour animation draws a new colour
-/// on every frame, and each one is a registration the renderer keeps a picture for, so past
-/// this many the least recently drawn is let go.
+/// How many colours of one SVG are kept registered while nothing draws them. A colour that
+/// comes back is then the same registration again, and a colour animation, which draws a new
+/// one on every frame, keeps no more than this many pictures in the renderer.
 pub(crate) const COLOURS_PER_SVG: usize = 16;
 
-/// One colour an SVG is registered in, and the plan that last drew it.
-struct Tint {
-    color: [u8; 4],
-    id: u32,
-    drawn_in: u64,
+/// How many inline `<svg>` pictures are kept registered while nothing draws them. Each
+/// distinct markup, which includes the colours written into it, is one registration.
+pub(crate) const INLINE_SVGS: usize = 256;
+
+/// One registration kept for the next plan that asks for it, and when it was last asked for.
+///
+/// This share is only for finding it again. A picture on a page has a share of its own, in
+/// its [`PlanImage`](crate::paint::plan::PlanImage), so letting go of this one never takes
+/// away a picture that some page still draws.
+struct Recent {
+    hold: AssetHold,
+    used: u64,
 }
 
 /// What is known about one source SVG: whether it can be tinted at all, and the colours it
-/// is registered in.
+/// was last drawn in.
 #[derive(Default)]
 struct Source {
     untintable: bool,
-    tints: Vec<Tint>,
-}
-
-/// How many inline `<svg>` pictures stay registered at once. Each distinct markup, which
-/// includes the colours written into it, is one registration, so a colour animation on an
-/// inline icon draws a new one every frame; past this many the least recently drawn is let
-/// go.
-pub(crate) const INLINE_SVGS: usize = 256;
-
-/// One inline `<svg>` registration and the plan that last drew it.
-struct InlinePicture {
-    id: u32,
-    drawn_in: u64,
+    tints: HashMap<[u8; 4], Recent>,
 }
 
 #[derive(Default)]
 struct Tinted {
-    /// Counts plan builds, so a colour drawn in the plan being built is never let go.
-    plan: u64,
+    /// Counts the pictures asked for, to tell which was asked for longest ago.
+    clock: u64,
     sources: HashMap<(usize, usize), Source>,
     /// Inline `<svg>` registrations, by the text registered.
-    inline: HashMap<String, InlinePicture>,
+    inline: HashMap<String, Recent>,
 }
 
 thread_local! {
     static TINTED: RefCell<Tinted> = RefCell::new(Tinted::default());
 }
 
-/// Marks the start of a plan build. Every colour drawn from here until the next call
-/// belongs to this plan and stays registered while it is being built.
-pub(crate) fn begin_plan() {
-    TINTED.with_borrow_mut(|tinted| tinted.plan += 1);
+/// Lets go of the one asked for longest ago once `kept` holds `most`.
+fn make_room<K: Clone + Eq + Hash>(kept: &mut HashMap<K, Recent>, most: usize) {
+    if kept.len() < most {
+        return;
+    }
+    let oldest = kept
+        .iter()
+        .min_by_key(|(_, recent)| recent.used)
+        .map(|(key, _)| key.clone());
+    if let Some(oldest) = oldest {
+        kept.remove(&oldest);
+    }
 }
 
-/// `svg` with every `currentColor` written as `color`, registered with the renderer, or
-/// `None` when `svg` is not UTF-8 or never names `currentColor`.
+/// A share in `svg` with every `currentColor` written as `color`, or `None` when `svg` is not
+/// UTF-8 or never names `currentColor`.
 ///
-/// The answer is kept per source and colour, so a plan built again for the same image in
-/// the same colour neither rewrites the bytes nor looks through the renderer's registry.
-/// Each source keeps at most [`COLOURS_PER_SVG`] colours: a new one past that releases the
-/// one drawn longest ago, unless every one of them is drawn in the current plan, in which
-/// case the plan's colours all stay until a later plan stops drawing some.
-pub(crate) fn current_color_asset(svg: &'static [u8], color: Rgba) -> Option<AssetId> {
+/// The last [`COLOURS_PER_SVG`] colours of a source are remembered, so a plan built again for
+/// the same image in the same colour neither rewrites the bytes nor looks through the
+/// renderer's registry.
+pub(crate) fn current_color_asset(svg: &'static [u8], color: Rgba) -> Option<AssetHold> {
     let key = (svg.as_ptr() as usize, svg.len());
-    let color = [color.r, color.g, color.b, color.a];
     TINTED.with_borrow_mut(|tinted| {
-        let plan = tinted.plan;
+        tinted.clock += 1;
+        let used = tinted.clock;
         let source = tinted.sources.entry(key).or_default();
         if source.untintable {
             return None;
         }
-        if let Some(tint) = source.tints.iter_mut().find(|tint| tint.color == color) {
-            tint.drawn_in = plan;
-            return Some(AssetId(tint.id));
+        let tint = [color.r, color.g, color.b, color.a];
+        if let Some(recent) = source.tints.get_mut(&tint) {
+            recent.used = used;
+            return Some(recent.hold.clone());
         }
-        let rgba = Rgba::new(color[0], color[1], color[2], color[3]);
         let Some(text) = std::str::from_utf8(svg)
             .ok()
-            .and_then(|text| with_current_color(text, rgba))
+            .and_then(|text| with_current_color(text, color))
         else {
             source.untintable = true;
             return None;
         };
-        if source.tints.len() >= COLOURS_PER_SVG {
-            let oldest = source
-                .tints
-                .iter()
-                .enumerate()
-                .filter(|(_, tint)| tint.drawn_in < plan)
-                .min_by_key(|(_, tint)| tint.drawn_in)
-                .map(|(at, _)| at);
-            if let Some(at) = oldest {
-                let gone = source.tints.swap_remove(at);
-                compose_rust::asset::release_owned(gone.id, AssetKind::Svg);
-            }
-        }
-        let id = compose_rust::asset::register_owned(AssetKind::Svg, text.into_bytes());
-        source.tints.push(Tint {
-            color,
-            id,
-            drawn_in: plan,
-        });
-        Some(AssetId(id))
+        make_room(&mut source.tints, COLOURS_PER_SVG);
+        let hold = asset::hold(AssetKind::Svg, text.into_bytes());
+        source.tints.insert(
+            tint,
+            Recent {
+                hold: hold.clone(),
+                used,
+            },
+        );
+        Some(hold)
     })
 }
 
-/// The registration that draws the inline `<svg>` `markup`, made on its first use.
+/// A share in the registration that draws the inline `<svg>` `markup`.
 ///
 /// `markup` comes with every `currentColor` blitz-dom recognised already written as a
 /// colour; any it left (written in another case, which CSS allows) is written as `color`,
-/// the `<svg>` element's own. The same text drawn again uses the same registration. At
-/// most [`INLINE_SVGS`] stay registered: a new one past that releases the one drawn longest
-/// ago, unless every one of them is drawn in the current plan.
-pub(crate) fn inline_svg_asset(markup: &str, color: Rgba) -> AssetId {
+/// the `<svg>` element's own. The same text drawn again uses the same registration, and the
+/// last [`INLINE_SVGS`] texts are remembered.
+pub(crate) fn inline_svg_asset(markup: &str, color: Rgba) -> AssetHold {
     // The registration is found by the text it registers, so markup whose leftover
     // `currentColor` is written in a new colour is a new registration.
     let text = with_current_color(markup, color).map_or(Cow::Borrowed(markup), Cow::Owned);
     TINTED.with_borrow_mut(|tinted| {
-        let plan = tinted.plan;
-        if let Some(picture) = tinted.inline.get_mut(&*text) {
-            picture.drawn_in = plan;
-            return AssetId(picture.id);
+        tinted.clock += 1;
+        let used = tinted.clock;
+        if let Some(recent) = tinted.inline.get_mut(&*text) {
+            recent.used = used;
+            return recent.hold.clone();
         }
-        if tinted.inline.len() >= INLINE_SVGS {
-            let oldest = tinted
-                .inline
-                .iter()
-                .filter(|(_, picture)| picture.drawn_in < plan)
-                .min_by_key(|(_, picture)| picture.drawn_in)
-                .map(|(text, _)| text.clone());
-            if let Some(gone) = oldest.and_then(|text| tinted.inline.remove(&text)) {
-                compose_rust::asset::release_owned(gone.id, AssetKind::Svg);
-            }
-        }
+        make_room(&mut tinted.inline, INLINE_SVGS);
         let text = text.into_owned();
-        let id = compose_rust::asset::register_owned(AssetKind::Svg, text.clone().into_bytes());
-        tinted
-            .inline
-            .insert(text, InlinePicture { id, drawn_in: plan });
-        AssetId(id)
+        let hold = asset::hold(AssetKind::Svg, text.clone().into_bytes());
+        tinted.inline.insert(
+            text,
+            Recent {
+                hold: hold.clone(),
+                used,
+            },
+        );
+        hold
     })
 }
 
@@ -427,29 +414,4 @@ pub(crate) fn apply_natural_sizes(doc: &mut BaseDocument, lookup: &mut ImageLook
             element.special_data = SpecialElementData::Image(Box::new(data));
         }
     }
-}
-
-/// Says whether the tinted or inline SVG registration `id` is drawn in the plan being made,
-/// for a plan updated in place rather than built: such a plan draws the registrations of
-/// the boxes it does not place again without asking for them, and must count them as drawn
-/// so that they are not let go, and must count one no box draws any more as not drawn so
-/// that it is, as a plan built from scratch would. Any other id is left alone.
-pub(crate) fn mark_drawn(id: AssetId, drawn: bool) {
-    TINTED.with_borrow_mut(|tinted| {
-        let plan = tinted.plan;
-        let drawn_in = if drawn { plan } else { plan.saturating_sub(1) };
-        for source in tinted.sources.values_mut() {
-            if let Some(tint) = source.tints.iter_mut().find(|tint| tint.id == id.0) {
-                tint.drawn_in = drawn_in;
-                return;
-            }
-        }
-        if let Some(picture) = tinted
-            .inline
-            .values_mut()
-            .find(|picture| picture.id == id.0)
-        {
-            picture.drawn_in = drawn_in;
-        }
-    })
 }

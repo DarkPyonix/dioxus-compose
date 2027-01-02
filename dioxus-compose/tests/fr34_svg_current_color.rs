@@ -10,7 +10,8 @@
 use dioxus_compose::Host;
 use dioxus_compose::html::prelude::*;
 use dioxus_compose::html::{
-    AssetId, HtmlConfig, ImageSize, ResourceResolver, TextMeasureRequest, TextMeasurer, TextMetrics,
+    AssetId, HtmlConfig, HtmlDom, ImageSize, LiteralColours, PlanBridge, ResourceResolver,
+    TextMeasureRequest, TextMeasurer, TextMetrics,
 };
 use dioxus_compose::prelude::WritableExt;
 use dioxus_compose::protocol::{HostEvent, Mutation, PropertyValue, decode_batch};
@@ -284,5 +285,65 @@ fn fr34_svg_img_keeps_at_most_sixteen_colours_registered() {
     assert!(
         every_id.len() > KEPT,
         "the test never went past {KEPT} colours, so it checked no eviction"
+    );
+}
+
+fn still_page() -> Element {
+    rsx! { div { style: "color: rgb(0, 0, 255)", img { src: "run.svg", alt: "" } } }
+}
+
+/// Clicks the button `times` times, and returns every asset the renderer was told to let go
+/// of. A host's batch carries what any page on its thread let go of.
+fn step_through(host: &mut Host, button: (u32, u64), times: usize) -> Vec<u32> {
+    let mut released = Vec::new();
+    for _ in 0..times {
+        let (bytes, _) = host
+            .dispatch(HostEvent::new(button.0, button.1, EventPayload::Clicked))
+            .expect("the click is dispatched");
+        released.extend(turnover(bytes).released);
+    }
+    released
+}
+
+/// A page that draws the icon in one colour keeps its picture while another page on the
+/// screen steps the same icon through more colours than one SVG keeps. Once the first page is
+/// gone, and its colour is no longer among the last ones, the renderer is told to let go.
+#[test]
+fn fr34_svg_img_colours_of_one_page_do_not_take_anothers_picture() {
+    let mut host = Host::html(stepping_button, config);
+    let button = turnover(host.rebuild().unwrap())
+        .clickable
+        .expect("the button is clickable");
+
+    let mut still = HtmlDom::with_config(still_page, config());
+    let mut bridge = PlanBridge::with_id_bases(1_000, 1_000);
+    still.layout(400.0, 300.0, 1.0);
+    let mut batch = dioxus_compose::Batch::new();
+    batch.begin();
+    let plan = still.plan(&mut LiteralColours).expect("laid out");
+    bridge.apply(plan, (400.0, 300.0), &still, &mut batch);
+    let drawn = turnover(batch.finish().expect("the batch is encoded")).drawn;
+    let blue = u32::try_from(*drawn.last().expect("the icon is drawn")).expect("an asset id");
+
+    let released = step_through(&mut host, button, KEPT + 4);
+    assert!(
+        !released.is_empty(),
+        "{} more colours let go of none, so this checked nothing",
+        KEPT + 4
+    );
+    assert!(
+        !released.contains(&blue),
+        "the picture the first page still draws was released by the second page's colours"
+    );
+
+    drop(still);
+    drop(bridge);
+    assert_eq!(
+        step_through(&mut host, button, 1)
+            .iter()
+            .filter(|id| **id == blue)
+            .count(),
+        1,
+        "no page draws the first page's picture any more, so it is let go of once"
     );
 }
