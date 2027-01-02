@@ -1,6 +1,6 @@
 #![allow(non_snake_case)]
 
-use dioxus_core::{AttributeValue, Callback, Element, EventHandler};
+use dioxus_core::{Attribute, AttributeValue, Callback, Element, EventHandler};
 use dioxus_core_macro::{Props, component, rsx};
 use dioxus_hooks::use_signal;
 use dioxus_signals::WritableExt as _;
@@ -8,6 +8,7 @@ use dioxus_signals::WritableExt as _;
 use crate as dioxus_elements;
 use crate::hooks::use_node_size;
 use crate::lazy::{ask, use_lazy_items};
+use crate::modifiers::common_attributes;
 use compose_rust::drawing::DrawList;
 use compose_rust::schema::{
     Alignment, Arrangement, ButtonKind, ButtonVariant, ColorRole, CompactNavigation, Cursor,
@@ -440,15 +441,15 @@ fn role(value: Option<impl Into<u16>>) -> i64 {
 /// A Modifier value that was not set sends nothing at all, rather than a zero. No padding
 /// and a padding of zero look the same on screen, but only one of them should cost a
 /// mutation on every frame the widget appears in.
-fn opt_dp(value: Option<f32>) -> Option<f64> {
+pub(crate) fn opt_dp(value: Option<f32>) -> Option<f64> {
     value.map(f64::from)
 }
 
-fn opt_role(value: Option<impl Into<u16>>) -> Option<i64> {
+pub(crate) fn opt_role(value: Option<impl Into<u16>>) -> Option<i64> {
     value.map(|value| i64::from(value.into()))
 }
 
-fn opt_paint(value: Option<Paint>) -> Option<i64> {
+pub(crate) fn opt_paint(value: Option<Paint>) -> Option<i64> {
     value.map(|paint| paint.to_bits() as i64)
 }
 
@@ -5089,47 +5090,9 @@ pub fn WebView(
 /// than a picture, so the same declaration comes out as the icon each design system draws.
 #[component]
 pub fn Icon(
-    #[props(default)] weight: Option<f32>,
-    /// With `false`, `weight` takes up to its share of the room left without stretching a
-    /// shorter child to fill it, as Compose's `weight(w, fill = false)`.
-    #[props(default = true)]
-    weight_fill: bool,
-    #[props(default)] width: Option<f32>,
-    #[props(default)] height: Option<f32>,
-    #[props(default)] padding: Option<f32>,
-    #[props(default)] padding_role: Option<SpaceRole>,
-    #[props(default)] background: Option<Paint>,
-    #[props(default)] shape_role: Option<ShapeRole>,
-    #[props(default)] corner_radius: Option<f32>,
-    #[props(default)] corner_curve: Option<f32>,
-    #[props(default)] size_in: Option<SizeIn>,
-    /// What the application drew behind the node, blurred, desaturated and tinted
-    /// inside its outline. Left out, nothing is sent.
-    #[props(default)]
-    backdrop: Option<Backdrop>,
-    /// A registered brush the node and its children are seen through, as CSS
-    /// `mask-image`: where the brush is clear, so is the node. Left out, nothing is sent.
-    #[props(default)]
-    mask: Option<compose_rust::ui::Mask>,
-    /// Moves the node's size to the size it is laid out at, while its children keep
-    /// theirs and are cut by the moving bounds. Left out, a change of size is at once.
-    #[props(default)]
-    size_motion: Option<compose_rust::ui::SizeMotion>,
-    #[props(default)] aspect_ratio: Option<f32>,
-    #[props(default)] match_height_constraints_first: bool,
-    #[props(default)] min_touch_target: Option<f32>,
-    #[props(default)] overlay: Option<Paint>,
-    #[props(default)] sticky: bool,
-    #[props(default)] unbounded_width: bool,
-    #[props(default)] semantics: Option<Semantics>,
-    #[props(into, default)] accessible_name: Option<String>,
-    #[props(into, default)] descendant_key: Option<String>,
-    #[props(into, default)] active_descendant: Option<String>,
-    #[props(default)] border_width: Option<f32>,
-    #[props(default)] border_color: Option<Paint>,
-    #[props(default)] elevation: Option<f32>,
-    #[props(default)] fill_max_width: bool,
-    #[props(default)] fill_max_height: bool,
+    /// The modifiers every widget takes, each written as a prop of its own.
+    #[props(extends = modifier)]
+    attributes: Vec<Attribute>,
     /// A registered icon, drawn as its asset says.
     #[props(default)]
     asset_id: u32,
@@ -5142,37 +5105,10 @@ pub fn Icon(
 ) -> Element {
     rsx! {
         icon {
-            weight: opt_dp(weight.filter(|_| weight_fill)),
-            weight_unfilled: opt_dp(weight.filter(|_| !weight_fill)),
-            width: opt_dp(width),
-            height: opt_dp(height),
-            padding: opt_dp(padding),
-            padding_role: opt_role(padding_role),
-            background: opt_paint(background),
-            shape_role: opt_role(shape_role),
-            corner_radius: opt_dp(corner_radius),
-            corner_curve: opt_dp(corner_curve),
-            size_in: size_in.map(SizeIn::attribute),
-            backdrop: backdrop.map(Backdrop::attribute),
-            mask: mask.map(AttributeValue::any_value),
-            size_motion: size_motion.map(AttributeValue::any_value),
-            aspect_ratio: aspect_ratio_attr(aspect_ratio, match_height_constraints_first),
-            min_touch_target: opt_dp(min_touch_target),
-            overlay: opt_paint(overlay),
-            sticky: sticky.then_some(true),
-            unbounded_width: unbounded_width.then_some(true),
-            semantics: semantics.map(Semantics::attribute),
-            accessible_name,
-            descendant_key,
-            active_descendant,
-            border_width: opt_dp(border_width),
-            border_color: opt_paint(border_color),
-            elevation: opt_dp(elevation),
-            fill_max_width,
-            fill_max_height,
             asset: icon_asset.is_none().then_some(i64::from(asset_id)),
             icon_asset: icon_asset.map(i64::from),
             color: color.map_or(0, |paint| paint.to_bits() as i64),
+            ..common_attributes(attributes),
         }
     }
 }
