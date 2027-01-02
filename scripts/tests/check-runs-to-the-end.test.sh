@@ -19,14 +19,13 @@ note() {
 # the ones that match FAIL_ON.
 mkdir -p "$work/repo/scripts" "$work/bin"
 cp "$repo_root/scripts/check.sh" "$repo_root/scripts/has-target.sh" "$work/repo/scripts/"
-printf '#!/bin/sh\nexit 0\n' > "$work/repo/scripts/apply-patches.sh"
 cat > "$work/bin/cargo" <<'STUB'
 #!/usr/bin/env bash
 echo "$*" >> "$CALLS"
 [[ -z "${FAIL_ON:-}" || ! "$*" =~ $FAIL_ON ]]
 STUB
 printf '#!/bin/sh\n[ -z "$NO_TARGETS" ] || exit 0\necho aarch64-linux-android\necho wasm32-unknown-unknown\n' > "$work/bin/rustup"
-chmod +x "$work/repo/scripts/apply-patches.sh" "$work/bin/cargo" "$work/bin/rustup"
+chmod +x "$work/bin/cargo" "$work/bin/rustup"
 
 # gate <calls file> <pattern of the calls that fail> [NO_TARGETS]
 gate() {

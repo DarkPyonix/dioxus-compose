@@ -1016,54 +1016,27 @@ Renderer가 AOT 컴파일된 바이너리이므로 Host가 그리기 코드를 �
 - `ColorRole`로 그린 선이 세 디자인 시스템에서 각 시스템의 색으로 나옵니다.
 - 명령 목록이 그대로인 프레임에서 Host 힙 할당이 0입니다(NFR-9).
 
-### FR-18 포인터 제스처 (`Agreed`, 1.1 범위)
+### FR-18 포인터 입력 (`Agreed`)
 
-**2026-09-22: 1.0 범위 밖으로 정했습니다.** 설계는 아래에 다 적혀 있고 태그까지 배정되어 있으므로, 나중에 채워도 이미 나간 것은 움직이지 않습니다. 클릭과 키보드로 동작하는 UI는 지금도 만들 수 있고 샘플 열한 개가 그 증거이므로, 이것이 없는 것은 1.0이 깨져 있는 것이 아니라 1.0에 없는 기능입니다.
-
-**이 요구사항은 코드에 하나도 들어와 있지 않습니다.** 아래 표의 여덟 이벤트 중 스키마에 있는 것은 없고, 렌더러에 제스처 인식기도 없습니다. 자리는 비워 두었습니다. `ValueChanged`가 태그 16을 쓰는 것이 그 흔적이고, 그래서 나중에 채워도 이미 배정된 태그는 움직이지 않습니다.
-
-요구사항마다 이름을 딴 테스트를 세어 보다 드러났습니다. `fr18_`로 시작하는 테스트가 한 건도 없고, 다른 이름으로 존재하지도 않습니다. 문서가 코드보다 앞서 있던 것이고, 그렇게 보이지 않게 두는 것이 더 나쁩니다.
-
-입력이 `Clicked`와 `KeyDown`뿐이었습니다. 제스처 인식은 Compose 쪽에서 일어나므로 위젯 조합으로 만들어낼 수 없고, 없으면 Host가 우회할 방법도 없습니다.
+**2027-01-02 고침(리더 승인, #408).** 위젯은 포인터 입력을 속성 둘로만 받습니다. `pointer_kinds`는 받을 종류이고 `on_pointer`는 그 종류의 이벤트를 듣습니다. 이름이 따로 있던 아홉 속성(`on_pointer_enter`, `on_pointer_leave`, `on_pointer_move`, `on_long_press`, `on_context_menu`, `on_drag_start`, `on_drag_move`, `on_drag_end`, `on_scroll`)은 지웠습니다. 제스처를 알아보지 않고 같은 이벤트를 다른 이름으로 옮기기만 했기 때문입니다. `on_long_press`와 `on_drag_start`는 누를 때마다 불렸고, `on_drag_move`는 누르지 않아도 불렸습니다.
 
 #### 18.1 이벤트
 
-이벤트 태그 8부터 이어 붙입니다(1-7은 배정 완료). **8-15는 제스처가 예약합니다.** 값 변경 이벤트는 16번입니다(15.2.5).
+- 이벤트와 그 값은 compose-rust FR-46.1이 정합니다. 종류는 `DOWN`, `MOVE`, `UP`, `ENTER`, `LEAVE`, `CANCEL`, `WHEEL`, `CONTEXT_MENU`입니다.
+- 좌표는 이벤트를 받은 노드 기준 dp입니다.
+- `pointer_kinds`가 없거나 비어 있으면 그 노드는 포인터 입력을 받지 않습니다.
+- `consume`을 부르면 구독한 가장 가까운 조상과 렌더러의 기본 처리가 그 이벤트를 받지 않습니다(FR-12).
+- 터치에는 호버가 없으므로 iOS와 Android에서 `ENTER`는 발생하지 않습니다. 호버로만 보이는 UI를 두지 않는 것은 애플리케이션의 책임입니다.
+- 길게 누르기와 끌기를 알아보는 일은 Compose의 것입니다. 필요해지면 compose-rust가 Compose의 인식기를 이벤트로 내고, 여기서는 그것을 그대로 받습니다.
 
-**2026-09-21 정정**: 픽커 구현이 SPEC에 없는 `ValueChanged`를 태그 8에 넣어 이 예약을 침범한 채 develop에 들어갔습니다. 코드와 SPEC이 어긋나면 코드를 고친다는 규칙에 따라, 그 이벤트를 16번으로 옮기고 아래 15.2.5로 명세합니다.
+#### 18.1.1 비워 둔 태그
 
-| 태그 | 이벤트 | 페이로드 |
-|---|---|---|
-| 8 | `PointerEnter` | 없음 |
-| 9 | `PointerExit` | 없음 |
-| 10 | `LongPress` | x, y (f32) |
-| 11 | `ContextMenu` | x, y (f32). 우클릭, 그리고 터치의 관례적 대응 동작 |
-| 12 | `DragStart` | x, y (f32) |
-| 13 | `DragMove` | x, y, dx, dy (f32) |
-| 14 | `DragEnd` | x, y (f32) |
-| 15 | `Scroll` | dx, dy (f32). 휠과 트랙패드 |
-
-- 좌표는 이벤트를 받은 노드 기준 dp입니다. 화면 좌표를 보내지 않습니다. Host는 창 위치를 모르고, 알 필요도 없습니다.
-- 구독하지 않은 제스처는 **인식기를 붙이지 않습니다.** `on_drag_move`를 선언한 노드에만 드래그 인식이 걸립니다. 모든 노드에 거는 것은 NFR-9 위반입니다.
-- `DragMove`는 프레임당 최대 1건으로 합칩니다. 포인터 이벤트는 프레임보다 자주 오므로 합치지 않으면 프레임당 여러 번 VirtualDom을 돌게 됩니다.
-- FR-12의 `consume`이 그대로 적용됩니다. 부모로 전파할지는 핸들러가 정합니다.
-- 플랫폼 차이는 Renderer가 흡수합니다. 터치에는 호버가 없으므로 iOS와 Android에서 `PointerEnter`는 발생하지 않습니다. Host 코드는 그대로 두고, 호버로만 보이는 UI를 두지 않는 것은 애플리케이션의 책임입니다.
-
-#### 18.1.1 핸들러 속성 태그
-
-제스처는 어느 위젯에나 붙으므로 15.2.2의 위젯별 블록에 들어가지 않습니다. 그 블록들 뒤에 이어 붙입니다.
-
-`OnPointerEnter=67, OnPointerExit=68, OnLongPress=69, OnContextMenu=70, OnDragStart=71, OnDragMove=72, OnDragEnd=73, OnScroll=74`
-
-**처음에는 60번부터였습니다.** 그 사이에 60에서 66이 실제로 쓰였습니다. `Icon=60`, `Slot=61`, `Columns=62`, `MinColumnWidth=63`, `Spans=64`, `OnFilesEntered=65`, `OnFilesDropped=66`이고, 모두 구현되어 프로토콜에 들어가 있습니다. 예약은 구현된 태그를 비켜야 하므로 블록 전체가 그 뒤인 67번으로 옮겨집니다. 제스처는 아직 구현되지 않았으므로 이 이동으로 움직이는 바이트는 없습니다. 태그는 추가 전용이고, 그 규칙이 지켜야 하는 것은 이미 전송된 값이지 아직 전송된 적 없는 예약이 아닙니다.
-
-값은 기존 핸들러 속성과 같은 핸들러 id이고, 값이 없으면(`None`) 구독이 사라집니다. Renderer는 핸들러 id가 있는 축에만 인식기를 붙입니다.
+이벤트 태그 8-15와 속성 태그 68-74는 제스처를 위해 비워 둔 자리입니다. 태그는 추가 전용이므로 다른 데 쓰지 않습니다. 속성 태그 67은 `OnPointer`입니다.
 
 #### 18.2 수용 기준
 
-- 호버로 버튼을 띄우는 코드가 macOS에서 동작하고, iOS에서 이벤트가 오지 않아도 앱이 깨지지 않습니다.
-- 드래그로 항목을 옮기는 목록에서 `DragMove`가 프레임당 1건입니다.
-- 제스처를 선언하지 않은 노드에는 인식기가 붙지 않습니다(인터프리터 단위 테스트).
+- 종류를 정하지 않은 위젯은 `PointerKinds`를 보내지 않습니다. 테스트 `fr18_a_widget_that_asks_for_no_pointer_input_sends_no_kinds`.
+- 위젯은 정한 종류를 보내고, 온 이벤트를 좌표와 함께 듣고, `consume`으로 멈춥니다. 테스트 `fr18_on_pointer_hears_the_kinds_it_asked_for_and_can_consume_one`.
 
 ### FR-19 창 크롬 (`Agreed`)
 
@@ -1920,6 +1893,9 @@ if design.is_apple() {
 
 
 **blitz-dom 패치(2026-12-11, #331).** 우리가 고친 blitz-dom 0.3.0-beta.7의 동작은 `scripts/patches/blitz-dom-0.3.0-beta.7/`의 패치로 들고 다니고, 업스트림 이슈로 추적한다. 업스트림에 들어가면 그 패치를 지운다.
+- **앱도 시험과 같은 엔진을 쓴다(#387, 리더 승인 2026-12-27).** 배포판 blitz-dom과 blitz-html에 패치를 대어 만든 결과를 `dioxus-compose/vendor/`에 두고 의존한다. dioxus-compose를 git으로 받는 앱은 `patched-blitz` feature를 켜서 시험과 같은 엔진을 쓴다. 원본은 패치 파일이다. `vendor/`는 손으로 고치지 않고, CI가 "배포판 + 패치 = `vendor/`"를 검사한다. `vendor/`에는 blitz의 라이선스 파일과 바뀐 점을 적은 글을 함께 둔다.
+- **crates.io 배포판은 그대로다.** `cargo publish`가 path를 빼므로 crates.io 사용자는 패치 없는 blitz를 받는다. 그래서 fr34 시험은 `patched-blitz` 없이 배포판 blitz로도 돈다. 패치가 있어야 통과하는 시험은 어느 패치가 필요한지 적는다.
+- **패치는 임시다(소유자 원칙 2026-12-12).** 외부 라이브러리는 최신 판을 쓴다. 판을 올릴 때마다 패치를 다시 시험하고, 필요 없어진 패치는 같은 PR에서 지운다. 남은 패치가 없으면 `vendor/`도 지운다.
 - 0006: `@custom-media` 안의 `@font-face`를 읽으려고 스타일 엔진을 드러낸다. 업스트림 https://github.com/DioxusLabs/blitz/issues/1915.
 - 0007: `border-collapse: collapse` 표의 바깥 테두리를 가장자리 셀의 바깥쪽 변에서 잡는다. 패치 전에는 첫 셀의 행 사이 간격을 네 변 모두에 써서, 아래 테두리만 있는 셀의 표에 없는 위 테두리 1px이 생겼다(185px이 186px). 업스트림 https://github.com/DioxusLabs/blitz/issues/1923. 이 모델에서 셀 자신의 상자는 테두리를 빼고(36px) 테두리는 행 사이 간격이 된다. 화면에 보이는 위치(표 높이, 행 간격, 글자 자리)는 Chromium과 같다.
 
@@ -2063,7 +2039,7 @@ Code-OSS 워크벤치가 쓰는 CSS와 입력 중 dioxus-compose에 없는 것�
 **누가 충족하는가.** 기준 1, 2, 3, 5의 pointer-events, 9는 Host만으로 충족할 수 있다. 다만 1과 2는 렌더러가 포인터 입력을 Host로 넘기는 경계 호출이 이미 있는지 compose-rust에서 확인해야 하고, 없으면 그것도 의존이다. 기준 4, 5의 cursor와 user-select, 6, 8의 `::-webkit-scrollbar`와 `-webkit-app-region`은 compose-rust가 먼저 해야 한다. 기준 7은 설계가 정해지지 않았다. 의존하는 기준의 compose-rust 쪽 FR 번호는 compose-rust SPEC에 항목이 생길 때 적는다. 지금 이름이 있는 것은 기준 6의 Svg(FR-16)뿐이다. 새 경계 함수가 필요한 기준은 PR-2의 변경이므로 compose-rust 쪽 합의를 따로 거친다.
 
 수용 기준:
-1. 포인터 이동, hover 상태, `:hover`와 `:active`. 포인터가 노드 위에 있는 동안 `:hover` 규칙이 맞고, 포인터가 움직이면 hover가 따라 움직이며, `mouseenter`, `mouseleave`가 핸들러에 도착합니다. 리스트 행, 탭, 액션바, 스크롤바 슬라이더가 쓰는 규칙으로 확인합니다. 테스트 `fr34_5_hover_matches_hover_rule`, `fr34_5_hover_moves_with_pointer`, `fr34_5_mouseenter_leave_reach_handlers`. Host만(경계 호출 확인 전제).
+1. 포인터 이동, hover 상태, `:hover`와 `:active`. 포인터가 노드 위에 있는 동안 `:hover` 규칙이 맞고, 포인터가 움직이면 hover가 따라 움직이며, `mouseenter`, `mouseleave`가 핸들러에 도착합니다. 리스트 행, 탭, 액션바, 스크롤바 슬라이더가 쓰는 규칙으로 확인합니다. 테스트 `fr34_5_hover_matches_hover_rule`, `fr34_5_hover_moves_with_pointer`, `fr34_5_mouseenter_leave_reach_handlers`. HTML 요소의 hover와 눌림 모습은 CSS만 정한다. 렌더러의 기본 hover 층과 눌림 표시는 그리지 않는다([leader 승인], 2027-01-02, #404). 테스트 `fr34_5_a_clickable_element_gets_no_hover_or_press_look_of_the_renderers`. Host만(경계 호출 확인 전제).
 2. `mousedown`, `mouseup`, `dblclick`, `contextmenu`, `wheel`, drag와 포인터 캡처. 적중 판정은 FR-34의 변환된 모양 기준을 재사용하고, 포인터 캡처가 걸린 동안은 포인터가 창 밖으로 나가도 이동과 `mouseup`이 캡처한 노드에 갑니다(분할선 끌기). 테스트 `fr34_5_dblclick_reaches_handler`, `fr34_5_contextmenu_targets_node`, `fr34_5_wheel_reaches_handler`, `fr34_5_pointer_capture_sash_drag`. Host만(경계 호출 확인 전제).
    - [리더, 2026-11-27] `HtmlDom::double_click_node(node)`는 렌더러가 두 번 누름을 보고하는 순서를 그 노드 상자의 가운데에서 그대로 보낸다: 누름과 뗌(클릭 수 1), 클릭, 누름과 뗌(클릭 수 2, 이때 `dblclick`), 클릭. 그래서 `ondoubleclick` 핸들러가 한 번 돈다. 두 번의 `click_node`는 `dblclick`을 보내지 않는다. 테스트 `fr34_5_double_click_node_runs_dblclick_once`, `fr34_5_two_single_clicks_do_not_fire_dblclick`. (이슈 #312)
 3. `outline`과 `outline-offset`. 아웃라인은 테두리 상자 바깥에 그려지고 레이아웃에 영향을 주지 않으며, 음수 오프셋은 안쪽으로 들어옵니다. 포커스 링(리스트, 퀵 입력)으로 확인합니다. 테스트 `fr34_5_outline_drawn_outside_border_box`, `fr34_5_outline_negative_offset`. 기존 테두리 원소로 그릴 수 있으면 Host만이고, 새 원소가 필요하면 compose-rust 의존입니다.
@@ -2095,6 +2071,27 @@ Code-OSS 워크벤치가 쓰는 CSS와 입력 중 dioxus-compose에 없는 것�
    - Host만으로 충족한다. 테스트는 `fr34_5_press_focus.rs`의 `fr34_5_press_*`와 `fr34_5_touch_*`다. 실제 창에서 Ember 터미널을 누르고 친 글자가 셸에 닿는지는 사람이 확인한다.
 
 기준 1에서 3, 5의 `pointer-events`, 9에서 11은 compose-rust 병합을 기다리지 않고 Host 경로를 먼저 시작할 수 있습니다. 기준 1과 2는 같은 입력 경로라 이어서 구현합니다.
+
+#### FR-34.6 HTML 행의 지연 목록 (`Agreed`, 이슈 #406, [leader 승인] (darkpyonix leader, 2027-01-02))
+
+HTML과 CSS로 쓴 화면이 긴 목록(수만 줄의 diff, 프로그램 출력, 파일 트리, 대화)을 `LazyRows`로 그립니다. 어느 행이 있어야 하는지, 스크롤이 어디인지, 어느 행이 자리를 지키는지는 렌더러의 Compose `LazyColumn`이 정합니다. Host는 렌더러가 청한 행과 키보드 초점이 있는 행만 만들고(FR-8), 각 행은 CSS가 목록의 폭으로 배치합니다. Host는 스크롤 위치로 범위를 계산하지 않고, 빈 자리를 여백으로 채우지 않으며, 스크롤을 고치지 않습니다. 이유: Compose가 이미 하는 일을 Host가 다시 만들면 두 계산이 어긋납니다.
+
+`LazyRows`는 `count`(전체 행 수), `key_of`(행의 이름, 없으면 번호), `row`(번호에서 행으로), `state`(코드로 스크롤)를 받습니다. 목록의 높이는 CSS가 정해야 합니다.
+
+수용 기준:
+1. 같은 범위를 청하면 100행과 10,000행의 DOM 노드, 레이아웃 상자, 렌더러 노드의 수가 같습니다 (`fr34_6_rows_outside_the_range_cost_nothing`, `fr34_6_the_range_is_kept_inside_the_list`, `fr34_6_the_plan_has_a_lazy_column`).
+2. 두 범위에 다 있는 행은 같은 노드이고 아무 레코드도 받지 않습니다 (`fr34_6_rows_in_both_ranges_are_kept_as_they_are`).
+3. 행의 높이는 CSS가 준 높이이고 행마다 다를 수 있습니다 (`fr34_6_each_row_is_as_tall_as_css_makes_it`).
+4. 행의 컴포넌트 상태와 핸들러는 행과 함께 생기고 사라집니다 (`fr34_6_a_row_keeps_its_state_and_handlers_while_it_is_in_range`).
+5. 행이 더해지거나 빠져도 남은 행은 같은 노드이고, 보이는 행 위에 더해지면 범위가 함께 옮겨 갑니다 (`fr34_6_rows_keep_their_key_when_the_list_changes`, `fr34_6_a_shorter_list_drops_the_rows_past_its_end`, `fr34_6_a_row_added_above_the_view_moves_the_range`).
+6. 키보드 초점이 있는 행은 범위 밖에서도 남습니다 (`fr34_6_the_row_with_the_focus_stays_out_of_range`).
+7. 창의 폭이 바뀌면 행을 새 폭으로 다시 배치하고, 행은 같은 노드입니다 (`fr34_6_a_narrower_window_lays_the_rows_out_again`).
+8. 행 안의 상자는 다른 행과 겹쳐도 그 행 안에 그려집니다 (`fr34_6_what_is_in_a_row_stays_in_it`).
+9. `scroll_to_row`는 아직 없는 행으로도 스크롤합니다 (`fr34_6_scroll_to_row_names_a_row_that_does_not_exist`). 목록이 없는 동안 부르면 다음에 그려지는 목록이 그 행을 보입니다 (`fr34_6_scroll_to_row_waits_for_the_next_list_when_the_list_is_gone`).
+10. 스크롤된 목록에서 포인터 이벤트는 그 자리에 그려진 행으로 갑니다 (`fr34_6_a_press_finds_the_row_where_the_list_has_scrolled`).
+11. 가로로 스크롤하는 요소 안에 폭을 정한 목록을 두면 모든 행이 함께 움직입니다 (`fr34_6_rows_scroll_sideways_together_in_an_outer_element`).
+
+아직 하지 않는 것: 접근성 트리에 전체 행 수를 알리는 일과 `position: sticky` 머리글(둘 다 compose-rust 의존), 없는 행까지 이어지는 글자 선택.
 
 ### FR-37 마크다운 크레이트 (`Withdrawn`)
 

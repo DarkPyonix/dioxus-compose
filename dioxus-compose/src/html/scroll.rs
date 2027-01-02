@@ -17,7 +17,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use compose_rust::Batch;
 use compose_rust::schema::{Rect, ScrollAlign, ScrollIntoView, ScrollTarget, ScrollTo};
 
-use crate::dom::{HtmlDom, ScrollRequest};
+use crate::dom::{HtmlDom, LazyPlace, ScrollRequest};
 use crate::html::{NodeId, PlanKey};
 use crate::paint::bridge::PlanBridge;
 
@@ -42,6 +42,8 @@ fn page_scale() -> f64 {
 /// What one `ScrollChanged` report says, in renderer pixels.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Report {
+    /// The first row in view, for a lazy list; `y` is then how far into that row it is.
+    pub(crate) item: usize,
     pub(crate) x: f64,
     pub(crate) y: f64,
     pub(crate) max_x: f64,
@@ -114,6 +116,12 @@ impl ScrollSync {
                         align_y,
                         animate,
                     } => into_view(dom, bridge, batch, node, (align_x, align_y), animate),
+                    ScrollRequest::ToRow {
+                        node,
+                        index,
+                        align,
+                        animate,
+                    } => to_row(bridge, batch, node, index, align, animate),
                     ScrollRequest::To {
                         node,
                         x,
@@ -144,6 +152,12 @@ impl ScrollSync {
                     align_y,
                     animate,
                 } => into_view(dom, bridge, batch, node, (align_x, align_y), animate),
+                ScrollRequest::ToRow {
+                    node,
+                    index,
+                    align,
+                    animate,
+                } => to_row(bridge, batch, node, index, align, animate),
                 ScrollRequest::To {
                     node,
                     x,
@@ -213,8 +227,41 @@ impl ScrollSync {
             position.y = report.y / scale;
             position.scroll_height = (report.max_y.max(0.0) + report.height) / scale;
             position.client_height = report.height / scale;
+            // A lazy list does not know how tall the rows that do not exist are, so its
+            // position is measured over the rows that do.
+            let place = LazyPlace {
+                index: report.item,
+                into: report.y / scale,
+            };
+            if let Some((y, scroll_height)) = dom.lazy_scrolled(node, place) {
+                position.y = y;
+                position.scroll_height = scroll_height;
+            }
         }
         dom.scroll_changed(node, position);
+    }
+}
+
+/// Writes the request that shows the row at `index` of the lazy list `list`. The row is
+/// named by its place, which the renderer can scroll to before the row exists.
+fn to_row(
+    bridge: &PlanBridge,
+    batch: &mut Batch,
+    list: NodeId,
+    index: u32,
+    align_y: ScrollAlign,
+    animate: bool,
+) {
+    if let Some(id) = bridge.node_id(PlanKey::ScrollColumn(list)) {
+        batch.scroll_into_view(
+            id,
+            ScrollIntoView {
+                target: ScrollTarget::Item(index, Rect::default()),
+                align_x: ScrollAlign::Keep,
+                align_y,
+                animate,
+            },
+        );
     }
 }
 

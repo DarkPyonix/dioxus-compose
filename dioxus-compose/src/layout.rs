@@ -38,14 +38,14 @@
 //! the box's location is relative to that block. The rest of the crate reads a box's location
 //! relative to its layout parent, so once the tree is laid out every such location is
 //! rewritten to be relative to the layout parent. A fixed box belongs to the viewport: the
-//! Taffy styles here never let an element claim one, so Taffy places it against the root,
-//! and it is sized and placed again against the viewport, its location kept in viewport
-//! coordinates (see [`is_fixed`]).
+//! Taffy styles here never let an element claim one, so Taffy sizes and places it against the
+//! viewport, and its location is rewritten to viewport coordinates (see [`is_fixed`]).
 //!
 //! The pieces the pass and the display list both read live under it: the text measurer
 //! ([`measure`]), the conversions from stylo's computed values ([`convert`]), backgrounds
 //! and replaced images ([`background`]), and the image lookup ([`image`]).
 
+pub(crate) mod author_rules;
 pub(crate) mod background;
 pub(crate) mod convert;
 pub(crate) mod font_face;
@@ -982,7 +982,6 @@ fn run_layout_pass(
             height: AvailableSpace::Definite(height),
         },
     );
-    tree.place_fixed_boxes(root, Size { width, height });
     round_layout(&mut tree, root);
     tree.rebase_out_of_flow_locations(root);
     let markers = measure_markers(doc, styles.view(), measurer, &texts);
@@ -996,6 +995,15 @@ fn run_layout_pass(
 
 /// The attribute that marks an element as the place of a Compose widget.
 pub(crate) const WIDGET_ATTRIBUTE: &str = "data-compose-widget";
+
+/// The attribute that marks an element as a list whose rows the renderer asks for, with the
+/// number of rows in the whole list.
+pub(crate) const LAZY_ROWS_ATTRIBUTE: &str = "data-compose-lazy-rows";
+
+/// The attributes of the box around one row of such a list: the row's place in the whole
+/// list, and the name it keeps when its place changes.
+pub(crate) const LAZY_INDEX_ATTRIBUTE: &str = "data-compose-lazy-index";
+pub(crate) const LAZY_KEY_ATTRIBUTE: &str = "data-compose-lazy-key";
 
 fn widget_attr_name() -> LocalName {
     thread_local! {
@@ -1736,9 +1744,9 @@ impl MeasuredTree<'_> {
     /// the rest of the crate add up final locations along layout parents, so the final
     /// location is moved into the parent's coordinates here: the containing block's place on
     /// the page, plus the location, less the parent's place on the page. The unrounded
-    /// layout keeps Taffy's meaning, so a cached layout is not rewritten twice. A fixed box
-    /// keeps its location, which is in viewport coordinates (no element claims a fixed box
-    /// here, so its containing block is the root).
+    /// layout keeps Taffy's meaning, so a cached layout is not rewritten twice. No element
+    /// claims a fixed box here, so its location is relative to the root, and is moved into
+    /// viewport coordinates: a root with a margin does not start at the viewport's corner.
     fn rebase_out_of_flow_locations(&mut self, root: NodeId) {
         let root = dom_node_id(root);
         // Each box's border-box origin on the page, before it is rewritten.
@@ -1754,15 +1762,22 @@ impl MeasuredTree<'_> {
             };
             let style = self.style_of(id);
             let out_of_flow = style.display != Display::None && style.position.is_out_of_flow();
+            let fixed = out_of_flow && id != root && is_fixed(node);
             let containing_block = node
                 .oof_containing_block
                 .get()
-                .filter(|_| out_of_flow && !is_fixed(node));
-            let origin = if out_of_flow && is_fixed(node) {
-                Point {
-                    x: layout.location.x,
-                    y: layout.location.y,
-                }
+                .filter(|_| out_of_flow && !fixed);
+            let origin = if fixed {
+                let root_origin = origins
+                    .get(&root)
+                    .copied()
+                    .unwrap_or(Point { x: 0.0, y: 0.0 });
+                let origin = Point {
+                    x: root_origin.x + layout.location.x,
+                    y: root_origin.y + layout.location.y,
+                };
+                rewrites.push((id, origin));
+                origin
             } else if let Some(block) = containing_block {
                 let block_origin = origins
                     .get(&block)
@@ -1798,204 +1813,6 @@ impl MeasuredTree<'_> {
                 node.final_layout_mut().location = location;
             }
         }
-    }
-
-    /// Sizes and places every `position: fixed` box under `root` against the viewport,
-    /// outer boxes before the boxes inside them. A fixed box's location is written in
-    /// viewport coordinates.
-    ///
-    /// The insets, sizes, margins, padding and borders resolve against the viewport, as
-    /// they do against any containing block, by the rules Taffy applies to absolutely
-    /// positioned boxes. On an axis where both insets are `auto` the box stays where it
-    /// would have been in flow (its static position). Taffy 0.16 positions a fixed box
-    /// itself, against the root, so its location already is that static position in
-    /// viewport coordinates (without the `transform` of any ancestor) and is kept.
-    fn place_fixed_boxes(&mut self, root: NodeId, viewport: Size<f32>) {
-        let mut fixed = Vec::new();
-        let styles = StylesView {
-            base: self.base,
-            written: &*self.written,
-        };
-        collect_fixed(&*self.doc, styles, dom_node_id(root), &mut fixed);
-        for id in fixed {
-            self.place_fixed(taffy_node_id(id), viewport, Point { x: 0.0, y: 0.0 });
-        }
-    }
-
-    fn place_fixed(&mut self, node: NodeId, viewport: Size<f32>, static_origin: Point<f32>) {
-        let calc = resolve_calc_value;
-        let style = self.style(node).clone();
-        let current = *self.node(node).unrounded_layout();
-        let (width, height) = (viewport.width, viewport.height);
-
-        let left = style.inset.left.resolve_to_option(width, calc);
-        let right = style.inset.right.resolve_to_option(width, calc);
-        let top = style.inset.top.resolve_to_option(height, calc);
-        let bottom = style.inset.bottom.resolve_to_option(height, calc);
-        // Margins and padding resolve against the containing block's width on both axes.
-        let margin = Rect {
-            left: style.margin.left.resolve_to_option(width, calc),
-            right: style.margin.right.resolve_to_option(width, calc),
-            top: style.margin.top.resolve_to_option(width, calc),
-            bottom: style.margin.bottom.resolve_to_option(width, calc),
-        };
-        let padding = style.padding.resolve_or_zero(Some(width), calc);
-        let border = style.border.resolve_or_zero(Some(width), calc);
-        let insets_x = padding.left + padding.right + border.left + border.right;
-        let insets_y = padding.top + padding.bottom + border.top + border.bottom;
-        let (adjust_x, adjust_y) = match style.box_sizing {
-            BoxSizing::ContentBox => (insets_x, insets_y),
-            BoxSizing::BorderBox => (0.0, 0.0),
-        };
-
-        let resolve = |dimension: Dimension, basis: f32, adjust: f32| {
-            MaybeResolve::<Option<f32>, Option<f32>>::maybe_resolve(dimension, Some(basis), calc)
-                .map(|length| length + adjust)
-        };
-        let min_width = resolve(style.min_size.width.into(), width, adjust_x)
-            .unwrap_or(0.0)
-            .max(insets_x);
-        let min_height = resolve(style.min_size.height.into(), height, adjust_y)
-            .unwrap_or(0.0)
-            .max(insets_y);
-        let max_width = resolve(style.max_size.width.into(), width, adjust_x);
-        let max_height = resolve(style.max_size.height.into(), height, adjust_y);
-        let clamp = |value: f32, min: f32, max: Option<f32>| {
-            max.map_or(value, |max| value.min(max)).max(min)
-        };
-
-        let mut known = Size {
-            width: resolve(style.size.width, width, adjust_x)
-                .map(|value| clamp(value, min_width, max_width)),
-            height: resolve(style.size.height, height, adjust_y)
-                .map(|value| clamp(value, min_height, max_height)),
-        };
-        if let (None, Some(left), Some(right)) = (known.width, left, right) {
-            let stretched =
-                width - margin.left.unwrap_or(0.0) - margin.right.unwrap_or(0.0) - left - right;
-            known.width = Some(clamp(stretched.max(0.0), min_width, max_width));
-        }
-        if let (None, Some(top), Some(bottom)) = (known.height, top, bottom) {
-            let stretched =
-                height - margin.top.unwrap_or(0.0) - margin.bottom.unwrap_or(0.0) - top - bottom;
-            known.height = Some(clamp(stretched.max(0.0), min_height, max_height));
-        }
-        if let Some(ratio) = style.aspect_ratio {
-            match (known.width, known.height) {
-                (Some(known_width), None) => known.height = Some(known_width / ratio),
-                (None, Some(known_height)) => known.width = Some(known_height * ratio),
-                _ => {}
-            }
-        }
-
-        let parent_size = Size {
-            width: Some(width),
-            height: Some(height),
-        };
-        let available_space = Size {
-            width: AvailableSpace::Definite(clamp(width, min_width, max_width)),
-            height: AvailableSpace::Definite(clamp(height, min_height, max_height)),
-        };
-        let measured = if known.width.is_none() || known.height.is_none() {
-            self.compute_child_layout(
-                node,
-                LayoutInput {
-                    run_mode: RunMode::ComputeSize,
-                    sizing_mode: SizingMode::ContentSize,
-                    axis: RequestedAxis::Both,
-                    known_dimensions: known,
-                    known_dimensions_are_definite: DEFINITE,
-                    parent_size,
-                    available_space,
-                    vertical_margins_are_collapsible: Line::FALSE,
-                },
-            )
-            .size
-        } else {
-            Size::ZERO
-        };
-        let size = Size {
-            width: clamp(known.width.unwrap_or(measured.width), min_width, max_width),
-            height: clamp(
-                known.height.unwrap_or(measured.height),
-                min_height,
-                max_height,
-            ),
-        };
-        let output = self.compute_child_layout(
-            node,
-            LayoutInput {
-                run_mode: RunMode::PerformLayout,
-                sizing_mode: SizingMode::ContentSize,
-                axis: RequestedAxis::Both,
-                known_dimensions: size.map(Some),
-                known_dimensions_are_definite: DEFINITE,
-                parent_size,
-                available_space,
-                vertical_margins_are_collapsible: Line::FALSE,
-            },
-        );
-
-        // `auto` margins share what is left between two set insets; otherwise they are
-        // zero.
-        let resolve_margins = |start: Option<f32>,
-                               end: Option<f32>,
-                               inset_start: Option<f32>,
-                               inset_end: Option<f32>,
-                               room: f32,
-                               extent: f32| {
-            match (inset_start, inset_end) {
-                (Some(inset_start), Some(inset_end)) => {
-                    let free = room
-                        - inset_start
-                        - inset_end
-                        - extent
-                        - start.unwrap_or(0.0)
-                        - end.unwrap_or(0.0);
-                    match (start, end) {
-                        (None, None) if free >= 0.0 => (free / 2.0, free / 2.0),
-                        (None, None) => (0.0, free),
-                        (None, Some(end)) => (free, end),
-                        (Some(start), None) => (start, free),
-                        (Some(start), Some(end)) => (start, end),
-                    }
-                }
-                _ => (start.unwrap_or(0.0), end.unwrap_or(0.0)),
-            }
-        };
-        let (margin_left, margin_right) =
-            resolve_margins(margin.left, margin.right, left, right, width, size.width);
-        let (margin_top, margin_bottom) =
-            resolve_margins(margin.top, margin.bottom, top, bottom, height, size.height);
-
-        let location = Point {
-            x: match (left, right) {
-                (Some(left), _) => left + margin_left,
-                (None, Some(right)) => width - right - size.width - margin_right,
-                // Taffy's location already holds the static position and the margin.
-                (None, None) => static_origin.x + current.location.x,
-            },
-            y: match (top, bottom) {
-                (Some(top), _) => top + margin_top,
-                (None, Some(bottom)) => height - bottom - size.height - margin_bottom,
-                (None, None) => static_origin.y + current.location.y,
-            },
-        };
-
-        *self.node_mut(node).unrounded_layout_mut() = Layout {
-            location,
-            size,
-            scrollable_overflow_rect: output.scrollable_overflow_rect,
-            padding,
-            border,
-            margin: Rect {
-                left: margin_left,
-                right: margin_right,
-                top: margin_top,
-                bottom: margin_bottom,
-            },
-            ..current
-        };
     }
 
     fn compute_measured(
@@ -3069,35 +2886,6 @@ fn size_selects_in_lines(
         if let Some(node) = doc.get_node_mut(id) {
             clear_cache(node);
         }
-    }
-}
-
-/// The `position: fixed` boxes below `id` in the layout tree, in tree order, so that a fixed
-/// box comes before the fixed boxes inside it.
-fn collect_fixed(doc: &BaseDocument, styles: StylesView<'_>, id: DomId, out: &mut Vec<DomId>) {
-    let Some(node) = doc.get_node(id) else {
-        return;
-    };
-    let children: Vec<DomId> = node
-        .layout_children
-        .borrow()
-        .as_ref()
-        .map(|children| children.iter().copied().collect())
-        .unwrap_or_default();
-    for child in children {
-        let Some(child_node) = doc.get_node(child) else {
-            continue;
-        };
-        if styles
-            .get(&child)
-            .is_none_or(|style| style.display == Display::None)
-        {
-            continue;
-        }
-        if is_fixed(child_node) {
-            out.push(child);
-        }
-        collect_fixed(doc, styles, child, out);
     }
 }
 

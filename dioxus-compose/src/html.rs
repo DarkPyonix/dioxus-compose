@@ -21,6 +21,10 @@
 //! the renderer with the measure call, once per layout pass for every run the pass needs,
 //! and answers with [`ParleyMeasurer`] where no renderer is there to ask.
 //!
+//! A list of thousands of rows is written with [`LazyRows`]: the page hands the renderer's
+//! own lazy list the rows it asks for, and no other row exists in the DOM, the layout or the
+//! plan.
+//!
 //! JavaScript is never run. A `<script>` element is an ordinary element that the
 //! user-agent stylesheet hides.
 //!
@@ -70,10 +74,10 @@
 //! let _list = dom.layout(800.0, 600.0, 2.0);
 //! ```
 
-use crate::dom;
 use crate::layout::{self, image};
 use crate::paint::build;
 
+mod lazy;
 mod motion_events;
 mod runtime;
 mod scroll;
@@ -102,9 +106,9 @@ pub use crate::paint::display_list::{
     AnimatedProperty, AnimatedValue, Animation, BackgroundImage, BackgroundLayer, Border,
     BorderLine, BoxShadow, CanvasBackground, Corners, DisplayList, DisplayListDiff, Easing,
     FillMode, FlattenedSpace, GradientStop, ImageFallback, InputField, InputKind, Iterations,
-    Keyframe, LinearGradient, MarkerShape, MarkerSymbol, Matrix2D, Matrix3D, NodeEntry, ObjectFit,
-    Outline, PlaneMap, PlayDirection, RadialGradient, Radius, Rect, ReplacedImage, Rgba, RunMarker,
-    ScrollContainer, Sides, SkippedTransform, StepPosition, TextAlign, TextDecoration, TextRun,
+    Keyframe, LazyItem, LinearGradient, MarkerShape, MarkerSymbol, Matrix2D, Matrix3D, NodeEntry,
+    ObjectFit, Outline, PlaneMap, PlayDirection, RadialGradient, Radius, Rect, ReplacedImage, Rgba,
+    RunMarker, ScrollContainer, Sides, StepPosition, TextAlign, TextDecoration, TextRun,
     TileRepeat, Transform2D, Transform3D, TransformFunction, TransformFunction3D, TransitionStart,
 };
 pub use crate::paint::plan::{
@@ -115,22 +119,12 @@ pub use crate::paint::plan::{
 };
 pub use blitz_dom::BaseDocument;
 pub use blitz_traits::shell::ColorScheme;
+pub use lazy::{LazyRows, LazyRowsProps, LazyRowsState, use_lazy_rows_state};
 pub use motion_events::{
     onanimationcancel, ontransitioncancel, ontransitionrun, ontransitionstart, transition,
 };
 pub use runtime::{HtmlRuntime, launch, runtime_for};
 pub(crate) use runtime::{css_extent, page_zoom, set_frame_time};
-
-/// Adds the user-agent rules this crate relies on for form controls to a document that
-/// did not come from an [`HtmlDom`]: a `<select>` is a box of its own, and its options are
-/// listed by the renderer's dropdown rather than drawn in the page; controls take the font
-/// Chromium gives them (13.333px of the system font) rather than the page's; a button's
-/// label is centred; a checkbox and a radio button are 13 by 13 with Chromium's margins and
-/// no `input` padding, border or background. Call it once, before the first layout. An
-/// [`HtmlDom`] does this for its own document.
-pub fn add_form_control_styles(doc: &mut BaseDocument) {
-    doc.add_user_agent_stylesheet(dom::form_controls_sheet());
-}
 
 /// Lays out a document that did not come from Dioxus (one parsed by `blitz-html`, say) at
 /// the viewport it was configured with, and returns what to draw.
@@ -172,8 +166,9 @@ pub fn layout_document_with(
 pub mod prelude {
     pub use super::{
         AssetId, ClipboardEventData, DialogElement, HtmlConfig, HtmlDom, ImageSize, KeyInput,
-        ResourceResolver, TransitionEventData, WidgetView, launch, onanimationcancel,
-        ontransitioncancel, ontransitionrun, ontransitionstart, transition,
+        LazyRows, LazyRowsState, ResourceResolver, TransitionEventData, WidgetView, launch,
+        onanimationcancel, ontransitioncancel, ontransitionrun, ontransitionstart, transition,
+        use_lazy_rows_state,
     };
     pub use crate::hooks::use_zoom;
     pub use compose_rust::{Zoom, ZoomHandle};

@@ -91,11 +91,19 @@ jobs:
       - name: Install the pinned Rust toolchain
         run: rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal && rustup default "$RUST_TOOLCHAIN"
 
-      - name: Build the patched blitz-dom
-        run: ./scripts/apply-patches.sh
-
       - name: Run every test
         run: cargo test --workspace --no-fail-fast --features dioxus-compose/mock-renderer,dioxus-compose/patched-blitz
+
+  released-blitz:
+    name: Test on the released blitz (ubuntu-latest)
+    # The published crate gets blitz without the patches, so the HTML tests run on that too.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal && rustup default "$RUST_TOOLCHAIN"
+      - name: Run the HTML tests
+        run: ./scripts/test-released-blitz.sh
 
   shell:
     name: Shell tests (${{ matrix.os }})
@@ -113,11 +121,6 @@ jobs:
         # crate-readme.test.sh asks cargo what the packaged crate would contain, and
         # spec-cites-real-tests.test.sh asks it where the compose-rust checkout is.
         run: rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal && rustup default "$RUST_TOOLCHAIN"
-
-      - name: Build the patched blitz-dom
-        # The workspace patches blitz-dom with a directory scripts/apply-patches.sh builds,
-        # and cargo (which crate-readme.test.sh runs) fails to load the workspace without it.
-        run: ./scripts/apply-patches.sh
 
       - name: Run the shell tests
         # scripts/tests/ and the release script's own test beside it in

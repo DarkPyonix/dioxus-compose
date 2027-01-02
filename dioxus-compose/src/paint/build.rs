@@ -23,13 +23,14 @@ use crate::layout::background::{self, Boxes};
 use crate::layout::convert;
 use crate::layout::image::{BROKEN_IMAGE_ICON, ImageLookup};
 use crate::layout::{
-    button_content_offset, centres_content, inline_content_height, is_fixed, is_sticky, local,
+    LAZY_INDEX_ATTRIBUTE, LAZY_KEY_ATTRIBUTE, LAZY_ROWS_ATTRIBUTE, button_content_offset,
+    centres_content, inline_content_height, is_fixed, is_sticky, local,
 };
 use crate::paint::display_list::{
     AnimatedProperty, AnimatedValue, Animation, Border, BorderLine, BoxShadow, CanvasBackground,
     Corners, DisplayList, DisplayListDiff, FlattenedSpace, ImageFallback, InputField, InputKind,
-    MarkerShape, MeasuredAlt, MeasuredMarker, MeasuredTexts, NodeEntry, Outline, PlayDirection,
-    Radius, Rect, Rgba, RunMarker, ScrollContainer, Sides, SkippedTransform, TextAlign,
+    LazyItem, MarkerShape, MeasuredAlt, MeasuredMarker, MeasuredTexts, NodeEntry, Outline,
+    PlayDirection, Radius, Rect, Rgba, RunMarker, ScrollContainer, Sides, TextAlign,
     TextDecoration, TextRun, Transform2D, Transform3D, TransformFunction3D,
 };
 use crate::paint::motion::{AnimationRequest, Playback};
@@ -186,7 +187,6 @@ pub(crate) fn build_display_list_from<'a>(
         images: RefCell::new(images),
         playback,
         scroll_offsets,
-        skipped: Vec::new(),
         flattened: Vec::new(),
         placed: HashMap::new(),
         order: Vec::new(),
@@ -286,7 +286,6 @@ pub(crate) fn build_display_list_from<'a>(
         canvas,
         entries,
         transitions: Vec::new(),
-        skipped_transforms: std::mem::take(&mut painter.skipped),
         flattened_spaces: std::mem::take(&mut painter.flattened),
     };
     let prior = match (taken, whole) {
@@ -346,7 +345,6 @@ struct Painter<'a, 'i> {
     /// Current `(scroll_x, scroll_y)` in CSS pixels for each scroll container.
     scroll_offsets: &'a HashMap<NodeId, (f32, f32)>,
     /// The motions of `transform` that are not played because they pass through 3D.
-    skipped: Vec<SkippedTransform>,
     /// The elements whose `transform-style: preserve-3d` is drawn flat.
     flattened: Vec<FlattenedSpace>,
     placed: HashMap<NodeId, Placed>,
@@ -720,7 +718,10 @@ impl Painter<'_, '_> {
                 let padding = padding_box(&rect, layout);
                 let offset = self.scroll_offsets.get(&id).copied().unwrap_or((0.0, 0.0));
                 inner.scroll_parent = Some(id);
-                inner.scroll_viewport = Some((padding, offset));
+                // The rows of a lazy list are laid out from its top whatever part of the list
+                // they are, so there is no offset a sticky box inside one could be held
+                // against: it stays in the flow of its row.
+                inner.scroll_viewport = lazy_rows(node).is_none().then_some((padding, offset));
                 inner.containing_block = Some(self.scroll_containing_block(id, &rect, own_content));
             }
         }
@@ -958,6 +959,7 @@ impl Painter<'_, '_> {
         let &index = taken.index.get(&id)?;
         let before = taken.entries[index].as_ref()?;
         if before.scroll.is_some()
+            || before.lazy_item.is_some()
             || before.image.is_some()
             || before.input.is_some()
             || !before.backgrounds.is_empty()
@@ -1011,6 +1013,7 @@ impl Painter<'_, '_> {
             transform_functions_3d: placed.transform_functions_3d.clone(),
             animations: placed.animations.clone(),
             scroll: None,
+            lazy_item: lazy_item(node),
             scroll_parent: placed.scroll_parent,
             // A fixed box is placed against the viewport, so it goes in the root box, not
             // inside a parent that may scroll or clip.
@@ -1050,6 +1053,7 @@ impl Painter<'_, '_> {
                     content_height: 0.0,
                     horizontal: scrolls(overflow_x),
                     vertical: scrolls(overflow_y),
+                    lazy: lazy_rows(node),
                 });
             }
             // An anonymous block has no style of its own worth drawing: it inherits from
@@ -1748,5 +1752,18 @@ fn input_field(
         content_rect: content_box(rect, layout),
         style: convert::text_style(&style),
         color: convert::text_color(&style),
+    })
+}
+
+/// How many rows the list `node` has, if it is one whose rows the renderer asks for.
+fn lazy_rows(node: &Node) -> Option<usize> {
+    node.attr(local(LAZY_ROWS_ATTRIBUTE))?.parse().ok()
+}
+
+/// The row `node` holds, if it is the box around one row of such a list.
+fn lazy_item(node: &Node) -> Option<LazyItem> {
+    Some(LazyItem {
+        index: node.attr(local(LAZY_INDEX_ATTRIBUTE))?.parse().ok()?,
+        key: node.attr(local(LAZY_KEY_ATTRIBUTE))?.to_string(),
     })
 }

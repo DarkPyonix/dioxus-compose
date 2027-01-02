@@ -16,6 +16,7 @@ use dioxus_html::HasScrollData;
 use dioxus_html::{ScrollBehavior, ScrollLogicalPosition, ScrollToOptions};
 
 use crate::html::NodeId;
+use crate::paint::display_list::DisplayList;
 
 /// Where a scroll container is, in the page's CSS pixels: the units the layout runs in,
 /// before the zoom factor.
@@ -52,6 +53,36 @@ pub(crate) enum ScrollRequest {
         y: f64,
         animate: bool,
     },
+    /// Show the row at `index` of the lazy list `node`, whether or not it exists yet.
+    ToRow {
+        node: NodeId,
+        index: u32,
+        align: ScrollAlign,
+        animate: bool,
+    },
+}
+
+/// Where a lazy list is, as the renderer says it: the first row in view, and how far into
+/// that row the top of the list is, in CSS pixels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct LazyPlace {
+    pub(crate) index: usize,
+    pub(crate) into: f64,
+}
+
+/// How far the rows `container` holds have moved up from where the last layout put them.
+/// They are laid out from the top of the list whichever rows they are, so this changes
+/// with the rows as well as with the scroll. `None` when the row in view is not one of them.
+pub(crate) fn lazy_offset(list: &DisplayList, container: NodeId, place: LazyPlace) -> Option<f64> {
+    let viewport = list.get(container)?.scroll?.viewport;
+    let row = list.entries.iter().find(|entry| {
+        entry.parent == Some(container)
+            && entry
+                .lazy_item
+                .as_ref()
+                .is_some_and(|item| item.index == place.index)
+    })?;
+    Some(f64::from(row.rect.y - viewport.y) + place.into)
 }
 
 /// What the page's `MountedData` shares with the document.
@@ -64,6 +95,8 @@ pub(crate) struct Scrolls {
     /// Each container's size from the last layout, for a container the renderer has not
     /// reported yet. Its offsets are zero.
     pub(crate) laid_out: HashMap<NodeId, ScrollPosition>,
+    /// The last place the renderer reported for each lazy list.
+    pub(crate) lazy: HashMap<NodeId, LazyPlace>,
 }
 
 impl Scrolls {

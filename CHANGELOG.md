@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### HTML: applications get the patched blitz
+
+The fixes this repository keeps for blitz-dom reached its own tests and no application. They
+are in `dioxus-compose/vendor/` now, so an application that takes dioxus-compose from git gets
+them with the `patched-blitz` feature on. The crate on crates.io still uses blitz as published.
+A checkout needs no `apply-patches.sh` any more. (#387)
+
 ### A lazy list keeps its place and its focused field
 
 With `key_of`, items added or removed before the first one in view leave that item and its offset
@@ -9,6 +16,15 @@ where they are, in a `LazyColumn`, a `LazyRow` and a `LazyGrid`. The item that h
 focus is kept while it is scrolled out of sight, with its unfinished input-method text.
 `RangeRequest` also carries the first item in view and the focused one, so `RangeRequest::new`
 takes four arguments. (DarkPyonix/compose-rust#1395, DarkPyonix/compose-rust#1396)
+
+### HTML: a list of thousands of rows makes only the rows in view
+
+`LazyRows`, in `html::prelude`, takes a count and a function from an index to a row of HTML, and
+draws the rows with the renderer's own lazy list. Only the rows in view and a few beside them
+are in the DOM, in the layout and in the renderer. CSS lays each row out, so rows may differ in
+height and change it. `use_lazy_rows_state` gives code a `scroll_to_row`. The list needs a height
+from CSS. A row that scrolls far enough away loses its components' state, unless the keyboard focus
+is in it.
 
 ### Widgets take their modifiers through a trait
 
@@ -24,6 +40,13 @@ no modifier record, where it sent two empty ones, and a `shape_role` comes back 
 `Image` takes `on_error`, which gives an `ImageFailure`: a reason (`Unreadable`, `TooLarge` or
 `Unsupported`) and a text for a log. (DarkPyonix/compose-rust#1399)
 
+### Breaking: nine pointer props are gone
+
+`on_pointer_enter`, `on_pointer_leave`, `on_pointer_move`, `on_long_press`, `on_context_menu`,
+`on_drag_start`, `on_drag_move`, `on_drag_end` and `on_scroll` only passed on a pointer event under
+another name: `on_long_press` and `on_drag_start` ran at every press. Write `pointer_kinds` and
+`on_pointer` instead, and read `event.kind()`. (#408)
+
 ### A window takes the height of the application's own bar
 
 `window` takes `title_bar_height` in dp. macOS centres the window buttons of a full size window in
@@ -35,9 +58,21 @@ A flex row sized by its content, with an item that adds less than its own base s
 `flex: none` and a negative margin), counted every other item that can wrap as at least as wide as
 the row's own padding and border. The row now takes what its items ask for. (#408)
 
+### An HTML element with `onclick` looks as its CSS says
+
+The renderer laid its own hover layer and press look over every HTML element with an `onclick`. A
+transparent cover over the whole window turned the window lighter while the mouse was over it. Only
+`:hover` and `:active` change such an element now, as in a browser. (#404)
+
 ### HTML: one page's colours no longer take an icon from another page
 
 An SVG icon drawn in the CSS `color` is registered once per colour, and the crate kept the last sixteen of one icon. The count was shared by every page on the screen, so a colour animation on one page could remove an icon another page still showed. Each picture now holds its own registration, and the renderer lets go of it when the last page stops drawing it. A font from `@font-face` goes with the last document that uses it as well. (#398)
+
+### HTML: `user-select` and `appearance` follow the page's own cascade
+
+Both were read from the page's CSS a second time, outside the style engine: `:where` and `@layer`
+were ordered wrongly, and a class that changed while nothing else did was not noticed. They are the
+style engine's computed values now. (#408)
 
 ### Known problem: a held Alt can be reported as let go
 
@@ -66,6 +101,12 @@ of an inner panel that a scroll brought into view was never found.
 
 When a list scrolled under a pointer that did not move, `:hover` stayed on the row that had been
 there. It goes to the row that is under the pointer now, as in a browser. (#390)
+
+### HTML: `@keyframes` follow the media query around them
+
+An `@keyframes` rule inside an `@media` block took effect whether or not the query matched, and a
+declaration CSS does not know in a keyframe made the Host play the animation frame by frame. The
+rules are read as the style engine parsed them now. (#408)
 
 ### HTML: `:hover` shows at once in a page inside an `HtmlView`
 
@@ -98,6 +139,11 @@ shadow and the edge `overflow: hidden` cuts at. The other values (`bevel`, `scoo
 and `superellipse()` below 1), and a box whose four corners have different shapes, are still
 drawn as `round`, and `@supports` is true for them too, because the style engine can only turn
 the property on or off as a whole. (#372)
+
+### HTML: a fixed box in a page whose root has a margin
+
+A `position: fixed` box without insets was drawn away from its place by the margin of `<html>`.
+(#408)
 
 ### HTML: an input method on a focusable box
 
@@ -159,6 +205,11 @@ the page hands its changes to `PlanBridge::apply_with_changes` (`HtmlDom::take_p
 `PlanBridge::applied_revision`). `ColourResolver::is_literal` says whether a resolver keeps
 every colour as it is.
 
+### Breaking: two unused parts of `html` are gone
+
+`DisplayList::skipped_transforms`, with its type `SkippedTransform`, was always empty.
+`html::add_form_control_styles` had no caller here; an `HtmlDom` adds those rules itself. (#408)
+
 ### `frame-phases`: where the Host's frame time goes
 
 A new feature, off by default, times each Host frame phase by phase: the event handler, the
@@ -196,8 +247,8 @@ and the origin and `backface-visibility` are that modifier's. A segment whose fu
 lists line up and that turns half a turn or more is cut into pieces that each turn less,
 with keyframes interpolated function by function as CSS does, and its timing is cut with
 it: a `cubic-bezier()` at the same points, `linear` as it is, and `steps()` as one
-`steps(1)` keyframe per step. No warning is written for these motions any more, and
-`DisplayList::skipped_transforms` stays empty. In the display list such a keyframe is
+`steps(1)` keyframe per step. No warning is written for these motions any more. In the display
+list such a keyframe is
 `AnimatedValue::Transform3D`, and `Transform3D` keeps its function list
 (`TransformFunction3D`) beside its matrix.
 
@@ -220,6 +271,7 @@ be written in `rsx!`.
   `outline_color`, the box's border in every state.
 
 ### HTML: italic labels measured as drawn, and SVG images in currentColor
+
 ### rsx: compose-rust 0.0.11's widgets, properties and modifiers
 
 Everything compose-rust 0.0.11 added to the schema can be written in `rsx!`.

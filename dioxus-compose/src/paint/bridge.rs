@@ -30,7 +30,7 @@ use compose_rust::drawing::DrawList;
 use compose_rust::fonts::FontRefs;
 use compose_rust::protocol::{Mutation, PropertyValue};
 use compose_rust::schema::{
-    AnimationControl, AnimationEvents, Color, Modifier, Paint, PropertyKind,
+    AnimationControl, AnimationEvents, Color, ColorRole, Modifier, Paint, PropertyKind,
     TextAlign as WireAlign, TextOverflow, TileMode, TypeRole, WidgetKind,
 };
 use compose_rust::spans::{TextSpan, TextSpans};
@@ -302,6 +302,8 @@ pub enum BridgeEvent {
     /// The pointer did something in a box that has a pointer listener, or that `:hover`
     /// and `:active` need to follow.
     Pointer,
+    /// The renderer asked for the rows of a lazy list that it is about to show.
+    RangeRequested,
     /// The renderer reported where the vertical scroll of a scroll container is.
     VerticalScroll,
     /// The renderer reported where the horizontal scroll of a scroll container is.
@@ -499,6 +501,24 @@ impl Default for PlanBridge {
         Self::new()
     }
 }
+
+/// How an element that takes clicks looks under the mouse and while it is pressed: as its CSS
+/// says, with `:hover` and `:active`, as in a browser. Without these the renderer lays its own
+/// hover layer and press tint over it, which on a cover over the whole window is the window.
+/// The ring of keyboard focus stays the renderer's.
+const CSS_ONLY_LOOK: [Modifier; 2] = [
+    // A fill, though it shows nothing: with none the renderer draws its own.
+    Modifier::HoverStyle {
+        fill: Some(Paint::Role(ColorRole::Surface)),
+        fill_alpha: 0.0,
+        border: None,
+        content_alpha: 1.0,
+    },
+    Modifier::PressFeedback {
+        scale: 1.0,
+        tint_alpha: 0.0,
+    },
+];
 
 impl PlanBridge {
     pub fn new() -> Self {
@@ -1139,7 +1159,9 @@ impl PlanBridge {
             PlanKind::AbsoluteBox
             | PlanKind::Box
             | PlanKind::ScrollColumn
-            | PlanKind::ScrollRow => {
+            | PlanKind::ScrollRow
+            | PlanKind::LazyColumn { .. }
+            | PlanKind::LazyItem { .. } => {
                 let pinned = self
                     .pins
                     .get(&node.key)
@@ -1507,7 +1529,9 @@ impl PlanBridge {
             PlanKind::AbsoluteBox
             | PlanKind::Box
             | PlanKind::ScrollColumn
-            | PlanKind::ScrollRow => {
+            | PlanKind::ScrollRow
+            | PlanKind::LazyColumn { .. }
+            | PlanKind::LazyItem { .. } => {
                 let pinned = self
                     .pins
                     .get(&node.key)
@@ -1883,6 +1907,31 @@ impl PlanBridge {
                     };
                     self.add_handler(batch, key, PropertyKind::OnScrollChanged, event);
                 }
+            }
+            PlanKind::LazyColumn { count } => {
+                self.set_prop(
+                    batch,
+                    key,
+                    PropertyKind::ItemCount,
+                    Prop::Int(*count as i64),
+                );
+                if created {
+                    for (property, event) in [
+                        (PropertyKind::OnScrollChanged, BridgeEvent::VerticalScroll),
+                        (PropertyKind::OnRangeRequested, BridgeEvent::RangeRequested),
+                    ] {
+                        self.add_handler(batch, key, property, event);
+                    }
+                }
+            }
+            PlanKind::LazyItem { index, key: item } => {
+                self.set_prop(
+                    batch,
+                    key,
+                    PropertyKind::ItemIndex,
+                    Prop::Int(*index as i64),
+                );
+                self.set_prop(batch, key, PropertyKind::ItemKey, Prop::Str(item.clone()));
             }
             PlanKind::Text(text) => {
                 self.set_prop(batch, key, PropertyKind::Text, Prop::Str(text.text.clone()));
@@ -2450,6 +2499,7 @@ impl PlanBridge {
         }
         if let Some(handler_id) = click {
             modifiers.push(Modifier::Clickable { handler_id });
+            modifiers.extend(CSS_ONLY_LOOK);
         }
         let semantics = semantics_of(node, clicks);
         if let Some(semantics) = &semantics {
@@ -2784,6 +2834,8 @@ pub fn widget_for(kind: &PlanKind) -> WidgetKind {
         PlanKind::BrokenImageIcon => WidgetKind::Canvas,
         PlanKind::ScrollColumn => WidgetKind::ScrollColumn,
         PlanKind::ScrollRow => WidgetKind::ScrollRow,
+        PlanKind::LazyColumn { .. } => WidgetKind::LazyColumn,
+        PlanKind::LazyItem { .. } => WidgetKind::AbsoluteBox,
         PlanKind::TextField(_) => WidgetKind::TextField,
         PlanKind::Checkbox { .. } => WidgetKind::Checkbox,
         PlanKind::RadioButton { .. } => WidgetKind::RadioButton,

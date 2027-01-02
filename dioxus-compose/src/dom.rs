@@ -26,6 +26,7 @@ use blitz_dom::{BaseDocument, DocumentConfig, NodeData, UserAgentStylesheet};
 use blitz_html::HtmlProvider;
 use blitz_traits::net::{DummyNetProvider, Url};
 use blitz_traits::shell::{ColorScheme, Viewport};
+use compose_rust::RangeRequest;
 use dioxus_core::{Element, ElementId, Event, VirtualDom};
 use dioxus_html::geometry::euclid::{Point2D, Size2D, Vector2D};
 use dioxus_html::geometry::{
@@ -70,7 +71,7 @@ pub use pointer::{
     WheelMode,
 };
 pub use scroll::ScrollPosition;
-pub(crate) use scroll::ScrollRequest;
+pub(crate) use scroll::{LazyPlace, ScrollRequest};
 pub(crate) use semantics::NodeSemantics;
 use writer::{DomWriter, WriterState, attribute_name, element_name};
 
@@ -88,7 +89,9 @@ use writer::{DomWriter, WriterState, attribute_name, element_name};
 ///   border-box`), as in Chromium.
 /// - A checkbox and a radio button are Chromium's: 13 by 13, `border-box`, with Chromium's
 ///   margins, and without the padding, border and background blitz-dom's `input` rule gives
-///   every input. The renderer's control fills the box, so neither is drawn around it.
+///   every input. The renderer's control fills the box, so neither is drawn around it. Their
+///   `appearance` is `auto`, where the property itself starts as `none`.
+/// - The label of a control is not text to select, unless the page says so.
 pub(crate) fn form_controls_sheet() -> UserAgentStylesheet {
     static SHEET: std::sync::LazyLock<UserAgentStylesheet> =
         std::sync::LazyLock::new(|| UserAgentStylesheet::parse(FORM_CONTROLS_CSS));
@@ -116,6 +119,12 @@ button, input[type=\"button\"], input[type=\"submit\"], input[type=\"reset\"] {
 input[type=\"checkbox\"], input[type=\"radio\"] {
     box-sizing: border-box; width: 13px; height: 13px;
     padding: initial; border: initial; border-radius: initial; background-color: initial;
+}
+input[type=\"checkbox\"], input[type=\"radio\"] { appearance: auto; }
+button, select, option, optgroup,
+input:is([type=\"button\"], [type=\"submit\"], [type=\"reset\"], [type=\"checkbox\"],
+    [type=\"radio\"], [type=\"color\"], [type=\"file\"], [type=\"image\"], [type=\"range\"]) {
+    user-select: none;
 }
 input[type=\"checkbox\"] { margin: 3px 3px 3px 4px; }
 input[type=\"radio\"] { margin: 3px 3px 0 5px; }
@@ -242,8 +251,7 @@ fn touched_nodes(
     touched
 }
 
-/// Draws checkboxes and radio buttons the way their `appearance` says, which the style
-/// engine this document uses does not read.
+/// Draws checkboxes and radio buttons the way their `appearance` says.
 ///
 /// With `appearance: auto` the renderer's control is the whole picture, as a browser's
 /// native control is: the border, background and corner rounding of the box (the
@@ -884,7 +892,7 @@ impl HtmlDom {
         if stylesheet_dirty || viewport_changed {
             self.forget_author_styles();
         } else if tree_dirty || pointer_restyle {
-            self.invalidate_author_user_select();
+            self.invalidate_author_regions();
             if self.state.listeners_dirty {
                 self.pointer.kinds.borrow_mut().take();
                 self.state.listeners_dirty = false;
@@ -911,6 +919,7 @@ impl HtmlDom {
         // already names the face. A viewport change can change which `@media` blocks
         // apply, and so which faces.
         if stylesheet_dirty || tree_dirty || viewport_changed || !was_initialized {
+            self.motion.read_keyframes(&mut self.doc);
             let resolver = self
                 .images
                 .as_deref_mut()
@@ -1145,9 +1154,21 @@ impl HtmlDom {
                 }
             }
             let scroll::Scrolls {
-                reported, laid_out, ..
+                reported,
+                laid_out,
+                lazy,
+                ..
             } = &mut *scrolls;
             reported.retain(|node, _| laid_out.contains_key(node));
+            lazy.retain(|node, _| laid_out.contains_key(node));
+            for (node, place) in lazy.iter() {
+                if let Some(position) = reported.get_mut(node)
+                    && let Some(offset) = scroll::lazy_offset(&list, *node, *place)
+                {
+                    position.y = offset;
+                    position.scroll_height = laid_out[node].scroll_height;
+                }
+            }
         }
         self.report_skipped(&list);
         self.current = Some(list);
@@ -2002,6 +2023,34 @@ impl HtmlDom {
                 "scroll",
                 Box::new(scroll::ScrollEventData(position)),
                 false,
+            );
+        }
+    }
+
+    /// Keeps the place the renderer reported for the lazy list `node`, and gives its
+    /// position down the rows it holds: how far they have moved up, and how tall they are
+    /// together. `None` for a container that is not a lazy list.
+    pub(crate) fn lazy_scrolled(&self, node: NodeId, place: LazyPlace) -> Option<(f64, f64)> {
+        let list = self.current.as_ref()?;
+        list.get(node)?.scroll?.lazy?;
+        let mut scrolls = self.scrolls.borrow_mut();
+        scrolls.lazy.insert(node, place);
+        let before = scrolls.position(node).unwrap_or_default();
+        Some((
+            scroll::lazy_offset(list, node, place).unwrap_or(before.y),
+            before.scroll_height,
+        ))
+    }
+
+    /// What a renderer calls when the [`LazyRows`](crate::html::LazyRows) drawn as `node` needs
+    /// other rows: the next render makes the rows asked for and the one that has the focus,
+    /// and no others. An element that is not such a list is left alone.
+    pub fn range_requested(&mut self, node: NodeId, request: RangeRequest) {
+        if let Some(element) = self.state.element_of(node) {
+            self.vdom.runtime().handle_event(
+                "rangerequest",
+                Event::new(Rc::new(request), false).into_any(),
+                element,
             );
         }
     }
@@ -2890,6 +2939,26 @@ impl DialogElement for MountedData {
                 .borrow_mut()
                 .push((element.node, false));
         }
+    }
+}
+
+/// Asks for the row at `index` of the lazy list `list` was mounted as, aligned as `options`
+/// says on the vertical axis.
+pub(crate) fn scroll_to_row(list: &MountedData, index: usize, options: &ScrollToOptions) {
+    if let Some(element) = list.downcast::<MountedElement>()
+        && let Ok(index) = u32::try_from(index)
+    {
+        let (_, align) = scroll::alignments(options);
+        element
+            .scrolls
+            .borrow_mut()
+            .requests
+            .push(scroll::ScrollRequest::ToRow {
+                node: element.node,
+                index,
+                align,
+                animate: scroll::animated(options.behavior),
+            });
     }
 }
 

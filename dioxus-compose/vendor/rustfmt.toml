@@ -1,0 +1,2 @@
+# These files are what the releases and the patches make, so nothing here formats them.
+disable_all_formatting = true

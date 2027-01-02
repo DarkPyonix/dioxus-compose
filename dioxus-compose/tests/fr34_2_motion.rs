@@ -436,6 +436,29 @@ fn fr34_2_a_finished_animation_is_no_longer_described() {
     assert_eq!(spinner.animations.len(), 1, "the infinite loop goes on");
 }
 
+const QUERIED_CSS: &str = r#"
+html, body { margin: 0; padding: 0; }
+@keyframes glow { from { opacity: 0; no-such-property: 3; } to { opacity: 1; } }
+@media (min-width: 9999px) { @keyframes glow { from { width: 0; } to { width: 10px; } } }
+#glow { width: 40px; height: 40px; animation: glow 1s linear infinite; }
+"#;
+
+fn queried() -> Element {
+    rsx! { div { id: "glow" } }
+}
+
+/// Keyframes inside a media query that does not match are not the document's, and a
+/// declaration CSS does not know is dropped, so the renderer plays this one by itself.
+#[test]
+fn fr34_2_keyframes_follow_the_media_query_around_them() {
+    let (mut dom, _) = open(queried, QUERIED_CSS, false);
+    let list = relayout(&mut dom, 1.0);
+    let glow = entry(&dom, &list, "glow");
+    assert_eq!(glow.animations.len(), 1, "{:#?}", glow.animations);
+    assert_eq!(glow.animations[0].property, AnimatedProperty::Opacity);
+    assert!(!dom.needs_frames(), "the Host has no frames to produce");
+}
+
 const REDUCED_CSS: &str = r#"
 html, body { margin: 0; padding: 0; }
 #fader { width: 100px; height: 50px; opacity: 1; transition: opacity 0.5s linear; }
@@ -632,11 +655,6 @@ fn fr34_2_a_motion_through_a_3d_transform_is_described_as_3d_transforms() {
             .all(|(a, b)| close(*a, b)),
         "{resting:?}"
     );
-    assert!(
-        first.skipped_transforms.is_empty(),
-        "{:#?}",
-        first.skipped_transforms
-    );
 
     set("flip", true);
     let list = relayout(&mut dom, 1.0);
@@ -661,11 +679,6 @@ fn fr34_2_a_motion_through_a_3d_transform_is_described_as_3d_transforms() {
         }
         other => panic!("two 3D ends, not {other:?}"),
     }
-    assert!(
-        list.skipped_transforms.is_empty(),
-        "{:#?}",
-        list.skipped_transforms
-    );
 
     set("flip", false);
     let back = relayout(&mut dom, 3.0);
@@ -681,7 +694,6 @@ fn fr34_2_a_motion_through_a_3d_transform_is_described_as_3d_transforms() {
         matches!(home.end(), AnimatedValue::Transform3D(ref to) if to.functions.is_empty()),
         "{home:#?}"
     );
-    assert!(back.skipped_transforms.is_empty());
 }
 
 const COLOR_CSS: &str = r#"
