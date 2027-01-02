@@ -8,10 +8,10 @@ use std::collections::BTreeMap;
 
 use dioxus_compose::Host;
 use dioxus_compose::prelude::*;
-use dioxus_compose::protocol::{Mutation, PropertyValue, decode_batch};
+use dioxus_compose::protocol::{HostEvent, Mutation, PropertyValue, decode_batch};
 // Under another name, because `rsx!` writes the standard library's `Box` itself.
 use dioxus_compose::Box as Container;
-use dioxus_compose::{DrawList, MediaSource, PropertyKind};
+use dioxus_compose::{DrawList, EventPayload, MediaSource, PropertyKind};
 
 const PAINT: Paint = Paint::Role(ColorRole::Primary);
 
@@ -187,4 +187,49 @@ fn fr13_every_widget_takes_every_modifier() {
     };
     let web_view = usize::from(cfg!(feature = "webview"));
     assert_eq!(count, 44 + web_view, "widgets that take the modifiers");
+}
+
+/// A modifier nobody gave is not on the wire, and one that is taken away is cleared.
+#[test]
+fn fr13_a_modifier_is_sent_when_given_and_cleared_when_taken_away() {
+    fn page() -> Element {
+        let mut wide = use_signal(|| true);
+        rsx! {
+            Button {
+                text: "press",
+                width: wide().then_some(24.0_f32),
+                on_click: move |_| wide.toggle(),
+            }
+        }
+    }
+    fn written(batch: &[u8]) -> Vec<String> {
+        decode_batch(batch)
+            .expect("the batch decodes")
+            .iter()
+            .filter_map(|mutation| match mutation {
+                Mutation::SetModifier { modifier, .. } => Some(format!("{modifier:?}")),
+                _ => None,
+            })
+            .collect()
+    }
+    let mut host = Host::new(page);
+    let first = host.rebuild().expect("the page builds").to_vec();
+    assert_eq!(written(&first), ["Width(24.0)"]);
+    let (node, handler) = decode_batch(&first)
+        .unwrap()
+        .iter()
+        .find_map(|mutation| match mutation {
+            Mutation::SetProp {
+                node_id,
+                property: PropertyKind::OnClick,
+                value: PropertyValue::Integer(handler),
+            } => Some((*node_id, *handler as u64)),
+            _ => None,
+        })
+        .expect("the button has a click handler");
+    let click = || HostEvent::new(node, handler, EventPayload::Clicked);
+    let (narrow, _) = host.dispatch(click()).expect("the press is taken");
+    assert_eq!(written(narrow), ["Empty"]);
+    let (wide, _) = host.dispatch(click()).expect("the press is taken");
+    assert_eq!(written(wide), ["Width(24.0)"]);
 }
