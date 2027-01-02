@@ -2006,6 +2006,39 @@ fn menu_with_action() -> Element {
     }
 }
 
+fn cover_over_a_page() -> Element {
+    rsx! {
+        div { style: "width: 100px; height: 20px", "page" }
+        div { style: "position: fixed; inset: 0", onclick: move |_| {} }
+    }
+}
+
+/// The renderer lays a hover layer and a press look over what takes clicks unless it is told
+/// not to. An HTML element looks as its CSS says, so a transparent cover changes nothing.
+#[test]
+fn fr34_5_a_clickable_element_gets_no_hover_or_press_look_of_the_renderers() {
+    let mut host = Host::html(cover_over_a_page, config);
+    let first = tree(records(host.rebuild().unwrap()));
+    let (cover, _) = clickable(&first);
+    let given = modifiers_of(&first, cover);
+    // With no fill the renderer draws its own layer, so there has to be one that shows nothing.
+    assert!(
+        given.iter().any(|modifier| matches!(
+            modifier,
+            Modifier::HoverStyle { fill: Some(_), fill_alpha, border: None, content_alpha }
+                if *fill_alpha == 0.0 && *content_alpha == 1.0
+        )),
+        "{given:#?}"
+    );
+    assert!(
+        given.iter().any(|modifier| matches!(
+            modifier,
+            Modifier::PressFeedback { scale, tint_alpha } if *scale == 1.0 && *tint_alpha == 0.0
+        )),
+        "{given:#?}"
+    );
+}
+
 /// An element with a click handler exposes the click action, and the renderer's
 /// accessibility click (a `Clicked` event for the node's `Clickable` handler, which is what
 /// AXPress sends) runs that element's `onclick`. An element without one exposes no action.
