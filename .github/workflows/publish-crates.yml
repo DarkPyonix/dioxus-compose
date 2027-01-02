@@ -78,11 +78,6 @@ jobs:
           fi
           echo "$GITHUB_SHA is on main"
 
-      - name: Build the patched blitz-dom
-        # The workspace patches blitz-dom with a directory scripts/apply-patches.sh builds,
-        # and cargo fails to load the workspace without it.
-        run: ./scripts/apply-patches.sh
-
       - name: Build
         # The mock renderer, as test.yml and scripts/check.sh use: the boundary is exercised
         # without downloading a renderer.
@@ -137,12 +132,6 @@ jobs:
 
       - name: Install the pinned Rust toolchain
         run: rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal && rustup default "$RUST_TOOLCHAIN"
-
-      - name: Build the patched blitz-dom
-        # Cargo loads the workspace before it packages the crate, and the workspace names the
-        # directory this script builds. The package itself carries no patch: [patch] sections
-        # are not published, so the crate resolves blitz-dom from crates.io.
-        run: ./scripts/apply-patches.sh
 
       - name: Publish
         # Default features only, so this is exactly what a consumer gets.

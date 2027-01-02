@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### HTML: applications get the patched blitz
+
+The fixes this repository keeps for blitz-dom reached its own tests and no application. They
+are in `dioxus-compose/vendor/` now, so an application that takes dioxus-compose from git gets
+them with the `patched-blitz` feature on. The crate on crates.io still uses blitz as published.
+A checkout needs no `apply-patches.sh` any more. (#387)
+
 ### A lazy list keeps its place and its focused field
 
 With `key_of`, items added or removed before the first one in view leave that item and its offset

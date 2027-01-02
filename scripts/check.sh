@@ -38,14 +38,6 @@ else
     export DXC_BENCH_QUICK=1
 fi
 
-# The workspace patches blitz-dom with a directory this script builds. Cargo stops at
-# "failed to load source for dependency `blitz-dom`" when it is missing.
-"$repo_root/scripts/apply-patches.sh" || {
-    echo "check.sh: scripts/apply-patches.sh failed, so cargo cannot load the workspace" >&2
-    echo "check.sh: it downloads blitz-dom 0.3.0-beta.7 from crates.io into .scratch/patched/" >&2
-    exit 1
-}
-
 mock=(--features dioxus-compose/mock-renderer,dioxus-compose/patched-blitz)
 
 # Every stage runs whatever failed before it, and the gate fails at the end with the list.
@@ -55,7 +47,8 @@ stage() {
     "$@" || failed+=("$*")
 }
 
-stage cargo fmt --all -- --check
+# Without --all, which goes on to the path dependencies outside the workspace.
+stage cargo fmt -- --check
 stage cargo clippy --workspace --all-targets "${mock[@]}" -- -D warnings
 stage cargo test --workspace --no-fail-fast "${mock[@]}"
 # The frame phase timers are behind an opt-in feature that nothing above turns on, so they
