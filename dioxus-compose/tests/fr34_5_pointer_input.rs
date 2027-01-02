@@ -9,7 +9,9 @@ use dioxus_compose::html::prelude::*;
 use dioxus_compose::html::{
     Cursor, HtmlConfig, HtmlDom, PointerInput, PointerKind, Rgba, UserSelect, WheelMode,
 };
+use dioxus_hooks::use_signal;
 use dioxus_html::InteractionElementOffset;
+use dioxus_signals::WritableExt;
 
 thread_local! {
     static LOG: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
@@ -418,4 +420,68 @@ fn fr34_5_user_select_inside_media_queries() {
     );
     assert_eq!(value("dark"), UserSelect::Auto, "the scheme is light");
     assert_eq!(value("range"), UserSelect::None, "the range form holds");
+}
+
+fn switched_by_class() -> Element {
+    let mut held = use_signal(|| false);
+    let class = if held() { "imp" } else { "" };
+    rsx! {
+        div { id: "switch", class: "row", onclick: move |_| held.set(true) }
+        div { id: "switched", class, div { id: "within" } }
+    }
+}
+
+#[test]
+fn fr34_5_user_select_follows_a_class_that_changes() {
+    let mut dom = HtmlDom::with_config(
+        switched_by_class,
+        HtmlConfig {
+            stylesheets: vec![SHEET.to_string()],
+            ..HtmlConfig::default()
+        },
+    );
+    dom.layout(400.0, 300.0, 1.0);
+    let within = dom.element_by_id("within").unwrap();
+    assert_eq!(dom.user_select(within), UserSelect::Auto);
+    dom.click_node(dom.element_by_id("switch").unwrap());
+    dom.render();
+    dom.layout(400.0, 300.0, 1.0);
+    assert_eq!(dom.user_select(within), UserSelect::None);
+}
+
+const LAYERED: &str = "
+@layer late { #one { user-select: none; } }
+div { user-select: text; }
+.a:where(.b) { user-select: all; }
+.a { user-select: text; }
+";
+
+fn layered() -> Element {
+    rsx! {
+        div { id: "one" }
+        div { id: "two", class: "a b" }
+    }
+}
+
+#[test]
+fn fr34_5_user_select_follows_layers_and_zero_specificity() {
+    let mut dom = HtmlDom::with_config(
+        layered,
+        HtmlConfig {
+            stylesheets: vec![LAYERED.to_string()],
+            ..HtmlConfig::default()
+        },
+    );
+    dom.layout(400.0, 300.0, 1.0);
+    let value = |name: &str| dom.user_select(dom.element_by_id(name).unwrap());
+    assert_eq!(
+        value("one"),
+        UserSelect::Text,
+        "a rule outside a layer wins"
+    );
+    assert_eq!(
+        value("two"),
+        UserSelect::Text,
+        "`:where` adds no specificity"
+    );
 }

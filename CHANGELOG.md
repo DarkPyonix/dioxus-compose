@@ -35,6 +35,12 @@ A flex row sized by its content, with an item that adds less than its own base s
 `flex: none` and a negative margin), counted every other item that can wrap as at least as wide as
 the row's own padding and border. The row now takes what its items ask for. (#408)
 
+### HTML: `user-select` and `appearance` follow the page's own cascade
+
+Both were read from the page's CSS a second time, outside the style engine: `:where` and `@layer`
+were ordered wrongly, and a class that changed while nothing else did was not noticed. They are the
+style engine's computed values now. (#408)
+
 ### HTML: one page's colours no longer take an icon from another page
 
 An SVG icon drawn in the CSS `color` is registered once per colour, and the crate kept the last sixteen of one icon. The count was shared by every page on the screen, so a colour animation on one page could remove an icon another page still showed. Each picture now holds its own registration, and the renderer lets go of it when the last page stops drawing it. A font from `@font-face` goes with the last document that uses it as well. (#398)
