@@ -43,7 +43,8 @@ path on another computer. (DarkPyonix/compose-rust#1296)
 draws the rows with the renderer's own lazy list. Only the rows in view and a few beside them
 are in the DOM, in the layout and in the renderer. CSS lays each row out, so rows may differ in
 height and change it. `use_lazy_rows_state` gives code a `scroll_to_row`. The list needs a height
-from CSS, and a row that scrolls far enough away loses its focus and its components' state.
+from CSS. A row that scrolls far enough away loses its components' state, unless the keyboard focus
+is in it.
 
 ### HTML: the pointer finds the row it is over in a scrolled container
 
