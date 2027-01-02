@@ -2,8 +2,8 @@
 //! them.
 //!
 //! blitz-dom 0.3.0-beta.7 sets them only on a `button`, `input`, `select` or `textarea`,
-//! from that element's own `disabled` attribute. The patch under
-//! scripts/patches/blitz-dom-0.3.0-beta.7/ gives every form control the state HTML defines:
+//! from that element's own `disabled` attribute. The patch
+//! 0002-disabled-selectors gives every form control the state HTML defines:
 //! - `button`, `input`, `select`, `textarea` and `fieldset` are disabled by their own
 //!   `disabled` attribute, or by being inside a `fieldset` that has it and not inside that
 //!   fieldset's first `legend` child;
@@ -11,7 +11,7 @@
 //!   `optgroup`'s;
 //! - each of those that is not disabled is enabled, and any other element is neither.
 //!
-//! These tests need the `patched-blitz` feature, which the workspace's checks turn on.
+//! These tests need the `patched-blitz` feature, for that patch.
 
 #![cfg(feature = "patched-blitz")]
 
