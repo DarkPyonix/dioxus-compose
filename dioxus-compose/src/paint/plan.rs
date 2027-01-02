@@ -5,7 +5,8 @@
 //! applies to a whole subtree, and a scroll container moves what is inside it. [`plan_from`]
 //! builds that tree: a [`PlanKind::AbsoluteBox`] for every box that holds something, each
 //! child carrying an [`PlanModifier::Offset`] from its container's origin, scroll containers
-//! as [`PlanKind::ScrollColumn`] and [`PlanKind::ScrollRow`] around their content, text runs
+//! as [`PlanKind::ScrollColumn`] and [`PlanKind::ScrollRow`] around their content, a list whose
+//! rows the renderer asks for as a [`PlanKind::LazyColumn`] of [`PlanKind::LazyItem`]s, text runs
 //! as [`PlanKind::Text`] children, form fields as [`PlanKind::TextField`],
 //! [`PlanKind::Checkbox`], [`PlanKind::RadioButton`] and [`PlanKind::Dropdown`], and the image
 //! of an `<img>` as [`PlanKind::Image`].
@@ -44,6 +45,10 @@
 //! the same rectangle. A box moved out of a scroll container no longer moves with that
 //! container's scroll position; that only happens where the box overlaps something painted
 //! between the two, which CSS allows and a tree cannot express.
+//!
+//! What is inside a row of a lazy list stays in that row, and a row stays in its list,
+//! whatever they overlap: the renderer places the rows, so a box beside them would neither
+//! move with its row nor go when the row goes.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -196,7 +201,7 @@ pub enum PlanKey {
     /// inside of the border, Compose clips to a node's own bounds, so the content goes into
     /// a node of the padding box's size.
     ClipContent(NodeId),
-    /// The vertical scroll viewport of a scroll container.
+    /// The vertical scroll viewport of a scroll container, or the lazy list it is.
     ScrollColumn(NodeId),
     /// The horizontal scroll viewport of a scroll container.
     ScrollRow(NodeId),
@@ -279,6 +284,13 @@ pub enum PlanKind {
     ScrollColumn,
     /// Scrolls its one child horizontally. The renderer owns the scroll position.
     ScrollRow,
+    /// Scrolls a list of `count` rows vertically and asks for the rows it needs. Its
+    /// children are the [`PlanKind::LazyItem`]s of the rows last asked for, in order. The
+    /// renderer owns the scroll position, and places each row under the one before it.
+    LazyColumn { count: usize },
+    /// One row of a [`PlanKind::LazyColumn`]: an [`PlanKind::AbsoluteBox`] that is known to
+    /// the list by `key`, so the list keeps its place when rows are added above it.
+    LazyItem { key: String },
     /// An uncontrolled text field: the renderer owns its text once the user edits it.
     TextField(PlanTextField),
     /// `<input type="checkbox">`.
@@ -1494,10 +1506,10 @@ impl<'a> Builder<'a> {
                 break;
             }
             // Everything inside a transformed box is drawn through its transform, so it stays
-            // inside the box whatever it overlaps.
+            // inside the box whatever it overlaps. A lazy list and its rows hold theirs too.
             if let Some(&container) = self.k.content.get(&id)
                 && before.is_none_or(|_| self.k.by_node.get(&id).is_some_and(|&at| at < index))
-                && (self.is_transformed(id) || !self.drawn_after(container, bounds, limit))
+                && (self.holds_contents(id) || !self.drawn_after(container, bounds, limit))
             {
                 return container;
             }
@@ -1510,11 +1522,14 @@ impl<'a> Builder<'a> {
         0
     }
 
-    fn is_transformed(&self, node: NodeId) -> bool {
-        self.k
-            .by_node
-            .get(&node)
-            .is_some_and(|&at| self.entries[at].is_transformed())
+    /// Whether every box inside `node` has to stay inside it.
+    fn holds_contents(&self, node: NodeId) -> bool {
+        self.k.by_node.get(&node).is_some_and(|&at| {
+            let entry = &self.entries[at];
+            entry.is_transformed()
+                || entry.lazy_item.is_some()
+                || entry.scroll.is_some_and(|scroll| scroll.lazy.is_some())
+        })
     }
 
     /// Whether anything placed after the end of `container`'s subtree, in tree order,
@@ -1792,11 +1807,19 @@ impl<'a> Builder<'a> {
         let entry = &entries[index];
         let mut container = container;
 
+        // The box of a row in the lazy list it was placed in. The list is never anything but
+        // the rows' direct parent, and it clips them itself.
+        let lazy_item = entry
+            .lazy_item
+            .as_ref()
+            .filter(|_| matches!(self.k.slots[container].kind, PlanKind::LazyColumn { .. }));
+
         // The clip this entry's ancestors impose, where its container does not already.
         let inherited = entry.clip.filter(|clip| {
-            !self.k.slots[container]
-                .clip
-                .is_some_and(|provided| same_rect(&provided, clip))
+            lazy_item.is_none()
+                && !self.k.slots[container]
+                    .clip
+                    .is_some_and(|provided| same_rect(&provided, clip))
         });
         if let Some(clip) = inherited {
             let (ox, oy) = self.k.slots[container].origin;
@@ -1836,7 +1859,12 @@ impl<'a> Builder<'a> {
         let mut modifiers = vec![
             PlanModifier::Offset {
                 x: rect.x - ox,
-                y: rect.y - oy,
+                // The list puts a row under the one before it.
+                y: if lazy_item.is_some() {
+                    0.0
+                } else {
+                    rect.y - oy
+                },
             },
             PlanModifier::RequiredSize {
                 width: rect.width,
@@ -1877,7 +1905,12 @@ impl<'a> Builder<'a> {
             container,
             Slot {
                 key: PlanKey::Node(entry.node),
-                kind: PlanKind::AbsoluteBox,
+                kind: match lazy_item {
+                    Some(item) => PlanKind::LazyItem {
+                        key: item.key.clone(),
+                    },
+                    None => PlanKind::AbsoluteBox,
+                },
                 modifiers,
                 children: Vec::new(),
                 parent: None,
@@ -1988,9 +2021,10 @@ impl<'a> Builder<'a> {
                     modifiers.push(PlanModifier::Clip);
                     Slot {
                         key,
-                        kind: match key {
-                            PlanKey::ScrollRow(_) => PlanKind::ScrollRow,
-                            _ => PlanKind::ScrollColumn,
+                        kind: match (key, scroll.lazy) {
+                            (PlanKey::ScrollRow(_), _) => PlanKind::ScrollRow,
+                            (_, Some(count)) => PlanKind::LazyColumn { count },
+                            (_, None) => PlanKind::ScrollColumn,
                         },
                         modifiers,
                         children: Vec::new(),
@@ -2003,6 +2037,8 @@ impl<'a> Builder<'a> {
                     }
                 };
             let inset = (viewport.x - rect.x, viewport.y - rect.y);
+            // The rows go straight into the list, which scrolls down only.
+            let lazy = scroll.vertical && scroll.lazy.is_some();
             let mut outer = node;
             if scroll.vertical {
                 outer = self.push(
@@ -2016,7 +2052,7 @@ impl<'a> Builder<'a> {
                     ),
                 );
             }
-            if scroll.horizontal {
+            if scroll.horizontal && !lazy {
                 // Inside a vertical scroll, the row is as tall as the content it scrolls
                 // sideways, so that the column has that height to scroll through.
                 let (height, offset) = if scroll.vertical {
@@ -2035,27 +2071,31 @@ impl<'a> Builder<'a> {
                     ),
                 );
             }
-            self.push(
-                outer,
-                Slot {
-                    key: PlanKey::ScrollContent(entry.node),
-                    kind: PlanKind::AbsoluteBox,
-                    modifiers: vec![
-                        PlanModifier::Offset { x: 0.0, y: 0.0 },
-                        PlanModifier::RequiredSize {
-                            width: content_width,
-                            height: content_height,
-                        },
-                    ],
-                    children: Vec::new(),
-                    parent: None,
-                    origin: (viewport.x, viewport.y),
-                    clip,
-                    opacity: entry.opacity,
-                    drawn: None,
-                    ..Slot::default()
-                },
-            )
+            if lazy {
+                outer
+            } else {
+                self.push(
+                    outer,
+                    Slot {
+                        key: PlanKey::ScrollContent(entry.node),
+                        kind: PlanKind::AbsoluteBox,
+                        modifiers: vec![
+                            PlanModifier::Offset { x: 0.0, y: 0.0 },
+                            PlanModifier::RequiredSize {
+                                width: content_width,
+                                height: content_height,
+                            },
+                        ],
+                        children: Vec::new(),
+                        parent: None,
+                        origin: (viewport.x, viewport.y),
+                        clip,
+                        opacity: entry.opacity,
+                        drawn: None,
+                        ..Slot::default()
+                    },
+                )
+            }
         } else if entry.clips_children && has_border {
             let widths = border.unwrap_or_default();
             let padding = rect.inset(&widths);

@@ -302,6 +302,8 @@ pub enum BridgeEvent {
     /// The pointer did something in a box that has a pointer listener, or that `:hover`
     /// and `:active` need to follow.
     Pointer,
+    /// The renderer asked for the rows of a lazy list that it is about to show.
+    RangeRequested,
     /// The renderer reported where the vertical scroll of a scroll container is.
     VerticalScroll,
     /// The renderer reported where the horizontal scroll of a scroll container is.
@@ -1139,7 +1141,9 @@ impl PlanBridge {
             PlanKind::AbsoluteBox
             | PlanKind::Box
             | PlanKind::ScrollColumn
-            | PlanKind::ScrollRow => {
+            | PlanKind::ScrollRow
+            | PlanKind::LazyColumn { .. }
+            | PlanKind::LazyItem { .. } => {
                 let pinned = self
                     .pins
                     .get(&node.key)
@@ -1507,7 +1511,9 @@ impl PlanBridge {
             PlanKind::AbsoluteBox
             | PlanKind::Box
             | PlanKind::ScrollColumn
-            | PlanKind::ScrollRow => {
+            | PlanKind::ScrollRow
+            | PlanKind::LazyColumn { .. }
+            | PlanKind::LazyItem { .. } => {
                 let pinned = self
                     .pins
                     .get(&node.key)
@@ -1883,6 +1889,25 @@ impl PlanBridge {
                     };
                     self.add_handler(batch, key, PropertyKind::OnScrollChanged, event);
                 }
+            }
+            PlanKind::LazyColumn { count } => {
+                self.set_prop(
+                    batch,
+                    key,
+                    PropertyKind::ItemCount,
+                    Prop::Int(*count as i64),
+                );
+                if created {
+                    for (property, event) in [
+                        (PropertyKind::OnScrollChanged, BridgeEvent::VerticalScroll),
+                        (PropertyKind::OnRangeRequested, BridgeEvent::RangeRequested),
+                    ] {
+                        self.add_handler(batch, key, property, event);
+                    }
+                }
+            }
+            PlanKind::LazyItem { key: item } => {
+                self.set_prop(batch, key, PropertyKind::ItemKey, Prop::Str(item.clone()));
             }
             PlanKind::Text(text) => {
                 self.set_prop(batch, key, PropertyKind::Text, Prop::Str(text.text.clone()));
@@ -2784,6 +2809,8 @@ pub fn widget_for(kind: &PlanKind) -> WidgetKind {
         PlanKind::BrokenImageIcon => WidgetKind::Canvas,
         PlanKind::ScrollColumn => WidgetKind::ScrollColumn,
         PlanKind::ScrollRow => WidgetKind::ScrollRow,
+        PlanKind::LazyColumn { .. } => WidgetKind::LazyColumn,
+        PlanKind::LazyItem { .. } => WidgetKind::AbsoluteBox,
         PlanKind::TextField(_) => WidgetKind::TextField,
         PlanKind::Checkbox { .. } => WidgetKind::Checkbox,
         PlanKind::RadioButton { .. } => WidgetKind::RadioButton,

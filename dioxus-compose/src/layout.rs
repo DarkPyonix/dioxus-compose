@@ -998,6 +998,15 @@ fn run_layout_pass(
 /// The attribute that marks an element as the place of a Compose widget.
 pub(crate) const WIDGET_ATTRIBUTE: &str = "data-compose-widget";
 
+/// The attribute that marks an element as a list whose rows the renderer asks for, with the
+/// number of rows in the whole list.
+pub(crate) const LAZY_ROWS_ATTRIBUTE: &str = "data-compose-lazy-rows";
+
+/// The attributes of the box around one row of such a list: the row's place in the whole
+/// list, and the name it keeps when its place changes.
+pub(crate) const LAZY_INDEX_ATTRIBUTE: &str = "data-compose-lazy-index";
+pub(crate) const LAZY_KEY_ATTRIBUTE: &str = "data-compose-lazy-key";
+
 fn widget_attr_name() -> LocalName {
     thread_local! {
         static NAME: LocalName = LocalName::from(WIDGET_ATTRIBUTE);

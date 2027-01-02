@@ -1111,9 +1111,13 @@ impl HtmlRuntime {
                 }
                 return Ok(i64::from(consumed));
             }
+            (BridgeEvent::RangeRequested, EventPayload::RangeRequested { start, count }) => {
+                self.dom.range_requested(node, *start, *count);
+            }
             (
                 kind @ (BridgeEvent::VerticalScroll | BridgeEvent::HorizontalScroll),
                 EventPayload::ScrollChanged {
+                    item,
                     x_px,
                     y_px,
                     max_x_px,
@@ -1129,6 +1133,7 @@ impl HtmlRuntime {
                     node,
                     kind == BridgeEvent::HorizontalScroll,
                     Report {
+                        item: *item as usize,
                         x: *x_px,
                         y: *y_px,
                         max_x: *max_x_px,

@@ -15,6 +15,14 @@ selection then move with the document to an editor in another window, and are th
 an editor comes back to it. The name has to be one document's alone: a path also names the same
 path on another computer. (DarkPyonix/compose-rust#1296)
 
+### HTML: a list of thousands of rows makes only the rows in view
+
+`LazyRows`, in `html::prelude`, takes a count and a function from an index to a row of HTML, and
+draws the rows with the renderer's own lazy list. Only the rows in view and a few beside them
+are in the DOM, in the layout and in the renderer. CSS lays each row out, so rows may differ in
+height and change it. `use_lazy_rows_state` gives code a `scroll_to_row`. The list needs a height
+from CSS, and a row that scrolls far enough away loses its focus and its components' state.
+
 ### HTML: the pointer finds the row it is over in a scrolled container
 
 Inside a container that was scrolled, `:hover`, `:active` and the pointer listeners went to
