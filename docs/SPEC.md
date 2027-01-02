@@ -2090,7 +2090,7 @@ Code-OSS 워크벤치가 쓰는 CSS와 입력 중 dioxus-compose에 없는 것�
 
 2027-01-02에 철회했다(darkpyonix 리더 승인, 이슈 #408). 워크스페이스 크레이트 `dioxus-compose-markdown`을 쓰는 곳이 없고, 요청했던 Ember는 마크다운을 자체 파서로 읽어 compose-rust로 그린다. 소유자가 쓰지 않는 것은 걷으라고 했다. 크레이트와 수용 기준 1에서 21을 함께 걷었다. `Text`의 `streaming`과 `on_link`는 FR-9과 FR-26의 표면이므로 남는다.
 
-- **소유자 결정 (2026-10-25, "b로 해")**: `dioxus-compose`의 HTML과 CSS 경로(blitz-dom, stylo)가 끌어오는 MPL-2.0 크레이트 15개(`stylo` 계열, `cssparser`, `selectors`, `to_shmem`, `app_units`, `dtoa-short`, `uluru` 등)는 이름으로 지정해 허용합니다. 허용 라이선스 규칙은 그대로 두고, 다른 크레이트에는 MPL-2.0을 허용하지 않습니다. **[user]** 이 결정은 FR-37의 것이 아니라 `dioxus-compose`의 의존성에 대한 것이라 남긴다.
+- **소유자 결정 (2026-10-25, "b로 해")**: `dioxus-compose`의 HTML과 CSS 경로(blitz-dom, stylo)가 끌어오는 MPL-2.0 크레이트 15개(`stylo` 계열, `cssparser`, `selectors`, `to_shmem`, `app_units`, `dtoa-short`, `uluru` 등)는 이름으로 지정해 허용합니다. 허용 라이선스 규칙은 그대로 두고, 다른 크레이트에는 MPL-2.0을 허용하지 않습니다. **[user]** 이 결정은 FR-37의 것이 아니라 `dioxus-compose`의 의존성에 대한 것이라 남긴다. `tests/licenses.rs`가 지킨다.
 
 ### FR-38 코드 편집기 `CodeEditor`의 rsx 표면 (`Draft`)
 
