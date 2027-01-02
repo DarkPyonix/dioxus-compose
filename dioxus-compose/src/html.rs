@@ -74,7 +74,6 @@
 //! let _list = dom.layout(800.0, 600.0, 2.0);
 //! ```
 
-use crate::dom;
 use crate::layout::{self, image};
 use crate::paint::build;
 
@@ -109,9 +108,8 @@ pub use crate::paint::display_list::{
     FillMode, FlattenedSpace, GradientStop, ImageFallback, InputField, InputKind, Iterations,
     Keyframe, LazyItem, LinearGradient, MarkerShape, MarkerSymbol, Matrix2D, Matrix3D, NodeEntry,
     ObjectFit, Outline, PlaneMap, PlayDirection, RadialGradient, Radius, Rect, ReplacedImage, Rgba,
-    RunMarker, ScrollContainer, Sides, SkippedTransform, StepPosition, TextAlign, TextDecoration,
-    TextRun, TileRepeat, Transform2D, Transform3D, TransformFunction, TransformFunction3D,
-    TransitionStart,
+    RunMarker, ScrollContainer, Sides, StepPosition, TextAlign, TextDecoration, TextRun,
+    TileRepeat, Transform2D, Transform3D, TransformFunction, TransformFunction3D, TransitionStart,
 };
 pub use crate::paint::plan::{
     BorderSide, Brush, BrushId, ColourResolver, ColourUse, IncrementalPlan, LiteralColours,
@@ -127,17 +125,6 @@ pub use motion_events::{
 };
 pub use runtime::{HtmlRuntime, launch, runtime_for};
 pub(crate) use runtime::{css_extent, page_zoom, set_frame_time};
-
-/// Adds the user-agent rules this crate relies on for form controls to a document that
-/// did not come from an [`HtmlDom`]: a `<select>` is a box of its own, and its options are
-/// listed by the renderer's dropdown rather than drawn in the page; controls take the font
-/// Chromium gives them (13.333px of the system font) rather than the page's; a button's
-/// label is centred; a checkbox and a radio button are 13 by 13 with Chromium's margins and
-/// no `input` padding, border or background. Call it once, before the first layout. An
-/// [`HtmlDom`] does this for its own document.
-pub fn add_form_control_styles(doc: &mut BaseDocument) {
-    doc.add_user_agent_stylesheet(dom::form_controls_sheet());
-}
 
 /// Lays out a document that did not come from Dioxus (one parsed by `blitz-html`, say) at
 /// the viewport it was configured with, and returns what to draw.

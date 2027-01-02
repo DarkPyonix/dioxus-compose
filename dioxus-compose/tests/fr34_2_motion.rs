@@ -655,11 +655,6 @@ fn fr34_2_a_motion_through_a_3d_transform_is_described_as_3d_transforms() {
             .all(|(a, b)| close(*a, b)),
         "{resting:?}"
     );
-    assert!(
-        first.skipped_transforms.is_empty(),
-        "{:#?}",
-        first.skipped_transforms
-    );
 
     set("flip", true);
     let list = relayout(&mut dom, 1.0);
@@ -684,11 +679,6 @@ fn fr34_2_a_motion_through_a_3d_transform_is_described_as_3d_transforms() {
         }
         other => panic!("two 3D ends, not {other:?}"),
     }
-    assert!(
-        list.skipped_transforms.is_empty(),
-        "{:#?}",
-        list.skipped_transforms
-    );
 
     set("flip", false);
     let back = relayout(&mut dom, 3.0);
@@ -704,7 +694,6 @@ fn fr34_2_a_motion_through_a_3d_transform_is_described_as_3d_transforms() {
         matches!(home.end(), AnimatedValue::Transform3D(ref to) if to.functions.is_empty()),
         "{home:#?}"
     );
-    assert!(back.skipped_transforms.is_empty());
 }
 
 const COLOR_CSS: &str = r#"

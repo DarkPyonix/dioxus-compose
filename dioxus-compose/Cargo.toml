@@ -86,9 +86,6 @@ style = { package = "stylo", version = "=0.25.0" }
 # through stylo_taffy when Taffy asks. The layout pass keeps its own Taffy styles (it writes
 # measured intrinsic sizes into them), and converts them with the same stylo_taffy release.
 stylo_taffy = "=0.3.0-beta.7"
-# `ToCss`, which writes a computed transform back as CSS for the warning that names a 3D
-# transform the display list leaves out.
-style_traits = { package = "stylo_traits", version = "=0.25.0" }
 # stylo's runtime preferences, the ones blitz-dom sets for itself. `@custom-media` is off
 # there, so stylo would drop the rule and any `@media` query that names one; the HTML
 # path turns it on before it parses a stylesheet.
