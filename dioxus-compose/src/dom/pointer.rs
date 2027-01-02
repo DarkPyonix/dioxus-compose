@@ -31,7 +31,7 @@ use dioxus_html::point_interaction::{
     InteractionElementOffset, InteractionLocation, ModifiersInteraction, PointerInteraction,
 };
 use dioxus_html::{HasMouseData, HasPointerData, HasWheelData, Modifiers, PlatformEventData};
-use style::values::computed::ui::CursorKind;
+use style::values::computed::{self, ui::CursorKind};
 
 use super::HtmlDom;
 use crate::html::NodeId;
@@ -320,10 +320,10 @@ pub(crate) struct PointerState {
     restyle_asked: bool,
     /// Cached answer for whether any `<style>` in the document mentions `:hover` or `:active`.
     pub(crate) uses_pointer_state: RefCell<Option<bool>>,
-    /// The author stylesheets' `user-select`, worked out on first use after a layout.
-    author: RefCell<Option<Author>>,
-    /// Cached flag for whether any `<style>` in the document declares `user-select`.
-    pub(crate) has_author_user_select: RefCell<Option<bool>>,
+    /// The author stylesheets' `app-region`, worked out on first use after a layout.
+    regions: RefCell<Option<AuthorRegions>>,
+    /// Cached flag for whether any `<style>` in the document declares `app-region`.
+    has_author_regions: RefCell<Option<bool>>,
     /// The kinds each subscribed node takes, worked out on first use after a change.
     pub(crate) kinds: RefCell<Option<HashMap<NodeId, u32>>>,
 }
@@ -346,22 +346,8 @@ impl PointerState {
     }
 }
 
-/// For each node a `user-select` rule reaches: importance, specificity, position, value.
-type AuthorSelect = HashMap<NodeId, (bool, u32, usize, UserSelect)>;
-
-/// The same for `app-region`.
-type AuthorRegion = HashMap<NodeId, (bool, u32, usize, AppRegion)>;
-
-/// The same for `appearance`: whether the winning value is `none`.
-type AuthorAppearance = HashMap<NodeId, (bool, u32, usize, bool)>;
-
-/// What the author stylesheets say about the properties this crate reads itself.
-#[derive(Default)]
-struct Author {
-    select: AuthorSelect,
-    region: AuthorRegion,
-    appearance: AuthorAppearance,
-}
+/// For each node an `app-region` rule reaches: importance, specificity, position, value.
+type AuthorRegions = HashMap<NodeId, (bool, u32, usize, AppRegion)>;
 
 /// The kinds of report a listener for `event` needs.
 fn kinds_for(event: &str) -> u32 {
@@ -840,82 +826,40 @@ impl HtmlDom {
             })
     }
 
-    /// The `user-select` the page gives `node`, inherited: the nearest element from `node`
-    /// outwards whose value is not `auto`.
-    ///
-    /// The style engine this document uses does not know the property, so it is read here:
-    /// from the `style` attribute and from the rules of the `<style>` elements, matched
-    /// with the engine's selector matching and ordered by importance, specificity and
-    /// position. Rules inside `@media` are not read, since their conditions are not
-    /// evaluated here.
+    /// The `user-select` of `node`: that of the nearest element from `node` outwards whose
+    /// value is not `auto`, which is what CSS makes of `auto` for text. The user-agent
+    /// sheet gives the controls whose label is not text to select `none`.
     pub fn user_select(&self, node: NodeId) -> UserSelect {
-        let author = self.author_user_select();
-        let author = &author.select;
-        for id in self.ancestors(node) {
-            let inline = self
-                .doc
-                .get_node(id)
-                .and_then(|node| node.attr(local("style")))
-                .and_then(declared_user_select);
-            let value = match (inline, author.get(&id)) {
-                (Some((value, important)), Some((author_important, _, _, author_value))) => {
-                    if important || !author_important {
-                        value
-                    } else {
-                        *author_value
+        self.ancestors(node)
+            .into_iter()
+            .find_map(|id| {
+                let styles = self.doc.get_node(id)?.primary_styles()?;
+                match styles.slow_clone_user_select() {
+                    computed::UserSelect::Auto => None,
+                    computed::UserSelect::None => Some(UserSelect::None),
+                    computed::UserSelect::All => Some(UserSelect::All),
+                    computed::UserSelect::Text | computed::UserSelect::Contain => {
+                        Some(UserSelect::Text)
                     }
                 }
-                (Some((value, _)), None) => value,
-                (None, Some((_, _, _, value))) => *value,
-                (None, None) if self.ua_user_select_none(id) => return UserSelect::None,
-                (None, None) => continue,
-            };
-            if value != UserSelect::Auto {
-                return value;
-            }
-        }
-        UserSelect::Auto
+            })
+            .unwrap_or(UserSelect::Auto)
     }
 
-    /// Whether a browser's user-agent stylesheet gives `node` `user-select: none`: the
-    /// controls whose label is not text to select, a `<button>`, a `<select>` and its
-    /// `<option>`s, and the `<input>` types drawn as a control rather than a text box.
-    /// The page's own `user-select` on the element, `auto` included, takes precedence.
-    fn ua_user_select_none(&self, node: NodeId) -> bool {
-        let Some(element) = self.doc.get_node(node).and_then(|node| node.element_data()) else {
-            return false;
-        };
-        match element.name.local.as_ref() {
-            "button" | "select" | "option" | "optgroup" => true,
-            "input" => element.attr(local("type")).is_some_and(|kind| {
-                matches!(
-                    kind.trim().to_ascii_lowercase().as_str(),
-                    "button"
-                        | "submit"
-                        | "reset"
-                        | "checkbox"
-                        | "radio"
-                        | "color"
-                        | "file"
-                        | "image"
-                        | "range"
-                )
-            }),
-            _ => false,
-        }
-    }
-
-    /// The `app-region` the page gives `node` itself, from its `style` attribute and the
-    /// rules of the `<style>` elements, read the way `user-select` is. Not inherited: a
-    /// `no-drag` child cuts itself out of a `drag` parent's region.
+    /// The `app-region` the page gives `node` itself. Not inherited: a `no-drag` child cuts
+    /// itself out of a `drag` parent's region.
+    ///
+    /// The style engine does not know the property and drops it, so it is read here: from the
+    /// `style` attribute and from the rules of the `<style>` elements, matched with the
+    /// engine's selector matching and ordered by importance, specificity and position.
     pub fn app_region(&self, node: NodeId) -> AppRegion {
         let inline = self
             .doc
             .get_node(node)
             .and_then(|node| node.attr(local("style")))
             .and_then(declared_app_region);
-        let author = self.author_user_select();
-        match (inline, author.region.get(&node)) {
+        let author = self.author_regions();
+        match (inline, author.get(&node)) {
             (Some((value, important)), Some((author_important, _, _, author_value))) => {
                 if important || !author_important {
                     value
@@ -929,56 +873,41 @@ impl HtmlDom {
         }
     }
 
-    /// Whether the page gives `node` `appearance: none` (or `-webkit-appearance: none`),
-    /// from its `style` attribute and the rules of the `<style>` elements, read the way
-    /// `user-select` is. Not inherited. A form control with `appearance: none` is the
-    /// author's box and nothing else: the renderer's control is not drawn in it.
+    /// Whether the checkbox or radio button `node` has `appearance: none`: then it is the
+    /// author's box and nothing else, and the renderer's control is not drawn in it. Only for
+    /// those two, which the user-agent sheet gives `auto`: the property starts as `none`.
     pub(crate) fn appearance_is_none(&self, node: NodeId) -> bool {
-        let inline = self
-            .doc
+        self.doc
             .get_node(node)
-            .and_then(|node| node.attr(local("style")))
-            .and_then(declared_appearance_none);
-        let author = self.author_user_select();
-        match (inline, author.appearance.get(&node)) {
-            (Some((none, important)), Some((author_important, _, _, author_none))) => {
-                if important || !author_important {
-                    none
-                } else {
-                    *author_none
-                }
-            }
-            (Some((none, _)), None) => none,
-            (None, Some((_, _, _, none))) => *none,
-            (None, None) => false,
-        }
+            .and_then(|node| node.primary_styles())
+            .is_some_and(|style| style.slow_clone_appearance() == computed::Appearance::None)
     }
 
-    /// The author stylesheets' `user-select` for each node a rule reaches, with the key the
+    /// The author stylesheets' `app-region` for each node a rule reaches, with the key the
     /// cascade orders by: importance, specificity, position.
-    fn author_user_select(&self) -> Ref<'_, Author> {
-        if self.pointer.author.borrow().is_none() {
-            let computed = self.compute_author_user_select();
-            *self.pointer.author.borrow_mut() = Some(computed);
+    fn author_regions(&self) -> Ref<'_, AuthorRegions> {
+        if self.pointer.regions.borrow().is_none() {
+            let computed = self.compute_author_regions();
+            *self.pointer.regions.borrow_mut() = Some(computed);
         }
-        Ref::map(self.pointer.author.borrow(), |cached| {
+        Ref::map(self.pointer.regions.borrow(), |cached| {
             cached.as_ref().expect("filled just above")
         })
     }
 
     /// Drops what was worked out from the stylesheets; the next use works it out again.
     pub(crate) fn forget_author_styles(&self) {
-        self.pointer.author.borrow_mut().take();
+        self.pointer.regions.borrow_mut().take();
         self.pointer.kinds.borrow_mut().take();
         self.pointer.uses_pointer_state.borrow_mut().take();
-        self.pointer.has_author_user_select.borrow_mut().take();
+        self.pointer.has_author_regions.borrow_mut().take();
     }
 
-    /// Drops only the node-matched `user-select` map when DOM nodes change without
-    /// changing `<style>` rules.
-    pub(crate) fn invalidate_author_user_select(&self) {
-        if *self.pointer.has_author_user_select.borrow() != Some(false) {
-            self.pointer.author.borrow_mut().take();
+    /// Drops only the node-matched `app-region` map when DOM nodes change without changing
+    /// `<style>` rules.
+    pub(crate) fn invalidate_author_regions(&self) {
+        if *self.pointer.has_author_regions.borrow() != Some(false) {
+            self.pointer.regions.borrow_mut().take();
         }
     }
 
@@ -1011,9 +940,9 @@ impl HtmlDom {
             .unwrap_or(0)
     }
 
-    fn compute_author_user_select(&self) -> Author {
-        if *self.pointer.has_author_user_select.borrow() == Some(false) {
-            return Author::default();
+    fn compute_author_regions(&self) -> AuthorRegions {
+        if *self.pointer.has_author_regions.borrow() == Some(false) {
+            return AuthorRegions::new();
         }
         let viewport = self.doc.viewport();
         let scale = viewport.hidpi_scale.max(f32::MIN_POSITIVE);
@@ -1022,9 +951,7 @@ impl HtmlDom {
             height: viewport.window_size.1 as f32 / scale,
             dark: matches!(self.color_scheme, crate::html::ColorScheme::Dark),
         };
-        let mut winners: AuthorSelect = HashMap::new();
-        let mut regions: AuthorRegion = HashMap::new();
-        let mut appearances: AuthorAppearance = HashMap::new();
+        let mut regions = AuthorRegions::new();
         let mut position = 0;
         let mut any_rule = false;
         for (_, node) in self.doc.tree().iter() {
@@ -1041,21 +968,14 @@ impl HtmlDom {
             if !in_style {
                 continue;
             }
-            let lowered = text.content.to_ascii_lowercase();
-            if !lowered.contains("user-select")
-                && !lowered.contains("app-region")
-                && !lowered.contains("appearance")
-            {
+            if !text.content.to_ascii_lowercase().contains("app-region") {
                 continue;
             }
             for (selectors, body) in style_rules(&text.content, &env) {
                 position += 1;
-                let selected = declared_user_select(&body);
-                let region = declared_app_region(&body);
-                let appearance = declared_appearance_none(&body);
-                if selected.is_none() && region.is_none() && appearance.is_none() {
+                let Some((value, important)) = declared_app_region(&body) else {
                     continue;
-                }
+                };
                 any_rule = true;
                 for part in split_selectors(&selectors) {
                     if part.is_empty() || part.contains("::") {
@@ -1064,74 +984,21 @@ impl HtmlDom {
                     let Ok(matched) = self.doc.query_selector_all(&part) else {
                         continue;
                     };
-                    let spec = specificity(&part);
+                    let key = (important, specificity(&part), position);
                     for id in matched {
-                        if let Some((value, important)) = selected {
-                            let key = (important, spec, position);
-                            let better = winners
-                                .get(&id)
-                                .is_none_or(|(i, s, p, _)| key > (*i, *s, *p));
-                            if better {
-                                winners.insert(id, (key.0, key.1, key.2, value));
-                            }
-                        }
-                        if let Some((value, important)) = region {
-                            let key = (important, spec, position);
-                            let better = regions
-                                .get(&id)
-                                .is_none_or(|(i, s, p, _)| key > (*i, *s, *p));
-                            if better {
-                                regions.insert(id, (key.0, key.1, key.2, value));
-                            }
-                        }
-                        if let Some((none, important)) = appearance {
-                            let key = (important, spec, position);
-                            let better = appearances
-                                .get(&id)
-                                .is_none_or(|(i, s, p, _)| key > (*i, *s, *p));
-                            if better {
-                                appearances.insert(id, (key.0, key.1, key.2, none));
-                            }
+                        let better = regions
+                            .get(&id)
+                            .is_none_or(|(i, s, p, _)| key > (*i, *s, *p));
+                        if better {
+                            regions.insert(id, (key.0, key.1, key.2, value));
                         }
                     }
                 }
             }
         }
-        *self.pointer.has_author_user_select.borrow_mut() = Some(any_rule);
-        Author {
-            select: winners,
-            region: regions,
-            appearance: appearances,
-        }
+        *self.pointer.has_author_regions.borrow_mut() = Some(any_rule);
+        regions
     }
-}
-
-/// The last `user-select` a declaration block sets, and whether it is `!important`.
-fn declared_user_select(block: &str) -> Option<(UserSelect, bool)> {
-    let mut found = None;
-    for declaration in block.split(';') {
-        let Some((name, value)) = declaration.split_once(':') else {
-            continue;
-        };
-        if !matches!(
-            name.trim().to_ascii_lowercase().as_str(),
-            "user-select" | "-webkit-user-select" | "-moz-user-select"
-        ) {
-            continue;
-        }
-        let value = value.trim().to_ascii_lowercase();
-        let important = value.contains("!important");
-        let keyword = value.replace("!important", "");
-        let parsed = match keyword.trim() {
-            "none" | "-moz-none" => UserSelect::None,
-            "text" => UserSelect::Text,
-            "all" => UserSelect::All,
-            "auto" => UserSelect::Auto,
-            _ => continue,
-        };
-        found = Some((parsed, important));
-    }
-    found
 }
 
 /// The last `app-region` a declaration block sets, and whether it is `!important`.
@@ -1157,37 +1024,6 @@ fn declared_app_region(block: &str) -> Option<(AppRegion, bool)> {
             _ => continue,
         };
         found = Some((parsed, important));
-    }
-    found
-}
-
-/// The last `appearance` a declaration block sets, as whether it is `none`, and whether it
-/// is `!important`. The prefixed names are read too, since pages write
-/// `-webkit-appearance: none` for Safari. A value that is not one of the keywords leaves
-/// the declaration out, as an invalid declaration is.
-fn declared_appearance_none(block: &str) -> Option<(bool, bool)> {
-    let mut found = None;
-    for declaration in block.split(';') {
-        let Some((name, value)) = declaration.split_once(':') else {
-            continue;
-        };
-        if !matches!(
-            name.trim().to_ascii_lowercase().as_str(),
-            "appearance" | "-webkit-appearance" | "-moz-appearance"
-        ) {
-            continue;
-        }
-        let value = value.trim().to_ascii_lowercase();
-        let important = value.contains("!important");
-        let keyword = value.replace("!important", "");
-        let none = match keyword.trim() {
-            "none" => true,
-            "auto" | "menulist-button" | "textfield" | "searchfield" | "textarea"
-            | "push-button" | "slider-horizontal" | "checkbox" | "radio" | "square-button"
-            | "menulist" | "listbox" | "meter" | "progress-bar" | "button" => false,
-            _ => continue,
-        };
-        found = Some((none, important));
     }
     found
 }
