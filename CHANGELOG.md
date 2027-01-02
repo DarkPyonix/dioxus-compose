@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### A closed `Dialog`, `Sheet` or `Popover` makes no content
+
+The content is made when `open` turns true and taken away when it turns false. State a component
+inside it keeps starts again at the next opening; keep what has to last outside it. A popover's
+anchor is always there. A `Menu` is as before. (#408)
+
 ### A lazy list keeps its place and its focused field
 
 With `key_of`, items added or removed before the first one in view leave that item and its offset

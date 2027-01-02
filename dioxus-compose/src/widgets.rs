@@ -2526,6 +2526,9 @@ pub fn Surface(
 /// somewhere other than the Renderer; the Renderer runs the enter and exit itself so the
 /// animation never round trips through the Host. `on_dismiss` fires when the user asks to
 /// close it, and the Host decides whether to honour that by setting `open` to false.
+///
+/// The content is made only while `open` is true. State a component inside it keeps is gone
+/// once it closes, so state that has to outlive a close is kept outside it.
 #[component]
 pub fn Dialog(
     /// The colour that dims the window behind it. Left out, the design system's.
@@ -2544,7 +2547,9 @@ pub fn Dialog(
             open,
             ondismiss: move |_| on_dismiss.call(()),
             ..common_attributes(attributes),
-            {children}
+            if open {
+                {children}
+            }
         }
     }
 }
@@ -2597,6 +2602,9 @@ pub fn Menu(
 /// edge `align` names, `offset` dp away, and moves to the opposite side or slides along the
 /// edge when it would otherwise leave the window. The Modifier attributes here belong to
 /// the floating box, not to the anchor.
+///
+/// The content is made only while `open` is true. State a component inside it keeps is gone
+/// once it closes, so state that has to outlive a close is kept outside it.
 #[component]
 pub fn Popover(
     /// The modifiers every widget takes, each written as a prop of its own.
@@ -2647,7 +2655,9 @@ pub fn Popover(
             ondismiss: move |_| on_dismiss.call(()),
             ..common_attributes(attributes),
             {anchor}
-            {children}
+            if open {
+                {children}
+            }
         }
     }
 }
@@ -4006,6 +4016,9 @@ pub fn NavigationItem(
 /// property that could ask for one edge, for the same reason there is none that can ask
 /// a date picker for a wheel. `presentation` can ask for no edge at all: a modal in the
 /// centre of the window.
+///
+/// The content is made only while `open` is true. State a component inside it keeps is gone
+/// once it closes, so state that has to outlive a close is kept outside it.
 #[component]
 pub fn Sheet(
     /// The colour that dims the window behind it. Left out, the design system's.
@@ -4064,7 +4077,9 @@ pub fn Sheet(
             open,
             ondismiss: move |_| on_dismiss.call(()),
             ..common_attributes(attributes),
-            {children}
+            if open {
+                {children}
+            }
         }
     }
 }
