@@ -67,6 +67,12 @@ of an inner panel that a scroll brought into view was never found.
 When a list scrolled under a pointer that did not move, `:hover` stayed on the row that had been
 there. It goes to the row that is under the pointer now, as in a browser. (#390)
 
+### HTML: `@keyframes` follow the media query around them
+
+An `@keyframes` rule inside an `@media` block took effect whether or not the query matched, and a
+declaration CSS does not know in a keyframe made the Host play the animation frame by frame. The
+rules are read as the style engine parsed them now. (#408)
+
 ### HTML: `:hover` shows at once in a page inside an `HtmlView`
 
 A page in an `HtmlView` or a `DioxusView` showed a new `:hover` or `:active` only when something

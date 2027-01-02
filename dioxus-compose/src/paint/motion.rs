@@ -28,6 +28,9 @@ use blitz_html::HtmlProvider;
 use blitz_traits::net::DummyNetProvider;
 use blitz_traits::shell::{ColorScheme, Viewport};
 use style::properties::ComputedValues;
+use style::shared_lock::SharedRwLockReadGuard;
+use style::stylesheets::keyframes_rule::{KeyframesAnimation, KeyframesStepValue};
+use style::stylesheets::{CssRule, KeyframesRule};
 use style::values::computed::easing::ComputedTimingFunction;
 use style::values::computed::{
     AnimationDirection as StyloDirection, AnimationFillMode as StyloFill, AnimationPlayState,
@@ -38,8 +41,9 @@ use style::values::generics::easing::{
 };
 
 use crate::html::NodeId;
+use crate::layout::author_rules::for_each_author_rule;
 use crate::layout::image::UNRESOLVED_BASE;
-use crate::layout::{convert, local, resolve_styles};
+use crate::layout::{convert, resolve_styles};
 use crate::paint::display_list::{
     AnimatedProperty, AnimatedValue, Animation, DisplayList, Easing, FillMode, Iterations,
     Keyframe, NodeEntry, PlayDirection, Rgba, StepPosition, Transform2D, Transform3D,
@@ -148,21 +152,76 @@ impl Scan {
     }
 }
 
-/// A block of an `@keyframes` rule: one keyframe selector and what it declares.
+/// One keyframe of an `@keyframes` rule.
 #[derive(Clone, Debug)]
-pub(crate) struct KeyframeBlock {
-    pub offset: f32,
-    pub declarations: String,
+struct KeyframeBlock {
+    offset: f32,
+    /// The properties it sets that a renderer plays.
+    properties: Vec<AnimatedProperty>,
+    declarations: String,
+}
+
+/// An `@keyframes` rule.
+#[derive(Debug)]
+struct KeyframeRule {
+    /// In the order of their offsets; of two at one offset the later one wins.
+    blocks: Vec<KeyframeBlock>,
+    /// Whether every property it changes is one a renderer plays, and it changes at least one.
+    renderer_only: bool,
+}
+
+impl KeyframeRule {
+    /// Reads the rule as the style engine parsed it: what it did not understand is not there.
+    /// (`animation-timing-function` only shapes the segment after its keyframe, which this
+    /// crate does not model per keyframe.)
+    fn read(rule: &KeyframesRule, guard: &SharedRwLockReadGuard<'_>) -> Self {
+        let animation =
+            KeyframesAnimation::from_keyframes(&rule.keyframes, rule.vendor_prefix.clone(), guard);
+        let mut blocks = Vec::new();
+        let mut others = false;
+        for step in &animation.steps {
+            // A step without a block is an end the rule leaves out.
+            let KeyframesStepValue::Declarations { block } = &step.value else {
+                continue;
+            };
+            let block = block.read_with(guard);
+            let mut properties = Vec::new();
+            for declaration in block.normal_declaration_iter() {
+                let name = declaration.id().name();
+                match renderer_property(&name) {
+                    Some(property) => properties.push(property),
+                    None => others |= name != "animation-timing-function",
+                }
+            }
+            let mut declarations = String::new();
+            if block.to_css(&mut declarations).is_err() {
+                continue;
+            }
+            blocks.push(KeyframeBlock {
+                offset: step.start_offset.percentage.0,
+                properties,
+                declarations,
+            });
+        }
+        let renderer_only = !others && blocks.iter().any(|block| !block.properties.is_empty());
+        Self {
+            blocks,
+            renderer_only,
+        }
+    }
+
+    fn sets(&self, property: AnimatedProperty) -> bool {
+        self.blocks
+            .iter()
+            .any(|block| block.properties.contains(&property))
+    }
 }
 
 /// What the Host remembers about motion between layouts.
 #[derive(Default)]
 pub(crate) struct MotionState {
-    /// The text of every `<style>` the keyframes were last read from.
-    source: String,
-    keyframes: HashMap<String, Vec<KeyframeBlock>>,
-    /// Whether each `@keyframes` rule changes only properties a renderer plays.
-    renderer_keyframes: HashMap<String, bool>,
+    /// The document's `@keyframes` rules, by name.
+    keyframes: HashMap<String, KeyframeRule>,
     probe: Option<ValueProbe>,
     /// When each running animation was first seen, by node and `@keyframes` name.
     starts: HashMap<(NodeId, String), f64>,
@@ -179,7 +238,6 @@ impl MotionState {
     /// Reads the declared motion of every element of a document whose styles have just
     /// been resolved.
     pub fn scan(&mut self, doc: &BaseDocument, now: f64) -> Scan {
-        self.refresh_keyframes(doc);
         let mut scan = Scan::default();
         for (id, node) in doc.tree().iter() {
             if !node.flags.is_in_document() || !node.is_element() {
@@ -239,11 +297,11 @@ impl MotionState {
                 }
                 let delay = ui.animation_delay_mod(index).seconds();
                 let count = ui.animation_iteration_count_mod(index).0;
-                let Some(&renderer_only) = self.renderer_keyframes.get(&name) else {
+                let Some(rule) = self.keyframes.get(&name) else {
                     // Keyframes this crate cannot see are not animated by anyone here.
                     continue;
                 };
-                if !renderer_only {
+                if !rule.renderer_only {
                     scan.note_layout_motion(id, delay);
                     if count.is_infinite() {
                         scan.layout_endless = true;
@@ -254,11 +312,7 @@ impl MotionState {
                     }
                     continue;
                 }
-                if self
-                    .keyframes
-                    .get(&name)
-                    .is_some_and(|blocks| declares(blocks, AnimatedProperty::Transform))
-                {
+                if rule.sets(AnimatedProperty::Transform) {
                     scan.keep_transform.insert(id);
                 }
                 let paused = matches!(
@@ -329,25 +383,17 @@ impl MotionState {
         self.ticking
     }
 
-    fn refresh_keyframes(&mut self, doc: &BaseDocument) {
-        let style = local("style");
-        let mut source = String::new();
-        for (_, node) in doc.tree().iter() {
-            if node.flags.is_in_document() && node.data.is_element_with_tag_name(&style) {
-                source.push_str(&node.text_content());
-                source.push('\n');
+    /// Reads the document's `@keyframes` rules again, after its stylesheets or what they are
+    /// evaluated against changed.
+    pub fn read_keyframes(&mut self, doc: &mut BaseDocument) {
+        self.keyframes.clear();
+        for_each_author_rule(doc, |rule, guard| {
+            if let CssRule::Keyframes(rule) = rule {
+                let rule = rule.read_with(guard);
+                let name = rule.name.as_atom().to_string();
+                self.keyframes.insert(name, KeyframeRule::read(rule, guard));
             }
-        }
-        if source == self.source {
-            return;
-        }
-        self.keyframes = parse_keyframes(&source);
-        self.renderer_keyframes = self
-            .keyframes
-            .iter()
-            .map(|(name, blocks)| (name.clone(), renderer_only(blocks)))
-            .collect();
-        self.source = source;
+        });
     }
 
     pub fn begin_frame(&mut self) {
@@ -426,21 +472,19 @@ impl Playback for Playing<'_> {
             let key = (request.node, spec.name.clone());
             let start = *self.state.starts.entry(key.clone()).or_insert(self.now);
             self.state.seen.insert(key);
-            let Some(blocks) = self.state.keyframes.get(&spec.name).cloned() else {
+            let Some(rule) = self.state.keyframes.get(&spec.name) else {
                 continue;
             };
+            let blocks = &rule.blocks;
             let probe = self.state.probe.get_or_insert_with(ValueProbe::new);
-            let evaluated: Vec<(Vec<String>, Option<BlockValues>)> = blocks
+            let evaluated: Vec<Option<BlockValues>> = blocks
                 .iter()
                 .map(|block| {
-                    (
-                        declared_names(&block.declarations),
-                        probe.values(
-                            &block.declarations,
-                            request.font_px,
-                            request.width,
-                            request.height,
-                        ),
+                    probe.values(
+                        &block.declarations,
+                        request.font_px,
+                        request.width,
+                        request.height,
                     )
                 })
                 .collect();
@@ -450,8 +494,8 @@ impl Playback for Playing<'_> {
                 // The 3D form of each transform keyframe, which every keyframe takes when
                 // any one of them is 3D.
                 let mut forms: Vec<Option<Transform3D>> = Vec::new();
-                for (block, (names, values)) in blocks.iter().zip(&evaluated) {
-                    if !names.iter().any(|name| name == css_name(property)) {
+                for (block, values) in blocks.iter().zip(&evaluated) {
+                    if !block.properties.contains(&property) {
                         continue;
                     }
                     let Some(values) = values else {
@@ -782,60 +826,6 @@ fn differ(a: &AnimatedValue, b: &AnimatedValue) -> bool {
     }
 }
 
-/// Which `@keyframes` blocks declare `property`.
-fn declares(blocks: &[KeyframeBlock], property: AnimatedProperty) -> bool {
-    blocks.iter().any(|block| {
-        declared_names(&block.declarations)
-            .iter()
-            .any(|name| name == css_name(property))
-    })
-}
-
-/// Whether every property a rule changes is one a renderer plays, and it changes at least
-/// one. (`animation-timing-function` is allowed because it only shapes the segment after
-/// its keyframe, which this crate does not model per keyframe.)
-fn renderer_only(blocks: &[KeyframeBlock]) -> bool {
-    let mut any = false;
-    for block in blocks {
-        for name in declared_names(&block.declarations) {
-            if renderer_property(&name).is_some() {
-                any = true;
-            } else if name != "animation-timing-function" {
-                return false;
-            }
-        }
-    }
-    any
-}
-
-/// Property names a declaration list sets, lower-cased.
-fn declared_names(declarations: &str) -> Vec<String> {
-    let mut names = Vec::new();
-    let mut depth = 0i32;
-    let mut start = 0;
-    let mut take = |segment: &str| {
-        if let Some((name, _)) = segment.split_once(':') {
-            let name = name.trim().to_ascii_lowercase();
-            if !name.is_empty() {
-                names.push(name);
-            }
-        }
-    };
-    for (index, character) in declarations.char_indices() {
-        match character {
-            '(' => depth += 1,
-            ')' => depth -= 1,
-            ';' if depth == 0 => {
-                take(&declarations[start..index]);
-                start = index + 1;
-            }
-            _ => {}
-        }
-    }
-    take(&declarations[start..]);
-    names
-}
-
 /// A CSS timing function as the display list carries it.
 fn easing_of(function: &ComputedTimingFunction) -> Easing {
     match function {
@@ -858,112 +848,6 @@ fn easing_of(function: &ComputedTimingFunction) -> Easing {
         },
         // `linear(0, 0.25 75%, 1)` is a piecewise curve; its endpoints are linear's.
         StyloTiming::LinearFunction(_) => Easing::Linear,
-    }
-}
-
-// ---------------------------------------------------------------------------------------
-// Reading @keyframes out of the stylesheets
-// ---------------------------------------------------------------------------------------
-
-fn strip_comments(css: &str) -> String {
-    let mut out = String::with_capacity(css.len());
-    let mut rest = css;
-    while let Some(start) = rest.find("/*") {
-        out.push_str(&rest[..start]);
-        match rest[start + 2..].find("*/") {
-            Some(end) => rest = &rest[start + 2 + end + 2..],
-            None => return out,
-        }
-    }
-    out.push_str(rest);
-    out
-}
-
-/// The index of the `}` that closes the `{` at `open`.
-fn matching_brace(text: &str, open: usize) -> Option<usize> {
-    let mut depth = 0i32;
-    for (index, byte) in text.bytes().enumerate().skip(open) {
-        match byte {
-            b'{' => depth += 1,
-            b'}' => {
-                depth -= 1;
-                if depth == 0 {
-                    return Some(index);
-                }
-            }
-            _ => {}
-        }
-    }
-    None
-}
-
-/// Every `@keyframes` rule in `css`, wherever it is nested, by name.
-pub(crate) fn parse_keyframes(css: &str) -> HashMap<String, Vec<KeyframeBlock>> {
-    let css = strip_comments(css);
-    let mut out = HashMap::new();
-    let mut at = 0;
-    while let Some(found) = css[at..].find('@') {
-        let start = at + found;
-        let rest = &css[start + 1..];
-        let name_end = rest
-            .find(|c: char| c.is_whitespace() || c == '{')
-            .unwrap_or(rest.len());
-        let rule = rest[..name_end].to_ascii_lowercase();
-        let after = start + 1 + name_end;
-        at = after;
-        let is_keyframes =
-            rule == "keyframes" || (rule.starts_with('-') && rule.ends_with("-keyframes"));
-        if !is_keyframes {
-            continue;
-        }
-        let Some(open) = css[after..].find('{').map(|found| after + found) else {
-            break;
-        };
-        let name = css[after..open]
-            .trim()
-            .trim_matches(|c: char| c == '"' || c == '\'')
-            .to_string();
-        let Some(close) = matching_brace(&css, open) else {
-            break;
-        };
-        out.insert(name, parse_blocks(&css[open + 1..close]));
-        at = close + 1;
-    }
-    out
-}
-
-fn parse_blocks(body: &str) -> Vec<KeyframeBlock> {
-    let mut blocks = Vec::new();
-    let mut at = 0;
-    while let Some(open) = body[at..].find('{').map(|found| at + found) {
-        let Some(close) = matching_brace(body, open) else {
-            break;
-        };
-        let declarations = body[open + 1..close].trim().to_string();
-        for selector in body[at..open].split(',') {
-            if let Some(offset) = keyframe_offset(selector.trim()) {
-                blocks.push(KeyframeBlock {
-                    offset,
-                    declarations: declarations.clone(),
-                });
-            }
-        }
-        at = close + 1;
-    }
-    // Stable, so two blocks at one offset stay in source order and the later one wins.
-    blocks.sort_by(|a, b| a.offset.total_cmp(&b.offset));
-    blocks
-}
-
-fn keyframe_offset(selector: &str) -> Option<f32> {
-    let selector = selector.to_ascii_lowercase();
-    match selector.as_str() {
-        "from" => Some(0.0),
-        "to" => Some(1.0),
-        other => {
-            let percent: f32 = other.strip_suffix('%')?.trim().parse().ok()?;
-            (0.0..=100.0).contains(&percent).then_some(percent / 100.0)
-        }
     }
 }
 
@@ -1084,9 +968,8 @@ impl ValueProbe {
 // prefers-reduced-motion
 // ---------------------------------------------------------------------------------------
 
-/// stylo's media features, as blitz-dom configures them, include no
-/// `prefers-reduced-motion`, so `@media (prefers-reduced-motion: reduce)` never matches
-/// and neither does its opposite. The Host knows the user's setting, so it answers the
+/// blitz-dom tells stylo that the user asks for no less motion, whatever the setting is, so
+/// `@media (prefers-reduced-motion: reduce)` never matches by itself. The Host knows the user's setting, so it answers the
 /// query itself: each such feature in `css` is replaced by a condition that is always true
 /// or never is, which stays valid wherever the feature appeared (alone, after `and`,
 /// inside a list).
