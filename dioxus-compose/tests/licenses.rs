@@ -1,5 +1,5 @@
-//! Everything this crate makes an application link is under a permissive licence, down to
-//! the grammar files bundled inside the highlighter.
+//! Everything this crate makes an application link is under a permissive licence, or is one of
+//! the MPL-2.0 crates the owner exempted by name.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -26,7 +26,7 @@ const PERMISSIVE: &[&str] = &[
 /// Cargo.lock does not say which dependencies are dev-only, so they are named here.
 const DEV_ONLY: &[&str] = &["criterion"];
 
-/// Crates under MPL-2.0 that reach an application through dioxus-compose's HTML and CSS
+/// Crates under MPL-2.0 that reach an application through this crate's HTML and CSS
 /// path (blitz-dom and stylo). MPL-2.0 is file-level copyleft, so it is not on the
 /// permissive list; these crates are accepted by name and nothing else is. Owner
 /// decision, 2026-10-25: "b로 해" (keep the permissive rule, exempt only these by name).
@@ -101,7 +101,7 @@ fn term(tokens: &[&str], at: &mut usize) -> bool {
 }
 
 fn listed() -> BTreeMap<String, String> {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("licenses.txt");
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/licenses.txt");
     std::fs::read_to_string(&path)
         .unwrap_or_else(|error| panic!("{}: {error}", path.display()))
         .lines()
@@ -162,14 +162,14 @@ fn lock() -> BTreeMap<String, Package> {
 }
 
 #[test]
-fn fr37_every_linked_crate_is_listed_with_a_permissive_licence() {
+fn every_linked_crate_is_listed_with_a_permissive_licence() {
     let packages = lock();
     assert!(
-        packages.contains_key("dioxus-compose-markdown"),
+        packages.contains_key("dioxus-compose"),
         "Cargo.lock does not know this crate yet; build once so Cargo records it"
     );
     let mut reached = BTreeSet::new();
-    let mut pending = vec!["dioxus-compose-markdown".to_owned()];
+    let mut pending = vec!["dioxus-compose".to_owned()];
     while let Some(name) = pending.pop() {
         if !reached.insert(name.clone()) {
             continue;
@@ -203,7 +203,7 @@ fn fr37_every_linked_crate_is_listed_with_a_permissive_licence() {
     }
     assert!(
         missing.is_empty(),
-        "crates linked but not in licenses.txt (read their licences, then add them): {missing:?}"
+        "crates linked but not in tests/licenses.txt (read their licences, then add them): {missing:?}"
     );
     assert!(
         refused.is_empty(),
@@ -212,7 +212,7 @@ fn fr37_every_linked_crate_is_listed_with_a_permissive_licence() {
 }
 
 #[test]
-fn fr37_the_licence_checker_reads_spdx_the_way_it_is_written() {
+fn the_licence_checker_reads_spdx_the_way_it_is_written() {
     assert!(permissive("MIT OR Apache-2.0"));
     assert!(permissive("Unlicense/MIT"));
     assert!(permissive("(MIT OR Apache-2.0) AND Unicode-3.0"));
@@ -222,40 +222,4 @@ fn fr37_the_licence_checker_reads_spdx_the_way_it_is_written() {
     assert!(!permissive("GPL-3.0"));
     assert!(!permissive("MIT AND GPL-3.0"));
     assert!(permissive("MIT OR GPL-3.0"));
-}
-
-/// The grammar and theme files two-face bundles each carry a licence of their own, and
-/// two-face records which. Every one of them has to be permissive too.
-#[cfg(not(target_family = "wasm"))]
-#[test]
-fn fr37_every_bundled_grammar_is_permissively_licensed() {
-    use two_face::acknowledgement::{LicenseType, listing};
-
-    let acknowledgements = listing();
-    assert!(!acknowledgements.for_syntaxes().is_empty());
-    for licence in acknowledgements
-        .for_syntaxes()
-        .iter()
-        .chain(acknowledgements.for_themes())
-    {
-        // WTFPL is a public-domain-style grant with no conditions at all. It is listed
-        // here deliberately; see README.md.
-        let allowed = matches!(
-            licence.ty,
-            LicenseType::Sublime
-                | LicenseType::Mit
-                | LicenseType::Bsd2Clause
-                | LicenseType::Bsd2ClauseFreeBsd
-                | LicenseType::Unlicense
-                | LicenseType::Bsd3Clause
-                | LicenseType::Apache2
-                | LicenseType::Wtfpl
-        );
-        assert!(
-            allowed,
-            "{} is under {:?}",
-            licence.rel_path.display(),
-            licence.ty
-        );
-    }
 }

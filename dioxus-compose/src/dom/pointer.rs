@@ -297,6 +297,12 @@ pub(crate) struct PointerState {
     hover: Vec<NodeId>,
     /// The elements that match `:active`.
     active: Vec<NodeId>,
+    /// Where a mouse or a pen was last reported, in the page's window, until it leaves the
+    /// page. A finger has no place here: once it is lifted it is over nothing.
+    at: Option<(f32, f32)>,
+    /// Set by a scroll that moves sticky boxes. Only the next layout knows where they are, so
+    /// it looks for the box under the pointer again.
+    pub(crate) look_again: bool,
     /// The node that took the press of each pointer, until its release.
     captures: HashMap<u32, NodeId>,
     /// The node whose capture the last release ended. The same release still arrives for
@@ -308,8 +314,10 @@ pub(crate) struct PointerState {
     /// Where the last press took the focus, until the runtime reads it.
     press_focus: Option<PressFocus>,
     /// Set when `:hover` or `:active` moved to other elements and the page has not been
-    /// drawn since.
+    /// drawn since. Only the layout that restyles them clears it.
     pub(crate) restyle: bool,
+    /// Whether a frame was asked for since `restyle` was last set.
+    restyle_asked: bool,
     /// Cached answer for whether any `<style>` in the document mentions `:hover` or `:active`.
     pub(crate) uses_pointer_state: RefCell<Option<bool>>,
     /// The author stylesheets' `user-select`, worked out on first use after a layout.
@@ -444,9 +452,14 @@ impl HtmlDom {
     }
 
     /// Whether a pointer report moved `:hover` or `:active` since the last call, which
-    /// means the page needs a frame to be restyled. Reading it clears it.
+    /// means the page needs a frame to be restyled. Each change is answered once, and not at
+    /// all when a layout has shown it already.
+    ///
+    /// The change itself stays noted for the layout of that frame. A page inside a widget tree
+    /// is laid out only in the frame this asks for, and a layout that finds nothing noted
+    /// skips the restyle.
     pub fn take_pointer_restyle(&mut self) -> bool {
-        std::mem::take(&mut self.pointer.restyle)
+        self.pointer.restyle && !std::mem::replace(&mut self.pointer.restyle_asked, true)
     }
 
     /// Whether `node` matches `:hover` now.
@@ -496,6 +509,10 @@ impl HtmlDom {
 
         let kind = input.kind;
         let pointer = input.pointer_id;
+        let gone = input.pointer_type == PointerType::Touch
+            || kind == PointerKind::Cancel
+            || (kind == PointerKind::Leave && node == self.root);
+        self.pointer.at = (!gone).then_some(point);
         if !matches!(kind, PointerKind::Up | PointerKind::Cancel) {
             self.pointer.released = None;
         }
@@ -738,6 +755,19 @@ impl HtmlDom {
             .collect()
     }
 
+    /// Moves `:hover` to the box that is under the pointer now, after the page moved and the
+    /// pointer did not. A pointer that holds a press keeps `:hover` where it is, as its moves
+    /// do. The handlers of the boxes hear nothing from here: the renderer reports the pointer
+    /// coming in and going out itself.
+    pub(crate) fn follow_pointer(&mut self) {
+        if let Some((x, y)) = self.pointer.at
+            && self.pointer.captures.is_empty()
+        {
+            let hit = self.hit_test(x, y);
+            self.set_hover(hit);
+        }
+    }
+
     fn set_hover(&mut self, target: Option<NodeId>) {
         let next = self.element_chain(target);
         let previous = std::mem::take(&mut self.pointer.hover);
@@ -761,7 +791,10 @@ impl HtmlDom {
                 }
             }
         }
-        self.pointer.restyle |= next != previous;
+        if next != previous {
+            self.pointer.restyle = true;
+            self.pointer.restyle_asked = false;
+        }
         self.pointer.hover = next;
     }
 
@@ -788,7 +821,10 @@ impl HtmlDom {
                 }
             }
         }
-        self.pointer.restyle |= next != previous;
+        if next != previous {
+            self.pointer.restyle = true;
+            self.pointer.restyle_asked = false;
+        }
         self.pointer.active = next;
     }
 

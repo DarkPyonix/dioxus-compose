@@ -228,8 +228,8 @@ const TAB_STRIP_CSS: &str = r#"html, body { margin: 0; }
 /// A terminal tab is a flex row of its label and an 18px close icon pulled 6px into the
 /// padding by a negative margin, `flex: none`. Its width is its content's: 1 + 12 of
 /// border and padding each side, 21px of label, a 6px gap and 18 - 6 = 12px of icon, 65px.
-/// Taffy summed the icon's contribution with a scale that does not hold for an item that
-/// may not shrink, got a negative width, and the tab collapsed to its padding.
+/// The icon adds less than its base size and may not shrink, which a sum of base sizes and
+/// shrunk shares can lose: the tab then collapses to its padding.
 #[test]
 fn fr34_flex_shrink_zero_icon_with_a_negative_margin_keeps_the_tab_wide() {
     let html = format!(
@@ -250,6 +250,80 @@ fn fr34_flex_shrink_zero_icon_with_a_negative_margin_keeps_the_tab_wide() {
     // The strip's content box is 300px; the tab list grows into the 272px the + leaves,
     // and the + follows it.
     assert_rect(rect(&list, &doc, "plus"), 272.0, 4.0, 28.0, 28.0);
+}
+
+/// The same tab with a label that could break. It is offered all the room it asks for, so
+/// it asks for its whole 21px: the tab's own 26px of padding and border are no floor under
+/// what one item adds, and the tab is 65px here too.
+#[test]
+fn fr34_a_tabs_padding_is_not_a_floor_under_its_label() {
+    let html = format!(
+        r#"<!DOCTYPE html><html><head><style>{TAB_STRIP_CSS}
+.tabs > button {{ white-space: normal; }}</style></head><body>
+<div class="strip"><div class="tabs">
+<button id="one">a b<span class="ib"></span></button>
+</div></div></body></html>"#
+    );
+    let mut doc = parse(&html, 800, 600);
+    let mut measurer = FakeMeasurer {
+        char_width: 7.0,
+        line_height: 20.0,
+    };
+    let list = layout_document(&mut doc, &mut measurer);
+    assert_rect(rect(&list, &doc, "one"), 12.0, 8.0, 65.0, 28.0);
+}
+
+/// A row sized by its content is as wide as what its items add up to, when one of them adds
+/// less than its flex base size and hardly shrinks or does not shrink at all.
+#[test]
+fn fr34_a_content_sized_row_sums_what_its_items_contribute() {
+    let cases = [
+        (
+            // 100px cut to 40px by `max-width`, and 21px beside it.
+            "a shrink factor far below one",
+            800,
+            r#"<div id="row" style="display:flex;flex:none">
+<div style="flex:0 0.005 auto;width:100px;max-width:40px;height:10px"></div>
+<div style="flex:none;width:21px;height:10px"></div></div>"#,
+            61.0,
+            10.0,
+        ),
+        (
+            // 10px of padding pulled in by 6px, and 21px beside it.
+            "a base size that is all padding",
+            800,
+            r#"<div id="row" style="display:flex;flex:none">
+<div style="flex:none;padding:0 5px;margin-right:-6px;height:10px"></div>
+<div style="flex:none;width:21px;height:10px"></div></div>"#,
+            25.0,
+            10.0,
+        ),
+        (
+            // The row may shrink, but not below its min-content width: 18px pulled in by
+            // 6px, and the 21px word.
+            "a row squeezed to its min-content width",
+            10,
+            r#"<div id="row" style="display:flex">
+<div style="flex:none;width:18px;margin-right:-6px;height:10px"></div>
+<div>zsh</div></div>"#,
+            33.0,
+            20.0,
+        ),
+    ];
+    for (case, outer, row, width, height) in cases {
+        let html = format!(
+            r#"<!DOCTYPE html><html><head><style>html, body {{ margin: 0; }}</style></head><body>
+<div style="display:flex;width:{outer}px">{row}</div></body></html>"#
+        );
+        let mut doc = parse(&html, 800, 600);
+        let mut measurer = FakeMeasurer {
+            char_width: 7.0,
+            line_height: 20.0,
+        };
+        let list = layout_document(&mut doc, &mut measurer);
+        println!("{case}");
+        assert_rect(rect(&list, &doc, "row"), 0.0, 0.0, width, height);
+    }
 }
 
 const ROW: &str = "display:flex; flex-direction:column; gap:2px; padding:8px 8px 8px 12px; width:100%; min-width:0; max-width:100%; overflow:hidden; box-sizing:border-box;";

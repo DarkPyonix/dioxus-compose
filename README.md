@@ -138,7 +138,6 @@ is not in that release, see below). The API will change.
 | partial | Drawing transforms on screen: a 2D transform reaches compose-rust 0.0.2 as a `Transform` modifier. Transitions and animations are not written to the renderer yet, although compose-rust 0.0.2 carries animation records; a 3D transform reaches compose-rust as a `Transform3D` modifier, `transform-style: preserve-3d` is drawn flat with a warning, and a transition or animation that passes through a 3D transform is played as 4x4 matrices ([#46](https://github.com/DarkPyonix/dioxus-compose/issues/46), [#47](https://github.com/DarkPyonix/dioxus-compose/issues/47)) |
 | planned | Zooming HTML screens the way VS Code does |
 | planned | HTML and widgets on one screen |
-| planned | The Markdown crate `dioxus-compose-markdown` ([#24](https://github.com/DarkPyonix/dioxus-compose/issues/24); draft [#68](https://github.com/DarkPyonix/dioxus-compose/pull/68)) |
 
 The [status page](http://darkpyonix.dev/dioxus-compose/en/status.html) of the guide has the full
 list.

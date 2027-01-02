@@ -1160,9 +1160,12 @@ impl HtmlDom {
             self.layout_work = crate::layout::work();
         }
         self.send_resizes();
+        if std::mem::take(&mut self.pointer.look_again) {
+            self.follow_pointer();
+        }
         self.current
             .as_ref()
-            .expect("the display list was stored on the line above")
+            .expect("the display list was stored above")
     }
 
     /// Delivers `resize` to each element whose content box size changed in the layout
@@ -1976,17 +1979,20 @@ impl HtmlDom {
 
     /// What a renderer calls when it reports where the scroll container `node` is, in the
     /// page's CSS pixels: keeps the position for `MountedData::get_scroll_offset` and
-    /// `get_scroll_size`, and sends `scroll` to the element's own handler. Like a
-    /// browser's `scroll` on an element, it does not bubble.
+    /// `get_scroll_size`, moves `:hover` to what is under a resting pointer now, and sends
+    /// `scroll` to the element's own handler. Like a browser's `scroll` on an element, it
+    /// does not bubble.
     pub fn scroll_changed(&mut self, node: NodeId, position: ScrollPosition) {
         self.pointer.forget_touch();
         let previous = self.scrolls.borrow_mut().reported.insert(node, position);
-        if previous != Some(position)
-            && self.layout_state.positions.values().any(|&pos| {
+        if previous != Some(position) {
+            if self.layout_state.positions.values().any(|&pos| {
                 pos == style::properties::generated::longhands::position::computed_value::T::Sticky
-            })
-        {
-            self.state.dirty = true;
+            }) {
+                self.state.dirty = true;
+                self.pointer.look_again = true;
+            }
+            self.follow_pointer();
         }
         if self.state.listeners(node).contains(&"scroll")
             && let Some(element) = self.state.element_of(node)
@@ -3062,12 +3068,24 @@ impl HasAnimationData for AnimationEventData {
 /// `dioxus-html` gives a page no accessors on its `TransitionData`, so a page reads these
 /// by downcasting the event's data to this type:
 ///
-/// ```ignore
-/// ontransitionend: move |evt| {
-///     if let Some(data) = evt.data().downcast::<TransitionEventData>() {
-///         let (property, seconds) = (data.property_name(), data.elapsed_time());
+/// ```
+/// use dioxus_compose::html::prelude::*;
+///
+/// fn page() -> Element {
+///     rsx! {
+///         div {
+///             style: "transition: opacity 0.2s",
+///             ontransitionend: move |evt| {
+///                 if let Some(data) = evt.data().downcast::<TransitionEventData>() {
+///                     let (property, seconds) = (data.property_name(), data.elapsed_time());
+///                     println!("{property} ran for {seconds}s");
+///                 }
+///             },
+///         }
 ///     }
 /// }
+/// # let mut dom = HtmlDom::new(page);
+/// # dom.layout(800.0, 600.0, 1.0);
 /// ```
 ///
 /// [`transition`](crate::html::transition) does the downcast. It returns `None` for an

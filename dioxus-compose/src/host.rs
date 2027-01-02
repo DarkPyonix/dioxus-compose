@@ -370,6 +370,12 @@ pub(crate) fn deliver_event(
                 .ok_or(ProtocolError::InvalidValueKind(0))?;
             Event::new(Rc::new(failure), false).into_any()
         }
+        // An image's own picture could not be drawn, so it does not bubble to an ancestor.
+        ref payload @ EventPayload::ImageError { .. } => {
+            let failure = compose_rust::ui::ImageFailure::from_payload(payload)
+                .ok_or(ProtocolError::InvalidValueKind(0))?;
+            Event::new(Rc::new(failure), false).into_any()
+        }
         // Text from the input method, for a container that draws its own. What is being
         // composed stays the Renderer's; the handler is told and sends nothing back.
         EventPayload::TextInput { phase, text } => {
@@ -423,9 +429,16 @@ pub(crate) fn deliver_event(
         EventPayload::FilesDropped(paths) => {
             Event::new(Rc::new(FileDrop::new(paths)), true).into_any()
         }
-        EventPayload::RangeRequested { start, count } => {
-            Event::new(Rc::new(RangeRequest::new(start, count)), true).into_any()
-        }
+        EventPayload::RangeRequested {
+            start,
+            count,
+            first_visible,
+            focused,
+        } => Event::new(
+            Rc::new(RangeRequest::new(start, count, first_visible, focused)),
+            true,
+        )
+        .into_any(),
         EventPayload::ValueChanged(value) => Event::new(Rc::new(value), true).into_any(),
         EventPayload::CodeChanged {
             version,

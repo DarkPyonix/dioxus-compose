@@ -135,7 +135,6 @@ compose-rust 0.0.1 에 의존합니다. HTML 화면은 배치와 그리기 계�
 | 부분 | 변환을 화면에 그리기: 2D 변환은 compose-rust 0.0.2 의 `Transform` 수정자로 갑니다. compose-rust 0.0.2 가 애니메이션 레코드를 싣지만 transition 과 animation 은 아직 렌더러에 쓰지 않습니다. 3D 변환은 compose-rust 의 `Transform3D` 수정자로 가고, `transform-style: preserve-3d` 는 경고와 함께 평면으로 그리며, 3D 변환을 지나는 transition 과 animation 은 4x4 행렬로 재생합니다([#46](https://github.com/DarkPyonix/dioxus-compose/issues/46), [#47](https://github.com/DarkPyonix/dioxus-compose/issues/47)) |
 | 계획 | VS Code 처럼 HTML 화면 확대 |
 | 계획 | 한 화면에 HTML 과 위젯 |
-| 계획 | 마크다운 크레이트 `dioxus-compose-markdown`([#24](https://github.com/DarkPyonix/dioxus-compose/issues/24). 초안 [#68](https://github.com/DarkPyonix/dioxus-compose/pull/68)) |
 
 전체 목록은 가이드의 [현황 페이지](http://darkpyonix.dev/dioxus-compose/ko/status.html)에 있습니다.
 

@@ -523,6 +523,61 @@ fn fr38_code_lens_and_ghost_text_travel_in_the_decoration_list() {
     assert_eq!(list[2].id, 9);
 }
 
+fn tabs_app() -> Element {
+    let mut shown = use_signal(|| 0);
+    // Two empty files, so only the name tells them apart, and then one with no name.
+    let document_key = match shown() {
+        0 => Some("mac:/work:a.rs".to_string()),
+        1 => Some("mac:/work:b.rs".to_string()),
+        _ => None,
+    };
+    rsx! {
+        Column {
+            CodeEditor { text: "", document_key }
+            Button { text: "Next", on_click: move |_| shown += 1 }
+        }
+    }
+}
+
+/// The name of the document goes out when the editor is made and each time it changes, also
+/// between two documents with the same text. Taking it away goes out too, or the next document
+/// would be taken for the last one.
+#[test]
+fn fr38_a_document_key_follows_the_document_the_editor_shows() {
+    let mut host = Host::new(tabs_app);
+    let batch = records(host.rebuild().unwrap());
+    let editor = node_of(&batch, WidgetKind::CodeEditor);
+    assert_eq!(
+        prop_of(&batch, editor, PropertyKind::DocumentKey),
+        Some(Value::Text("mac:/work:a.rs".into()))
+    );
+    assert_eq!(
+        prop_of(
+            &button_named(&batch, &mut host, 0),
+            editor,
+            PropertyKind::DocumentKey
+        ),
+        Some(Value::Text("mac:/work:b.rs".into()))
+    );
+    assert_eq!(
+        prop_of(
+            &button_named(&batch, &mut host, 0),
+            editor,
+            PropertyKind::DocumentKey
+        ),
+        Some(Value::None)
+    );
+}
+
+/// An editor whose document has no name says nothing about one.
+#[test]
+fn fr38_an_editor_without_a_document_key_sends_none() {
+    let mut host = Host::new(editor_app);
+    let batch = records(host.rebuild().unwrap());
+    let editor = node_of(&batch, WidgetKind::CodeEditor);
+    assert_eq!(prop_of(&batch, editor, PropertyKind::DocumentKey), None);
+}
+
 fn detached_app() -> Element {
     let handle = use_code_editor();
     rsx! {

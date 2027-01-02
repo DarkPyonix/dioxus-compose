@@ -13,6 +13,7 @@ use std::ffi::c_int;
 use std::rc::Rc;
 
 use dioxus_compose::Host;
+use dioxus_compose::asset::StaticBytes;
 use dioxus_compose::boundary::{RendererApi, install_renderer_api};
 use dioxus_compose::fonts::{FontRef, FontRefs};
 use dioxus_compose::html::prelude::*;
@@ -182,6 +183,12 @@ fn seen(bytes: &[u8]) -> Seen {
                 kind: AssetKind::Font,
                 bytes,
             } => seen.fonts.push((asset_id, bytes.to_vec())),
+            // A font that is part of the program is named by where it is, on the targets
+            // whose Renderer reads it there.
+            Mutation::RegisterStaticFont { asset_id, font } => {
+                assert_eq!(font, StaticBytes::new(CODICON_FACE), "the icon font");
+                seen.fonts.push((asset_id, CODICON_FACE.to_vec()));
+            }
             Mutation::SetProp {
                 node_id,
                 property: PropertyKind::Font,

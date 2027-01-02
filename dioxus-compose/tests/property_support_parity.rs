@@ -20,12 +20,18 @@
 //! whenever that rev moves, or this compares against a renderer the crate no longer links.
 
 use std::collections::BTreeSet;
+use std::sync::LazyLock;
 
 const HOST: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/lib.rs"));
-const RENDERER: &str = include_str!(concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/tests/fixtures/renderer/NodeTable.kt"
-));
+/// With `\n` line ends whatever the checkout has: Git for Windows writes `\r\n` by default, and
+/// the arms below are told apart by their line ends.
+static RENDERER: LazyLock<String> = LazyLock::new(|| {
+    include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/renderer/NodeTable.kt"
+    ))
+    .replace("\r\n", "\n")
+});
 
 /// The widget name and attribute list of every `element!` call.
 ///
@@ -81,6 +87,7 @@ fn property_of(attribute: &str) -> Option<&'static str> {
         "multiline" => "Multiline",
         "item_count" => "ItemCount",
         "item_key" => "ItemKey",
+        "item_index" => "ItemIndex",
         "type_role" => "TypeRole",
         "font_size" => "FontSize",
         "font_weight" => "FontWeight",
@@ -163,6 +170,7 @@ fn property_of(attribute: &str) -> Option<&'static str> {
         "span_font_features" => "SpanFontFeatures",
         "content_padding_dp" => "ContentPaddingDp",
         "fixed_gutter_columns" => "FixedGutterColumns",
+        "document_key" => "DocumentKey",
         "native_visible" => "NativeVisible",
         "sheet_detents" => "SheetDetents",
         "sheet_drag_to_dismiss" => "SheetDragToDismiss",

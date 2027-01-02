@@ -337,6 +337,8 @@ fn fr21_9_popover_hosts_arbitrary_children() {
         EventPayload::RangeRequested {
             start: 10,
             count: 5,
+            first_visible: 10,
+            focused: None,
         },
     );
     assert_eq!(

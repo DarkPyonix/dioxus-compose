@@ -16,7 +16,9 @@ note() {
     failures=$((failures + 1))
 }
 
-printf '#!/bin/sh\necho aarch64-linux-android\n' > "$work/rustup"
+# rustup still has a line to write after the one looked for. A check that stops reading there
+# ends rustup with a broken pipe, and then called an installed target missing.
+printf '#!/bin/sh\necho aarch64-linux-android\nsleep 0.1\necho x86_64-apple-darwin\n' > "$work/rustup"
 chmod +x "$work/rustup"
 
 # has_target <CI value> <target>

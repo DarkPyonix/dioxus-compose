@@ -367,6 +367,8 @@ fn fr15_lazy_row_materialises_exactly_the_requested_range() {
         EventPayload::RangeRequested {
             start: 500,
             count: 24,
+            first_visible: 500,
+            focused: None,
         },
     );
     encode_event(&event, &mut wire).unwrap();

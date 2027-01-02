@@ -9,6 +9,56 @@ are in `dioxus-compose/vendor/` now, so an application that takes dioxus-compose
 them with the `patched-blitz` feature on. The crate on crates.io still uses blitz as published.
 A checkout needs no `apply-patches.sh` any more. (#387)
 
+### A lazy list keeps its place and its focused field
+
+With `key_of`, items added or removed before the first one in view leave that item and its offset
+where they are, in a `LazyColumn`, a `LazyRow` and a `LazyGrid`. The item that has the keyboard
+focus is kept while it is scrolled out of sight, with its unfinished input-method text.
+`RangeRequest` also carries the first item in view and the focused one, so `RangeRequest::new`
+takes four arguments. (DarkPyonix/compose-rust#1395, DarkPyonix/compose-rust#1396)
+
+### Widgets take their modifiers through a trait
+
+A screen is written as before. The modifiers of 44 widgets, and of `WebView` (`width`, `padding`,
+`background` and the rest), are now methods of `ModifierExtension`, which the prelude exports: a file
+that imports a widget by name and not the prelude has to import `dioxus_compose::ModifierExtension`
+as well. They are no longer fields of a widget's `Props` struct. A widget that sets no modifier sends
+no modifier record, where it sent two empty ones, and a `shape_role` comes back when the
+`corner_radius` over it is taken away. (#408)
+
+### An `Image` says when its picture could not be drawn
+
+`Image` takes `on_error`, which gives an `ImageFailure`: a reason (`Unreadable`, `TooLarge` or
+`Unsupported`) and a text for a log. (DarkPyonix/compose-rust#1399)
+
+### A window takes the height of the application's own bar
+
+`window` takes `title_bar_height` in dp. macOS centres the window buttons of a full size window in
+a bar of that height; the other platforms ignore it. (DarkPyonix/compose-rust#1302)
+
+### HTML: a row's padding no longer widens it
+
+A flex row sized by its content, with an item that adds less than its own base size (an icon with
+`flex: none` and a negative margin), counted every other item that can wrap as at least as wide as
+the row's own padding and border. The row now takes what its items ask for. (#408)
+
+### HTML: one page's colours no longer take an icon from another page
+
+An SVG icon drawn in the CSS `color` is registered once per colour, and the crate kept the last sixteen of one icon. The count was shared by every page on the screen, so a colour animation on one page could remove an icon another page still showed. Each picture now holds its own registration, and the renderer lets go of it when the last page stops drawing it. A font from `@font-face` goes with the last document that uses it as well. (#398)
+
+### Known problem: a held Alt can be reported as let go
+
+When the layout changes under a resting pointer while Alt is held, a code editor's hover event says
+that Alt was let go, so a card shown for the held key can close by itself. Moving the pointer brings
+it back. The fix is in the next version. (DarkPyonix/compose-rust#1419)
+
+### An editor's undo history can belong to its document
+
+`CodeEditor` takes `document_key`, a name for the document it shows. The undo history and the
+selection then move with the document to an editor in another window, and are there again when
+an editor comes back to it. The name has to be one document's alone: a path also names the same
+path on another computer. (DarkPyonix/compose-rust#1296)
+
 ### HTML: the pointer finds the row it is over in a scrolled container
 
 Inside a container that was scrolled, `:hover`, `:active` and the pointer listeners went to
@@ -18,6 +68,17 @@ there. (#374)
 The same goes for what a box with `overflow: hidden`, or a panel of its own, holds inside a
 scrolled container: a button in a list row was missed and the row found instead, and the part
 of an inner panel that a scroll brought into view was never found.
+
+### HTML: `:hover` follows a scroll under a pointer that rests
+
+When a list scrolled under a pointer that did not move, `:hover` stayed on the row that had been
+there. It goes to the row that is under the pointer now, as in a browser. (#390)
+
+### HTML: `:hover` shows at once in a page inside an `HtmlView`
+
+A page in an `HtmlView` or a `DioxusView` showed a new `:hover` or `:active` only when something
+else redrew the page, and kept the old one as long. It follows the pointer now, as a page that
+is the whole window already did. (#374)
 
 ### An application quits cleanly with a page open
 

@@ -222,6 +222,7 @@ fn surface() -> Element {
             resizable: true,
             chrome: Chrome::Modern,
             title_bar: TitleBar::Simple,
+            title_bar_height: 36.0,
             icon: 9_u32,
             position: (120.0, 80.0),
             restore_key: "main",
@@ -451,7 +452,16 @@ fn surface() -> Element {
                             change.viewport_width_px,
                             change.viewport_height_px
                         )),
-                        Image { asset_id: 7, width: 64.0, height: 64.0, content_scale: ContentScale::Crop, playback: dioxus_compose::schema::ImagePlayback::Once }
+                        Image {
+                            asset_id: 7,
+                            width: 64.0,
+                            height: 64.0,
+                            content_scale: ContentScale::Crop,
+                            playback: dioxus_compose::schema::ImagePlayback::Once,
+                            on_error: move |failure: ImageFailure| {
+                                fired(format!("Image.on_error({:?},{})", failure.code(), failure.message()))
+                            },
+                        }
                         {web_part()}
                         VideoPlayer {
                             source: "https://example.com/film.mp4",
@@ -563,6 +573,7 @@ fn surface() -> Element {
                         word_wrap: WordWrap::Column(80),
                         content_padding_dp: (12.0, 24.0),
                         fixed_gutter_columns: true,
+                        document_key: "mac:/work:main.rs",
                         on_edit_group_result: move |result: EditGroupResult| fired(format!(
                             "CodeEditor.on_edit_group_result({},{:?})",
                             result.request_id, result.status
@@ -926,7 +937,12 @@ fn build() -> (Host, Wire) {
             .dispatch(HostEvent::new(
                 node_id,
                 handler_id,
-                EventPayload::RangeRequested { start: 0, count: 2 },
+                EventPayload::RangeRequested {
+                    start: 0,
+                    count: 2,
+                    first_visible: 0,
+                    focused: None,
+                },
             ))
             .unwrap_or_else(|error| panic!("asking {kind:?} for its first items failed: {error:?}"))
             .0
@@ -1009,6 +1025,7 @@ fn expectations() -> Vec<(WidgetKind, Vec<(PropertyKind, Expect)>)> {
                 (P::WindowResizable, flag(true)),
                 (P::WindowChrome, role(Chrome::Modern)),
                 (P::WindowTitleBar, role(TitleBar::Simple)),
+                (P::WindowTitleBarHeight, float(36.0)),
                 (P::WindowIcon, int(9)),
                 (P::WindowPosition, pair_bytes(120.0, 80.0)),
                 (P::WindowRestoreKey, text("main")),
@@ -1065,8 +1082,14 @@ fn expectations() -> Vec<(WidgetKind, Vec<(PropertyKind, Expect)>)> {
         ),
         (W::Box, vec![(P::Alignment, role(Alignment::BottomEnd))]),
         // The item wrappers a windowed list materialises, under the key the screen gave.
-        (W::Box, vec![(P::ItemKey, text("message-0"))]),
-        (W::Box, vec![(P::ItemKey, text("message-1"))]),
+        (
+            W::Box,
+            vec![(P::ItemKey, text("message-0")), (P::ItemIndex, int(0))],
+        ),
+        (
+            W::Box,
+            vec![(P::ItemKey, text("message-1")), (P::ItemIndex, int(1))],
+        ),
         (
             W::Text,
             vec![
@@ -1293,6 +1316,7 @@ fn expectations() -> Vec<(WidgetKind, Vec<(PropertyKind, Expect)>)> {
                 (P::Asset, int(7)),
                 (P::ContentScale, role(ContentScale::Crop)),
                 (P::ImagePlayback, int(2)),
+                (P::OnImageError, Handler),
             ],
         ),
         (
@@ -1541,6 +1565,7 @@ fn expectations() -> Vec<(WidgetKind, Vec<(PropertyKind, Expect)>)> {
             vec![
                 (P::ContentPaddingDp, pair_bytes(12.0, 24.0)),
                 (P::FixedGutterColumns, flag(true)),
+                (P::DocumentKey, text("mac:/work:main.rs")),
             ],
         ),
         (
@@ -1786,6 +1811,15 @@ fn fr15_every_event_handler_written_in_rsx_is_called() {
                 message: "no decoder",
             },
             "VideoPlayer.on_error(Decode,no decoder)",
+        ),
+        (
+            W::Image,
+            P::OnImageError,
+            EventPayload::ImageError {
+                code: ImageErrorCode::TooLarge,
+                message: "200 million pixels",
+            },
+            "Image.on_error(TooLarge,200 million pixels)",
         ),
         (
             W::AudioPlayer,
@@ -2533,6 +2567,7 @@ fn fr15_what_a_screen_leaves_out_is_never_sent() {
         P::SpanFontFeatures,
         P::ContentPaddingDp,
         P::FixedGutterColumns,
+        P::DocumentKey,
         P::NativeVisible,
         P::OnNativeViewFocus,
         P::OnBackRequested,
@@ -2546,6 +2581,7 @@ fn fr15_what_a_screen_leaves_out_is_never_sent() {
         P::TextFieldInputKind,
         P::ScrollbarWidth,
         P::ImagePlayback,
+        P::OnImageError,
         P::OutlineWidth,
         P::MixedFill,
         P::MixedBar,
