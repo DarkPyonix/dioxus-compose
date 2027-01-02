@@ -646,7 +646,6 @@ dependencies = [
  "stylo",
  "stylo_static_prefs",
  "stylo_taffy",
- "stylo_traits",
  "taffy",
 ]
 

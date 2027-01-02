@@ -159,6 +159,11 @@ the page hands its changes to `PlanBridge::apply_with_changes` (`HtmlDom::take_p
 `PlanBridge::applied_revision`). `ColourResolver::is_literal` says whether a resolver keeps
 every colour as it is.
 
+### Breaking: two unused parts of `html` are gone
+
+`DisplayList::skipped_transforms`, with its type `SkippedTransform`, was always empty.
+`html::add_form_control_styles` had no caller here; an `HtmlDom` adds those rules itself. (#408)
+
 ### `frame-phases`: where the Host's frame time goes
 
 A new feature, off by default, times each Host frame phase by phase: the event handler, the
@@ -196,8 +201,8 @@ and the origin and `backface-visibility` are that modifier's. A segment whose fu
 lists line up and that turns half a turn or more is cut into pieces that each turn less,
 with keyframes interpolated function by function as CSS does, and its timing is cut with
 it: a `cubic-bezier()` at the same points, `linear` as it is, and `steps()` as one
-`steps(1)` keyframe per step. No warning is written for these motions any more, and
-`DisplayList::skipped_transforms` stays empty. In the display list such a keyframe is
+`steps(1)` keyframe per step. No warning is written for these motions any more. In the display
+list such a keyframe is
 `AnimatedValue::Transform3D`, and `Transform3D` keeps its function list
 (`TransformFunction3D`) beside its matrix.
 

@@ -29,8 +29,8 @@ use crate::paint::display_list::{
     AnimatedProperty, AnimatedValue, Animation, Border, BorderLine, BoxShadow, CanvasBackground,
     Corners, DisplayList, DisplayListDiff, FlattenedSpace, ImageFallback, InputField, InputKind,
     MarkerShape, MeasuredAlt, MeasuredMarker, MeasuredTexts, NodeEntry, Outline, PlayDirection,
-    Radius, Rect, Rgba, RunMarker, ScrollContainer, Sides, SkippedTransform, TextAlign,
-    TextDecoration, TextRun, Transform2D, Transform3D, TransformFunction3D,
+    Radius, Rect, Rgba, RunMarker, ScrollContainer, Sides, TextAlign, TextDecoration, TextRun,
+    Transform2D, Transform3D, TransformFunction3D,
 };
 use crate::paint::motion::{AnimationRequest, Playback};
 use crate::paint::transform::{self, Moved, Perspective};
@@ -186,7 +186,6 @@ pub(crate) fn build_display_list_from<'a>(
         images: RefCell::new(images),
         playback,
         scroll_offsets,
-        skipped: Vec::new(),
         flattened: Vec::new(),
         placed: HashMap::new(),
         order: Vec::new(),
@@ -286,7 +285,6 @@ pub(crate) fn build_display_list_from<'a>(
         canvas,
         entries,
         transitions: Vec::new(),
-        skipped_transforms: std::mem::take(&mut painter.skipped),
         flattened_spaces: std::mem::take(&mut painter.flattened),
     };
     let prior = match (taken, whole) {
@@ -346,7 +344,6 @@ struct Painter<'a, 'i> {
     /// Current `(scroll_x, scroll_y)` in CSS pixels for each scroll container.
     scroll_offsets: &'a HashMap<NodeId, (f32, f32)>,
     /// The motions of `transform` that are not played because they pass through 3D.
-    skipped: Vec<SkippedTransform>,
     /// The elements whose `transform-style: preserve-3d` is drawn flat.
     flattened: Vec<FlattenedSpace>,
     placed: HashMap<NodeId, Placed>,
