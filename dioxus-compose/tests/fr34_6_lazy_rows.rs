@@ -5,6 +5,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 
+use compose_rust::RangeRequest;
 use dioxus_compose::Host;
 use dioxus_compose::html::prelude::*;
 use dioxus_compose::html::{HtmlConfig, LiteralColours, PlanKey, PlanKind, PlanNode};
@@ -237,9 +238,23 @@ impl Screen {
 
     /// The renderer asks for rows, as its list does when it is measured or scrolled.
     fn ask(&mut self, start: u32, count: u32) {
+        self.ask_with_focus(start, count, None);
+    }
+
+    /// The same while the keyboard focus is in the row `focused`.
+    fn ask_with_focus(&mut self, start: u32, count: u32, focused: Option<u32>) {
         let list = self.list();
         let handler = self.handler(list, PropertyKind::OnRangeRequested);
-        self.send(list, handler, EventPayload::RangeRequested { start, count });
+        self.send(
+            list,
+            handler,
+            EventPayload::RangeRequested {
+                start,
+                count,
+                first_visible: start,
+                focused,
+            },
+        );
     }
 
     /// The renderer reports that `item` is the first row in view, `into` px of it gone.
@@ -369,7 +384,7 @@ fn work(count: usize) -> (usize, usize, usize, usize) {
 
     let mut dom = HtmlDom::with_config(plain, config());
     let list = dom.element_by_id("list").expect("the list");
-    dom.range_requested(list, 40, 12);
+    dom.range_requested(list, RangeRequest::new(40, 12, 40, None));
     dom.render();
     dom.layout(800.0, 600.0, 1.0);
     let boxes = dom.display_list().expect("laid out").entries.len();
@@ -543,6 +558,7 @@ fn named() -> Element {
             "edit"
         }
         div { class: "hit", onclick: move |_| rows.write().truncate(97), "cut" }
+        div { class: "hit", onclick: move |_| rows.write().insert(0, 2_000), "add" }
         LazyRows {
             class: "list",
             count: rows.read().len(),
@@ -581,6 +597,40 @@ fn fr34_6_a_shorter_list_drops_the_rows_past_its_end() {
     assert_eq!(screen.keys(), ["line-95", "line-96"]);
     let list = screen.list();
     assert_eq!(screen.number(list, PropertyKind::ItemCount), Some(97));
+}
+
+/// Where the renderer puts each row: its place in the whole list.
+fn indices(screen: &Screen) -> Vec<Option<i64>> {
+    screen
+        .rows()
+        .iter()
+        .map(|row| screen.number(*row, PropertyKind::ItemIndex))
+        .collect()
+}
+
+#[test]
+fn fr34_6_a_row_added_above_the_view_moves_the_range() {
+    let mut screen = Screen::new(named);
+    screen.ask(50, 4);
+    assert_eq!(indices(&screen), [50, 51, 52, 53].map(Some));
+    let before = screen.rows();
+    screen.click("add");
+    assert_eq!(indices(&screen), [51, 52, 53, 54].map(Some));
+    assert_eq!(screen.rows(), before, "the same rows are in view");
+}
+
+#[test]
+fn fr34_6_the_row_with_the_focus_stays_out_of_range() {
+    COUNT.set(1_000);
+    let mut screen = Screen::new(plain);
+    screen.ask(0, 10);
+    let focused = screen.rows()[3];
+    screen.ask_with_focus(500, 10, Some(3));
+    assert_eq!(screen.rows().len(), 11, "one row more than asked for");
+    assert_eq!(screen.rows()[0], focused, "the same node");
+    assert_eq!(indices(&screen)[..2], [Some(3), Some(500)]);
+    screen.ask(500, 10);
+    assert!(!screen.nodes.contains_key(&focused), "the focus left it");
 }
 
 fn wrapping() -> Element {

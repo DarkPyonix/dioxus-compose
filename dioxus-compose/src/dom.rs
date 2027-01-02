@@ -2035,13 +2035,13 @@ impl HtmlDom {
     }
 
     /// What a renderer calls when the [`LazyRows`](crate::html::LazyRows) drawn as `node` needs
-    /// other rows: the next render makes the `count` rows from `start`, and no others. An
-    /// element that is not such a list is left alone.
-    pub fn range_requested(&mut self, node: NodeId, start: u32, count: u32) {
+    /// other rows: the next render makes the rows asked for and the one that has the focus,
+    /// and no others. An element that is not such a list is left alone.
+    pub fn range_requested(&mut self, node: NodeId, request: RangeRequest) {
         if let Some(element) = self.state.element_of(node) {
             self.vdom.runtime().handle_event(
                 "rangerequest",
-                Event::new(Rc::new(RangeRequest::new(start, count)), false).into_any(),
+                Event::new(Rc::new(request), false).into_any(),
                 element,
             );
         }

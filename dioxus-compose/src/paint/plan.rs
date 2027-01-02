@@ -288,9 +288,10 @@ pub enum PlanKind {
     /// children are the [`PlanKind::LazyItem`]s of the rows last asked for, in order. The
     /// renderer owns the scroll position, and places each row under the one before it.
     LazyColumn { count: usize },
-    /// One row of a [`PlanKind::LazyColumn`]: an [`PlanKind::AbsoluteBox`] that is known to
-    /// the list by `key`, so the list keeps its place when rows are added above it.
-    LazyItem { key: String },
+    /// One row of a [`PlanKind::LazyColumn`]: an [`PlanKind::AbsoluteBox`] at the place
+    /// `index` of the whole list, which the list knows by `key`, so that it keeps its place
+    /// when rows are added above it.
+    LazyItem { index: usize, key: String },
     /// An uncontrolled text field: the renderer owns its text once the user edits it.
     TextField(PlanTextField),
     /// `<input type="checkbox">`.
@@ -1871,6 +1872,7 @@ impl<'a> Builder<'a> {
                 key: PlanKey::Node(entry.node),
                 kind: match lazy_item {
                     Some(item) => PlanKind::LazyItem {
+                        index: item.index,
                         key: item.key.clone(),
                     },
                     None => PlanKind::AbsoluteBox,

@@ -2,20 +2,21 @@
 //!
 //! The renderer decides which rows exist: it knows where the list is scrolled and how tall
 //! the rows it has shown are, asks for a run of rows, and keeps its place by their keys.
-//! The page makes the rows of that run and no others, and CSS lays each one out at the
-//! list's width. Nothing here reads a scroll offset or guesses a row's height.
+//! The page makes the rows of that run and the one the keyboard focus is in, as the widget
+//! lists do ([`use_lazy_items`]), and CSS lays each one out at the list's width. Nothing here
+//! reads a scroll offset or guesses a row's height.
 
 use std::rc::Rc;
 
 use compose_rust::RangeRequest;
 use dioxus_core::{Attribute, AttributeValue, Callback, Element, Event, use_hook};
 use dioxus_core_macro::{Props, component, rsx};
-use dioxus_hooks::use_signal;
 use dioxus_html as dioxus_elements;
 use dioxus_html::{MountedData, ScrollToOptions};
-use dioxus_signals::{CopyValue, WritableExt};
+use dioxus_signals::{CopyValue, WritableExt as _};
 
 use crate::dom::scroll_to_row;
+use crate::lazy::{ask, use_lazy_items};
 
 /// The list a [`LazyRowsState`] moves, and a move asked for before there was one.
 #[derive(Default)]
@@ -82,8 +83,8 @@ pub fn use_lazy_rows_state() -> LazyRowsState {
 /// row is the only child of a box of its own, so `:nth-child` and sibling selectors do not
 /// see the rows around it: give a row its class from its index.
 ///
-/// A row that leaves the run goes away with the state of its components. What has to
-/// outlive that, such as the text of a field, is kept in the page's own state.
+/// A row that leaves the run goes away with the state of its components, unless the
+/// keyboard focus is in it. What has to outlive that is kept in the page's own state.
 ///
 /// For rows wider than the list, give the list the width of the widest row and put it in an
 /// element that scrolls sideways (`overflow-x: auto; overflow-y: hidden`). All rows then
@@ -107,18 +108,14 @@ pub fn LazyRows(
     #[props(into, default)] role: Option<String>,
     #[props(into, default)] aria_label: Option<String>,
 ) -> Element {
-    let mut range = use_signal(|| (0_usize, 0_usize));
-    let (start, length) = range();
-    let first = start.min(count);
-    let last = first.saturating_add(length).min(count);
+    let (items, asked) = use_lazy_items(count, key_of);
     let style = style.unwrap_or_default();
     // `rsx!` has no name for this listener, which only the renderer's list calls.
     let on_range = use_hook(|| {
         Attribute::new(
             "onrangerequest",
             AttributeValue::listener(move |event: Event<RangeRequest>| {
-                let run = event.data();
-                range.set((run.start(), run.count()));
+                ask(asked, &event.data());
             }),
             None,
             false,
@@ -139,9 +136,7 @@ pub fn LazyRows(
                 }
             },
             ..vec![on_range],
-            for (index, key) in (first..last).map(|index| {
-                (index, key_of.map_or_else(|| index.to_string(), |key_of| key_of.call(index)))
-            }) {
+            for (index, key) in items {
                 // A `flow-root` keeps the margins of the row's content inside it, so a row
                 // is as tall whichever row is above it.
                 div {

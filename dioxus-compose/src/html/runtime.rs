@@ -45,7 +45,7 @@ use compose_rust::schema::{
     PointerKind as WirePointerKind, PointerType as WirePointerType,
     WheelDeltaMode as WireWheelMode,
 };
-use compose_rust::{AnimationMoment, Batch, Runtime, WindowSize};
+use compose_rust::{AnimationMoment, Batch, RangeRequest, Runtime, WindowSize};
 use dioxus_core::{Element, ScopeId};
 use dioxus_html::{Code, Key, Location, Modifiers};
 
@@ -1111,8 +1111,19 @@ impl HtmlRuntime {
                 }
                 return Ok(i64::from(consumed));
             }
-            (BridgeEvent::RangeRequested, EventPayload::RangeRequested { start, count }) => {
-                self.dom.range_requested(node, *start, *count);
+            (
+                BridgeEvent::RangeRequested,
+                EventPayload::RangeRequested {
+                    start,
+                    count,
+                    first_visible,
+                    focused,
+                },
+            ) => {
+                self.dom.range_requested(
+                    node,
+                    RangeRequest::new(*start, *count, *first_visible, *focused),
+                );
             }
             (
                 kind @ (BridgeEvent::VerticalScroll | BridgeEvent::HorizontalScroll),

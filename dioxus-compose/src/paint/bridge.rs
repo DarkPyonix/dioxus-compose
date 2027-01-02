@@ -1906,7 +1906,13 @@ impl PlanBridge {
                     }
                 }
             }
-            PlanKind::LazyItem { key: item } => {
+            PlanKind::LazyItem { index, key: item } => {
+                self.set_prop(
+                    batch,
+                    key,
+                    PropertyKind::ItemIndex,
+                    Prop::Int(*index as i64),
+                );
                 self.set_prop(batch, key, PropertyKind::ItemKey, Prop::Str(item.clone()));
             }
             PlanKind::Text(text) => {
