@@ -436,6 +436,29 @@ fn fr34_2_a_finished_animation_is_no_longer_described() {
     assert_eq!(spinner.animations.len(), 1, "the infinite loop goes on");
 }
 
+const QUERIED_CSS: &str = r#"
+html, body { margin: 0; padding: 0; }
+@keyframes glow { from { opacity: 0; no-such-property: 3; } to { opacity: 1; } }
+@media (min-width: 9999px) { @keyframes glow { from { width: 0; } to { width: 10px; } } }
+#glow { width: 40px; height: 40px; animation: glow 1s linear infinite; }
+"#;
+
+fn queried() -> Element {
+    rsx! { div { id: "glow" } }
+}
+
+/// Keyframes inside a media query that does not match are not the document's, and a
+/// declaration CSS does not know is dropped, so the renderer plays this one by itself.
+#[test]
+fn fr34_2_keyframes_follow_the_media_query_around_them() {
+    let (mut dom, _) = open(queried, QUERIED_CSS, false);
+    let list = relayout(&mut dom, 1.0);
+    let glow = entry(&dom, &list, "glow");
+    assert_eq!(glow.animations.len(), 1, "{:#?}", glow.animations);
+    assert_eq!(glow.animations[0].property, AnimatedProperty::Opacity);
+    assert!(!dom.needs_frames(), "the Host has no frames to produce");
+}
+
 const REDUCED_CSS: &str = r#"
 html, body { margin: 0; padding: 0; }
 #fader { width: 100px; height: 50px; opacity: 1; transition: opacity 0.5s linear; }
