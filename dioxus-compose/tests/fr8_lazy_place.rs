@@ -95,21 +95,27 @@ fn fr8_items_carry_their_place_and_the_window_moves_with_them() {
         let (list, request) = handler(&first, PropertyKind::OnRangeRequested);
         let (button, click) = handler(&first, PropertyKind::OnClick);
 
-        let asked = EventPayload::RangeRequested {
-            start: 96,
-            count: 28,
-            first_visible: 100,
-            focused: Some(3),
+        // The focus can only be in an item that was made.
+        let mut ask = |start, first_visible, focused| {
+            let asked = EventPayload::RangeRequested {
+                start,
+                count: 28,
+                first_visible,
+                focused,
+            };
+            host.dispatch(HostEvent::new(list, request, asked))
+                .unwrap()
+                .0
+                .to_vec()
         };
-        let batch = host
-            .dispatch(HostEvent::new(list, request, asked))
-            .unwrap()
-            .0
-            .to_vec();
-        // The focused item is out of the range and is made all the same.
-        let wanted: Vec<i64> = std::iter::once(3).chain(96..124).collect();
-        assert_eq!(places(&batch), wanted);
-        assert_eq!(boxes(&batch), 29);
+        let batch = ask(0, 0, None);
+        assert_eq!(places(&batch), (0..28).collect::<Vec<i64>>());
+
+        // The focused item is out of the range now and stays all the same: only the 28 of the
+        // range are made.
+        let batch = ask(96, 100, Some(3));
+        assert_eq!(places(&batch), (96..124).collect::<Vec<i64>>());
+        assert_eq!(boxes(&batch), 28);
 
         // 200 items come before them. The same items stay, each at its new place, and the
         // Host makes none anew.
