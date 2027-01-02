@@ -8,13 +8,13 @@ use dioxus_signals::WritableExt as _;
 use crate as dioxus_elements;
 use crate::hooks::use_node_size;
 use crate::lazy::{ask, use_lazy_items};
-use crate::modifiers::common_attributes;
+use crate::modifiers::{ModifierExtension, common_attributes};
 use compose_rust::drawing::DrawList;
 use compose_rust::schema::{
     Alignment, Arrangement, ButtonKind, ButtonVariant, ColorRole, CompactNavigation, Cursor,
     HorizontalAlignment, IconRole, MaterialRole, MotionRole, OverflowWrap, Paint, PopoverAlign,
-    PopoverPlacement, SemanticsRole, ShapeRole, SlotRole, Snap, SpaceRole, TextAlign, TextOverflow,
-    TypeRole, UserSelect, VerticalAlignment, WordBreak,
+    PopoverPlacement, SemanticsRole, SlotRole, Snap, SpaceRole, TextAlign, TextOverflow, TypeRole,
+    UserSelect, VerticalAlignment, WordBreak,
 };
 use compose_rust::ui::SemanticsState;
 use compose_rust::{
