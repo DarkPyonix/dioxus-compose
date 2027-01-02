@@ -10,6 +10,15 @@ focus is kept while it is scrolled out of sight, with its unfinished input-metho
 `RangeRequest` also carries the first item in view and the focused one, so `RangeRequest::new`
 takes four arguments. (DarkPyonix/compose-rust#1395, DarkPyonix/compose-rust#1396)
 
+### HTML: a list of thousands of rows makes only the rows in view
+
+`LazyRows`, in `html::prelude`, takes a count and a function from an index to a row of HTML, and
+draws the rows with the renderer's own lazy list. Only the rows in view and a few beside them
+are in the DOM, in the layout and in the renderer. CSS lays each row out, so rows may differ in
+height and change it. `use_lazy_rows_state` gives code a `scroll_to_row`. The list needs a height
+from CSS. A row that scrolls far enough away loses its components' state, unless the keyboard focus
+is in it.
+
 ### Widgets take their modifiers through a trait
 
 A screen is written as before. The modifiers of 44 widgets, and of `WebView` (`width`, `padding`,
@@ -220,6 +229,7 @@ be written in `rsx!`.
   `outline_color`, the box's border in every state.
 
 ### HTML: italic labels measured as drawn, and SVG images in currentColor
+
 ### rsx: compose-rust 0.0.11's widgets, properties and modifiers
 
 Everything compose-rust 0.0.11 added to the schema can be written in `rsx!`.
