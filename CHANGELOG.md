@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Breaking: nine pointer props are gone
+
+`on_pointer_enter`, `on_pointer_leave`, `on_pointer_move`, `on_long_press`, `on_context_menu`,
+`on_drag_start`, `on_drag_move`, `on_drag_end` and `on_scroll` only passed on a pointer event under
+another name: `on_long_press` and `on_drag_start` ran at every press. Write `pointer_kinds` and
+`on_pointer` instead, and read `event.kind()`. (#408)
+
 ### A lazy list keeps its place and its focused field
 
 With `key_of`, items added or removed before the first one in view leave that item and its offset
