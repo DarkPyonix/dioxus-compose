@@ -26,6 +26,7 @@ use blitz_dom::{BaseDocument, DocumentConfig, NodeData, UserAgentStylesheet};
 use blitz_html::HtmlProvider;
 use blitz_traits::net::{DummyNetProvider, Url};
 use blitz_traits::shell::{ColorScheme, Viewport};
+use compose_rust::RangeRequest;
 use dioxus_core::{Element, ElementId, Event, VirtualDom};
 use dioxus_html::geometry::euclid::{Point2D, Size2D, Vector2D};
 use dioxus_html::geometry::{
@@ -70,7 +71,7 @@ pub use pointer::{
     WheelMode,
 };
 pub use scroll::ScrollPosition;
-pub(crate) use scroll::ScrollRequest;
+pub(crate) use scroll::{LazyPlace, ScrollRequest};
 pub(crate) use semantics::NodeSemantics;
 use writer::{DomWriter, WriterState, attribute_name, element_name};
 
@@ -1145,9 +1146,21 @@ impl HtmlDom {
                 }
             }
             let scroll::Scrolls {
-                reported, laid_out, ..
+                reported,
+                laid_out,
+                lazy,
+                ..
             } = &mut *scrolls;
             reported.retain(|node, _| laid_out.contains_key(node));
+            lazy.retain(|node, _| laid_out.contains_key(node));
+            for (node, place) in lazy.iter() {
+                if let Some(position) = reported.get_mut(node)
+                    && let Some(offset) = scroll::lazy_offset(&list, *node, *place)
+                {
+                    position.y = offset;
+                    position.scroll_height = laid_out[node].scroll_height;
+                }
+            }
         }
         self.report_skipped(&list);
         self.current = Some(list);
@@ -2002,6 +2015,34 @@ impl HtmlDom {
                 "scroll",
                 Box::new(scroll::ScrollEventData(position)),
                 false,
+            );
+        }
+    }
+
+    /// Keeps the place the renderer reported for the lazy list `node`, and gives its
+    /// position down the rows it holds: how far they have moved up, and how tall they are
+    /// together. `None` for a container that is not a lazy list.
+    pub(crate) fn lazy_scrolled(&self, node: NodeId, place: LazyPlace) -> Option<(f64, f64)> {
+        let list = self.current.as_ref()?;
+        list.get(node)?.scroll?.lazy?;
+        let mut scrolls = self.scrolls.borrow_mut();
+        scrolls.lazy.insert(node, place);
+        let before = scrolls.position(node).unwrap_or_default();
+        Some((
+            scroll::lazy_offset(list, node, place).unwrap_or(before.y),
+            before.scroll_height,
+        ))
+    }
+
+    /// What a renderer calls when the [`LazyRows`](crate::html::LazyRows) drawn as `node` needs
+    /// other rows: the next render makes the rows asked for and the one that has the focus,
+    /// and no others. An element that is not such a list is left alone.
+    pub fn range_requested(&mut self, node: NodeId, request: RangeRequest) {
+        if let Some(element) = self.state.element_of(node) {
+            self.vdom.runtime().handle_event(
+                "rangerequest",
+                Event::new(Rc::new(request), false).into_any(),
+                element,
             );
         }
     }
@@ -2890,6 +2931,26 @@ impl DialogElement for MountedData {
                 .borrow_mut()
                 .push((element.node, false));
         }
+    }
+}
+
+/// Asks for the row at `index` of the lazy list `list` was mounted as, aligned as `options`
+/// says on the vertical axis.
+pub(crate) fn scroll_to_row(list: &MountedData, index: usize, options: &ScrollToOptions) {
+    if let Some(element) = list.downcast::<MountedElement>()
+        && let Ok(index) = u32::try_from(index)
+    {
+        let (_, align) = scroll::alignments(options);
+        element
+            .scrolls
+            .borrow_mut()
+            .requests
+            .push(scroll::ScrollRequest::ToRow {
+                node: element.node,
+                index,
+                align,
+                animate: scroll::animated(options.behavior),
+            });
     }
 }
 

@@ -185,6 +185,19 @@ pub struct ScrollContainer {
     /// scrolling.
     pub horizontal: bool,
     pub vertical: bool,
+    /// The number of rows in the whole list when the container is a
+    /// [`LazyRows`](crate::html::LazyRows). Only the rows the renderer asked for are inside
+    /// it, laid out from its top, so the content size is that of those rows.
+    pub lazy: Option<usize>,
+}
+
+/// One row of a [`LazyRows`](crate::html::LazyRows) in the display list.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LazyItem {
+    /// The row's place in the whole list.
+    pub index: usize,
+    /// What the row is known by when its place changes.
+    pub key: String,
 }
 
 /// Horizontal alignment of lines inside their box.
@@ -1441,6 +1454,8 @@ pub struct NodeEntry {
     pub animations: Vec<Animation>,
     /// Present when this box scrolls its content.
     pub scroll: Option<ScrollContainer>,
+    /// Present when this box holds one row of a list whose rows the renderer asks for.
+    pub lazy_item: Option<LazyItem>,
     /// The nearest scrolling ancestor, whose scroll position moves this box.
     pub scroll_parent: Option<NodeId>,
     /// The nearest ancestor box, listed under the id its own entry has. Paint order alone

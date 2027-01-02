@@ -2099,6 +2099,27 @@ Code-OSS 워크벤치가 쓰는 CSS와 입력 중 dioxus-compose에 없는 것�
 
 기준 1에서 3, 5의 `pointer-events`, 9에서 11은 compose-rust 병합을 기다리지 않고 Host 경로를 먼저 시작할 수 있습니다. 기준 1과 2는 같은 입력 경로라 이어서 구현합니다.
 
+#### FR-34.6 HTML 행의 지연 목록 (`Agreed`, 이슈 #406, [leader 승인] (darkpyonix leader, 2027-01-02))
+
+HTML과 CSS로 쓴 화면이 긴 목록(수만 줄의 diff, 프로그램 출력, 파일 트리, 대화)을 `LazyRows`로 그립니다. 어느 행이 있어야 하는지, 스크롤이 어디인지, 어느 행이 자리를 지키는지는 렌더러의 Compose `LazyColumn`이 정합니다. Host는 렌더러가 청한 행과 키보드 초점이 있는 행만 만들고(FR-8), 각 행은 CSS가 목록의 폭으로 배치합니다. Host는 스크롤 위치로 범위를 계산하지 않고, 빈 자리를 여백으로 채우지 않으며, 스크롤을 고치지 않습니다. 이유: Compose가 이미 하는 일을 Host가 다시 만들면 두 계산이 어긋납니다.
+
+`LazyRows`는 `count`(전체 행 수), `key_of`(행의 이름, 없으면 번호), `row`(번호에서 행으로), `state`(코드로 스크롤)를 받습니다. 목록의 높이는 CSS가 정해야 합니다.
+
+수용 기준:
+1. 같은 범위를 청하면 100행과 10,000행의 DOM 노드, 레이아웃 상자, 렌더러 노드의 수가 같습니다 (`fr34_6_rows_outside_the_range_cost_nothing`, `fr34_6_the_range_is_kept_inside_the_list`, `fr34_6_the_plan_has_a_lazy_column`).
+2. 두 범위에 다 있는 행은 같은 노드이고 아무 레코드도 받지 않습니다 (`fr34_6_rows_in_both_ranges_are_kept_as_they_are`).
+3. 행의 높이는 CSS가 준 높이이고 행마다 다를 수 있습니다 (`fr34_6_each_row_is_as_tall_as_css_makes_it`).
+4. 행의 컴포넌트 상태와 핸들러는 행과 함께 생기고 사라집니다 (`fr34_6_a_row_keeps_its_state_and_handlers_while_it_is_in_range`).
+5. 행이 더해지거나 빠져도 남은 행은 같은 노드이고, 보이는 행 위에 더해지면 범위가 함께 옮겨 갑니다 (`fr34_6_rows_keep_their_key_when_the_list_changes`, `fr34_6_a_shorter_list_drops_the_rows_past_its_end`, `fr34_6_a_row_added_above_the_view_moves_the_range`).
+6. 키보드 초점이 있는 행은 범위 밖에서도 남습니다 (`fr34_6_the_row_with_the_focus_stays_out_of_range`).
+7. 창의 폭이 바뀌면 행을 새 폭으로 다시 배치하고, 행은 같은 노드입니다 (`fr34_6_a_narrower_window_lays_the_rows_out_again`).
+8. 행 안의 상자는 다른 행과 겹쳐도 그 행 안에 그려집니다 (`fr34_6_what_is_in_a_row_stays_in_it`).
+9. `scroll_to_row`는 아직 없는 행으로도 스크롤합니다 (`fr34_6_scroll_to_row_names_a_row_that_does_not_exist`). 목록이 없는 동안 부르면 다음에 그려지는 목록이 그 행을 보입니다 (`fr34_6_scroll_to_row_waits_for_the_next_list_when_the_list_is_gone`).
+10. 스크롤된 목록에서 포인터 이벤트는 그 자리에 그려진 행으로 갑니다 (`fr34_6_a_press_finds_the_row_where_the_list_has_scrolled`).
+11. 가로로 스크롤하는 요소 안에 폭을 정한 목록을 두면 모든 행이 함께 움직입니다 (`fr34_6_rows_scroll_sideways_together_in_an_outer_element`).
+
+아직 하지 않는 것: 접근성 트리에 전체 행 수를 알리는 일과 `position: sticky` 머리글(둘 다 compose-rust 의존), 없는 행까지 이어지는 글자 선택.
+
 ### FR-37 마크다운 크레이트 (`Withdrawn`)
 
 2027-01-02에 철회했다(darkpyonix 리더 승인, 이슈 #408). 워크스페이스 크레이트 `dioxus-compose-markdown`을 쓰는 곳이 없고, 요청했던 Ember는 마크다운을 자체 파서로 읽어 compose-rust로 그린다. 소유자가 쓰지 않는 것은 걷으라고 했다. 크레이트와 수용 기준 1에서 21을 함께 걷었다. `Text`의 `streaming`과 `on_link`는 FR-9과 FR-26의 표면이므로 남는다.
